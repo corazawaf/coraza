@@ -679,7 +679,10 @@ func caseSensitiveVariable(v variables.RuleVariable) bool {
 	switch v {
 	case variables.Args, variables.ArgsNames,
 		variables.ArgsGet, variables.ArgsPost, variables.ArgsPath,
-		variables.ArgsGetNames, variables.ArgsPostNames:
+		variables.ArgsGetNames, variables.ArgsPostNames,
+		variables.ArgsRaw, variables.ArgsNamesRaw,
+		variables.ArgsGetRaw, variables.ArgsPostRaw,
+		variables.ArgsGetNamesRaw, variables.ArgsPostNamesRaw:
 		// These keep key case only when the collections are built case sensitive.
 		res = shouldUseCaseSensitiveNamedCollection
 	}

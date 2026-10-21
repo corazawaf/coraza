@@ -71,6 +71,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	filesTmpNamesCol := v.FilesTmpNames()
 	fileSizesCol := v.FilesSizes()
 	postCol := v.ArgsPost()
+	postRawCol := v.ArgsPostRaw()
 	filesCombinedSizeCol := v.FilesCombinedSize()
 	filesNamesCol := v.FilesNames()
 	headersNames := v.MultipartPartHeaders()
@@ -280,6 +281,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				v.ArgumentsLimitReached().(*collections.Single).Set("1")
 			} else {
 				addField(postCol, p.FormName(), string(data), quotedPrintable)
+				postRawCol.Add(p.FormName(), string(data))
 				argsStored++
 			}
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
