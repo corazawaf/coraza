@@ -28,11 +28,13 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 	// (see GHSA-3ww9-vw83-9w5x), so the copy below never exceeds the cap.
 	pairs, truncated := urlutil.ParseQueryOrdered(b, '&', options.ArgumentLimit)
 	argsCol := v.ArgsPost()
+	argsRawCol := v.ArgsPostRaw()
 	// Add, not Set: ARGS_POST folds key case, so "user" and "User" share an
 	// entry and a Set would discard the other's values.
 	for _, kv := range pairs {
 		argsCol.Add(kv.Key, kv.Value)
 		addPHPAlias(argsCol, kv.Key, kv.Value)
+		argsRawCol.Add(kv.RawKey, kv.RawValue)
 	}
 	if truncated {
 		v.ArgumentsLimitReached().(*collections.Single).Set("1")
