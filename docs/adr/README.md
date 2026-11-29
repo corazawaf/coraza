@@ -132,5 +132,6 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0061](0061-transformation-cache-value-identity.md) | [#1682](https://github.com/corazawaf/coraza/pull/1682) | 2026-10-15 | unreleased | ⚡ | Transformation cache keyed by value identity |
 | [0062](0062-ctl-ruleengine-off-is-final.md) | [#1863](https://github.com/corazawaf/coraza/pull/1863) | 2026-11-21 (expected) | unreleased | P | `ctl:ruleEngine=Off` is final for the transaction |
 | [0068](0068-evaldepth-chain-action.md) | [#1744](https://github.com/corazawaf/coraza/pull/1744) | 2026-10-18 (expected) | unreleased | F | `evalDepth` action for depth first chain evaluation |
+| [0071](0071-empty-transformation-cache-at-phase-end.md) | [#1865](https://github.com/corazawaf/coraza/pull/1865) | 2026-11-27 | unreleased | ⚡ | Empty the transformation cache when a phase ends |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor
