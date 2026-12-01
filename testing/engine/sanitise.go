@@ -137,6 +137,24 @@ var _ = profile.RegisterProfile(profile.Profile{
 			}}},
 		},
 		{
+			Title: "rule messages are masked whole when a json body is over the masking budget",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{
+					URI:    "/login",
+					Method: "POST",
+					Headers: map[string]string{
+						"Content-Type": "application/json",
+					},
+					// The walk stops before the password, so its value is not
+					// known when the rule on note logs the same value.
+					Data: `{"note":"budget77","` + strings.Repeat("k", 5000) + `":[` + strings.Repeat("1,", 2000) + `1],"password":"budget77"}`,
+				},
+				Output: profile.ExpectedOutput{
+					AuditLogContains: `[data "` + strings.Repeat("*", len("note budget77")) + `"]`,
+				},
+			}}},
+		},
+		{
 			Title: "a value changed by a transformation is masked in log data",
 			Stages: []profile.Stage{{Stage: profile.SubStage{
 				Input: profile.StageInput{URI: "/login?password=encodeme1"},
@@ -284,6 +302,7 @@ SecAction "id:2,phase:1,pass,nolog,sanitiseArg:password,sanitiseArg:json.passwor
 SecAction "id:3,phase:3,pass,nolog,sanitiseResponseHeader:Set-Cookie"
 SecRule ARGS:password "@beginsWith hunt" "id:10,phase:2,pass,log,msg:'password seen',logdata:'Matched Data: %{MATCHED_VAR} found within %{MATCHED_VAR_NAME}'"
 SecRule ARGS:password "@beginsWith ZW5j" "id:11,phase:2,pass,log,t:none,t:base64Encode,msg:'encoded password seen',logdata:'encoded %{MATCHED_VAR}'"
+SecRule ARGS:json.note "@rx ." "id:12,phase:2,pass,log,msg:'note seen',logdata:'note %{MATCHED_VAR}'"
 SecRule ARGS_NAMES "@contains secret" "id:20,phase:2,pass,nolog,sanitiseMatched"
 SecRule REQUEST_HEADERS:X-Api-Key "@rx ." "id:30,phase:1,pass,nolog,sanitiseMatched"
 SecRule REQUEST_FILENAME "@streq /item" "id:40,phase:1,pass,log,sanitiseMatched"

@@ -355,7 +355,8 @@ func (r *auditLogRedactor) hasPositionalBody() bool {
 // position and returns the masked body together with the values it masked, as
 // they were spelled and as the body processor decodes them.
 // A JSON body that cannot be walked to its end is masked whole, since the part
-// that was not seen may hold a sanitised value.
+// that was not seen may hold a sanitised value. For the same reason no other
+// text can then be searched and found clean.
 func (r *auditLogRedactor) sanitiseBody(body string) (string, []string) {
 	switch r.tx.variables.reqbodyProcessor.Get() {
 	case "URLENCODED":
@@ -365,6 +366,7 @@ func (r *auditLogRedactor) sanitiseBody(body string) (string, []string) {
 			return hasName(r.tx.sanitise.args, key)
 		})
 		if !complete {
+			r.unsearched = true
 			return mask(body), found
 		}
 		return masked, found

@@ -739,9 +739,6 @@ func TestMaskJSONValues(t *testing.T) {
 	names := func(keys ...string) func(string) bool {
 		return func(key string) bool { return slices.Contains(keys, key) }
 	}
-	// A long property name above a wide array: every element repeats the name
-	// in its key, which is the work the byte budget bounds.
-	wideUnderLongName := `{"` + strings.Repeat("k", 5000) + `":[` + strings.Repeat("1,", 2000) + `1],"password":"s3cret"}`
 	tests := []struct {
 		name         string
 		json         string
@@ -761,7 +758,6 @@ func TestMaskJSONValues(t *testing.T) {
 		{"top-level array", `["x1","y2"]`, 10, names("json.0"), `["**","y2"]`, []string{"x1"}, true},
 		{"no selected key", `{"user":"bob"}`, 10, names("json.password"), `{"user":"bob"}`, nil, true},
 		{"nesting past the recursion limit is not complete", `{"a":{"b":"x1"}}`, 1, names("json.a.b"), `{"a":{"b":"x1"}}`, nil, false},
-		{"keys past the byte budget are not complete", wideUnderLongName, 10, names("json.password"), wideUnderLongName, nil, false},
 		{"a body cut short is not complete", `{"password":"s3cret","user":"bo`, 10, names("json.password"), `{"password":"******","user":"bo`, []string{"s3cret"}, false},
 		{"empty input is not complete", ``, 10, names("json.password"), ``, nil, false},
 	}

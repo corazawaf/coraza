@@ -85,10 +85,10 @@ positional masking found: each value as the request spelled it and as the
 parser decodes it. The parser drops arguments past `SecArgumentsLimit`, so
 `ARGS` does not have their values, and this is where they come from. What the
 positional masking adds is limited to `SecArgumentsLimit` as well. When a
-request has more of it, or when its url-encoded or JSON body cannot be read
-for the record, not every value is known. No text can then be searched and
-found clean, so the body and the rule messages of that record are masked
-whole.
+request has more of it, when its url-encoded or JSON body cannot be read for
+the record, or when its JSON body cannot be walked to the end, not every value
+is known. No text can then be searched and found clean, so the body and the
+rule messages of that record are masked whole.
 
 Behaviour that follows ModSecurity v2:
 
@@ -138,15 +138,18 @@ Representative quotes from the issue thread:
     sanitised `Cookie` header. A header value is looked for as a whole;
   - another argument or header holds the same value. That copy is masked in
     the body and in rule messages, but the URI, `ARGS` and the headers are
-    masked by name, so its name has to be sanitised as well.
+    masked by name, so its name has to be sanitised as well;
+  - it is a path argument past `SecArgumentsLimit`, which never reaches
+    `ARGS_PATH`.
 - **Over-masking.** Rule messages, paths and request bodies are masked by value
   occurrence, so a short value is masked wherever the same text appears. A body
   or a rule message is masked whole when the record has more than 16 values to
   look for and searching it would go past the budget, and so are both when the
-  request has more sanitised values than `SecArgumentsLimit`. When a
-  url-encoded or JSON body cannot be read for the record, the body is left out
-  and the rule messages are masked whole. A masked JSON number or boolean is no
-  longer valid JSON.
+  request has more sanitised values than `SecArgumentsLimit` or a JSON body
+  that cannot be walked to the end, which includes a body that is not valid
+  JSON. When a url-encoded or JSON body cannot be read for the record, the body
+  is left out and the rule messages are masked whole. A masked JSON number or
+  boolean is no longer valid JSON.
 - The request body is read once for the record, so the body that is logged is
   the one that was masked.
 - The engine harness gained `AuditLogContains` and `NoAuditLogContains`
