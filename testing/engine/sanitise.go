@@ -295,12 +295,13 @@ SecAuditLogParts ABCFHKZ
 `,
 })
 
-// SecArgumentsLimit also bounds how many raw spellings of sanitised values are
+// The parser drops arguments past SecArgumentsLimit, so ARGS does not have their
+// values. The limit also bounds how many raw spellings of sanitised values are
 // looked for in free text. Past it nothing can be searched and found clean.
 var _ = profile.RegisterProfile(profile.Profile{
 	Meta: profile.Meta{
 		Author:      "ayushsinha322",
-		Description: "sanitised values past SecArgumentsLimit do not reach rule messages",
+		Description: "sanitised values past SecArgumentsLimit are still masked",
 		Enabled:     true,
 		Name:        "sanitise_limit.yaml",
 	},
@@ -326,12 +327,48 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			}}},
 		},
+		{
+			Title: "the value of an argument dropped at the limit is masked where the body repeats it",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{
+					URI:    "/login",
+					Method: "POST",
+					Headers: map[string]string{
+						"Content-Type": "application/x-www-form-urlencoded",
+					},
+					Data: "a=x&b=y&p=%68unter22&note=hunter22",
+				},
+				Output: profile.ExpectedOutput{
+					AuditLogContains:   "a=x&b=y&p=**********&note=********",
+					NoAuditLogContains: "hunter22",
+				},
+			}}},
+		},
+		{
+			Title: "the value of a json argument dropped at the limit is masked where the body repeats it",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{
+					URI:    "/login",
+					Method: "POST",
+					Headers: map[string]string{
+						"Content-Type": "application/json",
+					},
+					Data: `{"a":"x","b":"y","p":"hunt\/er22","note":"hunt/er22"}`,
+				},
+				Output: profile.ExpectedOutput{
+					AuditLogContains:   `{"a":"x","b":"y","p":"**********","note":"*********"}`,
+					NoAuditLogContains: "er22",
+				},
+			}}},
+		},
 	},
 	Rules: `
 SecRuleEngine On
+SecRequestBodyAccess On
 SecAuditLogParts ABCFHKZ
 SecArgumentsLimit 2
-SecAction "id:1,phase:1,pass,nolog,sanitiseArg:p"
+SecRule REQUEST_HEADERS:Content-Type "^application/json" "id:2,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON"
+SecAction "id:1,phase:1,pass,nolog,sanitiseArg:p,sanitiseArg:json.p"
 SecRule REQUEST_URI "@contains /over" "id:10,phase:1,pass,log,msg:'uri seen',logdata:'uri %{REQUEST_URI}'"
 `,
 })

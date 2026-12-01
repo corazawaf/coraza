@@ -130,8 +130,9 @@ func maskValues(s string, values []string, budget int) (string, int) {
 }
 
 // sanitiseURLEncoded masks the raw value of every pair whose decoded name is
-// sanitised and returns the masked string together with the raw values it
-// masked. Pair order, separators and encoding of the other pairs are kept.
+// sanitised and returns the masked string together with the values it masked,
+// each as it was spelled and, where that differs, as the parser decodes it.
+// Pair order, separators and encoding of the other pairs are kept.
 func sanitiseURLEncoded(s string, sanitised map[string]struct{}) (string, []string) {
 	if s == "" || len(sanitised) == 0 {
 		return s, nil
@@ -155,6 +156,11 @@ func sanitiseURLEncoded(s string, sanitised map[string]struct{}) (string, []stri
 		b.WriteString(mask(value))
 		if value != "" {
 			masked = append(masked, value)
+			// ARGS has the decoded value only when the pair was within
+			// SecArgumentsLimit, so it is reported here as well.
+			if decoded := url.QueryUnescape(value); decoded != value {
+				masked = append(masked, decoded)
+			}
 		}
 	}
 	return b.String(), masked
@@ -271,37 +277,42 @@ func (tx *Transaction) newAuditLogRedactor() *auditLogRedactor {
 		}
 		sort.SliceStable(r.pathValues, func(i, j int) bool { return len(r.pathValues[i]) > len(r.pathValues[j]) })
 
-		// Raw spellings are masked by position where they were found. They are
-		// kept only to be looked for in free text, and a request can carry far
-		// more of them than SecArgumentsLimit lets into ARGS, so the same limit
-		// applies to them.
-		rawLeft := tx.WAF.ArgumentLimit
-		addRaw := func(values []string) {
+		// What was masked by position is also looked for in free text: each value
+		// as the request spelled it, and as the parser decodes it, which ARGS
+		// does not have for an argument past SecArgumentsLimit. A request can
+		// carry far more of these than the limit lets into ARGS, so the same
+		// limit applies to them.
+		foundLeft := tx.WAF.ArgumentLimit
+		addFound := func(values []string) {
 			for _, v := range values {
 				if _, ok := seen[v]; ok || v == "" {
 					continue
 				}
-				if rawLeft <= 0 {
+				if foundLeft <= 0 {
 					r.unsearched = true
 					return
 				}
-				rawLeft--
+				foundLeft--
 				add(v)
 			}
 		}
 
 		uri := tx.variables.requestURI.Get()
-		_, raw := sanitiseURI(uri, tx.sanitise.args)
-		addRaw(raw)
-		_, raw = sanitisePath(uri, r.pathValues)
-		addRaw(raw)
+		_, found := sanitiseURI(uri, tx.sanitise.args)
+		addFound(found)
+		_, found = sanitisePath(uri, r.pathValues)
+		addFound(found)
 		if r.hasPositionalBody() {
 			var body string
 			body, r.bodyErr = tx.readRequestBodyForAuditLog()
 			r.bodyRead = true
 			if r.bodyErr == nil {
-				r.body, raw = r.sanitiseBody(body)
-				addRaw(raw)
+				r.body, found = r.sanitiseBody(body)
+				addFound(found)
+			} else {
+				// How the body spelled the values is not known, and a rule may
+				// have logged the body while it could still be read.
+				r.unsearched = true
 			}
 		}
 	}
@@ -341,7 +352,8 @@ func (r *auditLogRedactor) hasPositionalBody() bool {
 }
 
 // sanitiseBody masks the sanitised arguments of a url-encoded or JSON body by
-// position and returns the masked body together with the raw values it masked.
+// position and returns the masked body together with the values it masked, as
+// they were spelled and as the body processor decodes them.
 // A JSON body that cannot be walked to its end is masked whole, since the part
 // that was not seen may hold a sanitised value.
 func (r *auditLogRedactor) sanitiseBody(body string) (string, []string) {
@@ -349,13 +361,13 @@ func (r *auditLogRedactor) sanitiseBody(body string) (string, []string) {
 	case "URLENCODED":
 		return sanitiseURLEncoded(body, r.tx.sanitise.args)
 	case "JSON":
-		masked, raw, complete := bodyprocessors.MaskJSONValues(body, r.tx.WAF.RequestBodyJsonDepthLimit, func(key string) bool {
+		masked, found, complete := bodyprocessors.MaskJSONValues(body, r.tx.WAF.RequestBodyJsonDepthLimit, func(key string) bool {
 			return hasName(r.tx.sanitise.args, key)
 		})
 		if !complete {
-			return mask(body), raw
+			return mask(body), found
 		}
-		return masked, raw
+		return masked, found
 	}
 	return body, nil
 }

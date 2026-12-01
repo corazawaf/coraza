@@ -2959,11 +2959,12 @@ func TestAuditLogReadsSanitisedRequestBodyOnce(t *testing.T) {
 	// that file makes every read of the body fail.
 	waf.SetRequestBodyInMemoryLimit(8)
 	tx := waf.NewTransaction()
-	tx.AuditLogParts = types.AuditLogParts("ABCZ")
+	tx.AuditLogParts = types.AuditLogParts("ABCKZ")
 	tx.ProcessURI("/login", "POST", "HTTP/1.1")
 	tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
 	tx.ProcessRequestHeaders()
-	if _, _, err := tx.WriteRequestBody([]byte("user=bob&password=hunter22")); err != nil {
+	const body = "user=bob&password=%68unter22"
+	if _, _, err := tx.WriteRequestBody([]byte(body)); err != nil {
 		t.Fatalf("Failed to write request body: %s", err.Error())
 	}
 	if _, err := tx.ProcessRequestBody(); err != nil {
@@ -2973,6 +2974,18 @@ func TestAuditLogReadsSanitisedRequestBodyOnce(t *testing.T) {
 		t.Fatalf("ARGS_POST:password = %q, want it parsed from the body", got)
 	}
 	tx.SanitiseArg("password")
+	// A rule that matched REQUEST_BODY while it could be read logged the body as
+	// the client spelled it.
+	tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{
+		Audit_: true,
+		Rule_:  &corazarules.RuleMetadata{ID_: 1},
+		MatchedDatas_: []types.MatchData{&corazarules.MatchData{
+			Variable_: variables.RequestBody,
+			Value_:    body,
+			Message_:  "body seen",
+			Data_:     "body " + body,
+		}},
+	})
 
 	file := tx.requestBodyBuffer.writer
 	if file == nil {
@@ -2990,6 +3003,15 @@ func TestAuditLogReadsSanitisedRequestBodyOnce(t *testing.T) {
 	}
 	if got := len(tx.requestBodyBuffer.readers) - readers; got != 1 {
 		t.Errorf("request body was read %d times, want 1", got)
+	}
+	// Without the body the redactor does not know how the password was spelled
+	// in it, so it cannot search the message and has to mask it whole.
+	messages := al.Messages()
+	if len(messages) != 1 {
+		t.Fatalf("got %d messages, want 1", len(messages))
+	}
+	if data := messages[0].Data().Data(); strings.Contains(data, "%68unter22") {
+		t.Errorf("message data = %q, want the password masked as the body spelled it", data)
 	}
 	// Close reports the file that this test already closed.
 	_ = tx.Close()
