@@ -6,6 +6,7 @@ package coraza
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -164,6 +165,19 @@ func TestPopulateAuditLog(t *testing.T) {
 					parts: types.AuditLogParts("BE"),
 				},
 			},
+			check: func(t *testing.T, waf *corazawaf.WAF) {
+				if waf.AuditLogParts != nil {
+					t.Fatalf("expected AuditLogParts to stay unset, have %q", waf.AuditLogParts)
+				}
+			},
+			wantErr: true,
+		},
+		"with empty parts": {
+			config: &wafConfig{
+				auditLog: &auditLogConfig{
+					parts: types.AuditLogParts(""),
+				},
+			},
 			check:   func(*testing.T, *corazawaf.WAF) {},
 			wantErr: true,
 		},
@@ -183,10 +197,17 @@ func TestPopulateAuditLog(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			waf := &corazawaf.WAF{}
 			if err := populateAuditLog(waf, tCase.config); (err != nil) != tCase.wantErr {
-				t.Fatalf("unexpected error: %v", err)
+				t.Fatalf("populateAuditLog() error = %v, wantErr %v", err, tCase.wantErr)
 			}
 			tCase.check(t, waf)
 		})
+	}
+}
+
+func TestNewWAFRejectsAuditLogPartsWithoutAAndZ(t *testing.T) {
+	_, err := NewWAF(&wafConfig{auditLog: &auditLogConfig{parts: types.AuditLogParts("BE")}})
+	if err == nil || !strings.Contains(err.Error(), "invalid WAF config from audit log") {
+		t.Fatalf("NewWAF() error = %v, want an invalid audit log config error", err)
 	}
 }
 

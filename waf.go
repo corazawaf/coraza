@@ -77,7 +77,7 @@ func NewWAF(config WAFConfig) (WAF, error) {
 	}
 
 	if err := populateAuditLog(waf, c); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid WAF config from audit log: %w", err)
 	}
 
 	if err := waf.InitAuditLogWriter(); err != nil {
@@ -143,11 +143,12 @@ func populateAuditLog(waf *corazawaf.WAF, c *wafConfig) error {
 		waf.AuditEngine = types.AuditEngineOn
 	}
 
-	if len(c.auditLog.parts) > 0 {
+	// nil means the parts were never set; an empty list is checked like any other
+	if c.auditLog.parts != nil {
 		// Same rule as SecAuditLogParts: A first, Z last, known parts in between.
 		parts, err := types.ParseAuditLogParts(string(c.auditLog.parts))
 		if err != nil {
-			return fmt.Errorf("invalid audit log config: %w", err)
+			return err
 		}
 		waf.AuditLogParts = parts
 	}
