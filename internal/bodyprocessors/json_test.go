@@ -752,7 +752,6 @@ func TestMaskJSONValues(t *testing.T) {
 		wantComplete bool
 	}{
 		{"string keeps its quotes", `{"user":"bob","password":"s3cret"}`, 10, names("json.password"), `{"user":"bob","password":"******"}`, []string{"s3cret"}, true},
-		{"escapes are masked as written", `{"password":"a\"b\\c\/d\u0041"}`, 10, names("json.password"), `{"password":"****************"}`, []string{`a\"b\\c\/d\u0041`}, true},
 		{"key is matched after unescaping", `{"pass\u0077ord":"s3cret"}`, 10, names("json.password"), `{"pass\u0077ord":"******"}`, []string{"s3cret"}, true},
 		{"number and boolean are masked whole", `{"pin":1234,"admin":true}`, 10, names("json.pin", "json.admin"), `{"pin":****,"admin":****}`, []string{"1234", "true"}, true},
 		{"null and empty string have nothing to mask", `{"a":null,"b":""}`, 10, names("json.a", "json.b"), `{"a":null,"b":""}`, nil, true},

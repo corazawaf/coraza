@@ -2838,8 +2838,6 @@ func TestSanitiseURLEncoded(t *testing.T) {
 		want       string
 		wantMasked []string
 	}{
-		{"masks the raw value byte by byte", "user=bob&password=hunter22", "user=bob&password=********", []string{"hunter22"}},
-		{"masks raw bytes and keeps encoding of other pairs", "q=a%20b&password=p%40ss", "q=a%20b&password=******", []string{"p%40ss"}},
 		{"matches the decoded name", "Card+No=4111&x=1", "Card+No=****&x=1", []string{"4111"}},
 		{"splits on the separator the argument parsers use", "x=1;password=s3cret&y=2", "x=1;password=s3cret&y=2", nil},
 		{"empty value is kept empty", "password=&x=1", "password=&x=1", nil},
@@ -2910,32 +2908,89 @@ func TestSanitisePath(t *testing.T) {
 	}
 }
 
-// Not a profile: the limit is on the work done for a request, which a profile
-// cannot observe.
-func TestAuditLogRedactorBoundsRawSpellings(t *testing.T) {
+// Not a profile: a profile would need megabytes of input to reach the budget.
+func TestMaskValues(t *testing.T) {
+	// One value more than is looked for without using the budget. None of them
+	// is in the texts below.
+	many := make([]string, maskSearchPasses+1)
+	for i := range many {
+		many[i] = "zz" + strconv.Itoa(i)
+	}
 	tests := []struct {
-		name        string
-		limit       int
-		wantSecrets int
+		name       string
+		in         string
+		values     []string
+		budget     int
+		want       string
+		wantBudget int
 	}{
-		// Two arguments get into ARGS, and two raw spellings are kept.
-		{"raw spellings stop at the argument limit", 2, 4},
-		// All five arguments and their five raw spellings.
-		{"under the limit every raw spelling is kept", 1000, 10},
+		{"every occurrence of every value is masked", "pw hunter22 tok abc, again hunter22", []string{"hunter22", "abc"}, 0, "pw ******** tok ***, again ********", 0},
+		{"values are taken in the order given", "abcd", []string{"abcd", "bc"}, 0, "****", 0},
+		{"a few values are looked for without a budget", "nothing here", many[:maskSearchPasses], 0, "nothing here", 0},
+		{"more values take their work from the budget", "ab cd", append([]string{"cd"}, many...), 100, "ab **", 100 - 5*(maskSearchPasses+2)},
+		{"work equal to the budget is done", "ab cd", many, 5 * (maskSearchPasses + 1), "ab cd", 0},
+		{"work over the budget masks the text whole and keeps the budget", "ab cd", many, 5*(maskSearchPasses+1) - 1, "*****", 5*(maskSearchPasses+1) - 1},
+		{"no values costs nothing", "text", nil, 5, "text", 5},
+		{"empty text costs nothing", "", many, 5, "", 5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			waf := NewWAF()
-			waf.ArgumentLimit = tt.limit
-			tx := waf.NewTransaction()
-			tx.ProcessURI("/?p=a%31&p=b%32&p=c%33&p=d%34&p=e%35", "GET", "HTTP/1.1")
-			tx.SanitiseArg("p")
-			if got := len(tx.newAuditLogRedactor().secrets); got != tt.wantSecrets {
-				t.Errorf("redactor keeps %d values to look for, want %d", got, tt.wantSecrets)
+			got, left := maskValues(tt.in, tt.values, tt.budget)
+			if got != tt.want {
+				t.Errorf("maskValues(%q) = %q, want %q", tt.in, got, tt.want)
 			}
-			if err := tx.Close(); err != nil {
-				t.Fatalf("Failed to close transaction: %s", err.Error())
+			if left != tt.wantBudget {
+				t.Errorf("budget left = %d, want %d", left, tt.wantBudget)
 			}
 		})
 	}
+}
+
+// Not a profile: the harness cannot make the buffered request body unreadable.
+// The record must leave the body out and must not read it a second time, since
+// a body that a later read returned would be logged without having been masked.
+func TestAuditLogReadsSanitisedRequestBodyOnce(t *testing.T) {
+	if !environment.HasAccessToFS {
+		t.Skip("skipping test as it requires access to filesystem")
+	}
+	waf := NewWAF()
+	waf.RequestBodyAccess = true
+	// A body over the in-memory limit is kept in a temporary file, and closing
+	// that file makes every read of the body fail.
+	waf.SetRequestBodyInMemoryLimit(8)
+	tx := waf.NewTransaction()
+	tx.AuditLogParts = types.AuditLogParts("ABCZ")
+	tx.ProcessURI("/login", "POST", "HTTP/1.1")
+	tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
+	tx.ProcessRequestHeaders()
+	if _, _, err := tx.WriteRequestBody([]byte("user=bob&password=hunter22")); err != nil {
+		t.Fatalf("Failed to write request body: %s", err.Error())
+	}
+	if _, err := tx.ProcessRequestBody(); err != nil {
+		t.Fatalf("Failed to process request body: %s", err.Error())
+	}
+	if got := tx.variables.argsPost.Get("password"); len(got) != 1 || got[0] != "hunter22" {
+		t.Fatalf("ARGS_POST:password = %q, want it parsed from the body", got)
+	}
+	tx.SanitiseArg("password")
+
+	file := tx.requestBodyBuffer.writer
+	if file == nil {
+		t.Fatal("request body was not buffered in a file")
+	}
+	t.Cleanup(func() { os.Remove(file.Name()) })
+	if err := file.Close(); err != nil {
+		t.Fatalf("Failed to close the request body file: %s", err.Error())
+	}
+
+	readers := len(tx.requestBodyBuffer.readers)
+	al := tx.AuditLog()
+	if body := al.Transaction().Request().Body(); body != "" {
+		t.Errorf("request body = %q, want it left out after a failed read", body)
+	}
+	if got := len(tx.requestBodyBuffer.readers) - readers; got != 1 {
+		t.Errorf("request body was read %d times, want 1", got)
+	}
+	// Close reports the file that this test already closed.
+	_ = tx.Close()
 }

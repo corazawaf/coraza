@@ -21,22 +21,13 @@ var _ = profile.RegisterProfile(profile.Profile{
 	},
 	Tests: []profile.Test{
 		{
-			Title: "query argument is masked and still inspected",
+			Title: "query argument is masked and still inspected, other arguments stay visible",
 			Stages: []profile.Stage{{Stage: profile.SubStage{
 				Input: profile.StageInput{URI: "/login?user=bob&password=hunter22"},
 				Output: profile.ExpectedOutput{
 					TriggeredRules:     []int{10},
-					AuditLogContains:   "password=********",
+					AuditLogContains:   "user=bob&password=********",
 					NoAuditLogContains: "hunter22",
-				},
-			}}},
-		},
-		{
-			Title: "other arguments stay visible",
-			Stages: []profile.Stage{{Stage: profile.SubStage{
-				Input: profile.StageInput{URI: "/login?user=bob&password=hunter22"},
-				Output: profile.ExpectedOutput{
-					AuditLogContains: "user=bob",
 				},
 			}}},
 		},
@@ -112,7 +103,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 			}}},
 		},
 		{
-			Title: "json body is masked by position only",
+			Title: "a sanitised value that another body field repeats is masked",
 			Stages: []profile.Stage{{Stage: profile.SubStage{
 				Input: profile.StageInput{
 					URI:    "/login",
@@ -123,7 +114,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 					Data: `{"password":"dup88","note":"dup88"}`,
 				},
 				Output: profile.ExpectedOutput{
-					AuditLogContains: `{"password":"*****","note":"dup88"}`,
+					AuditLogContains: `{"password":"*****","note":"*****"}`,
 				},
 			}}},
 		},
@@ -301,5 +292,46 @@ var _ = profile.RegisterProfile(profile.Profile{
 	Rules: `
 SecRuleEngine On
 SecAuditLogParts ABCFHKZ
+`,
+})
+
+// SecArgumentsLimit also bounds how many raw spellings of sanitised values are
+// looked for in free text. Past it nothing can be searched and found clean.
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "ayushsinha322",
+		Description: "sanitised values past SecArgumentsLimit do not reach rule messages",
+		Enabled:     true,
+		Name:        "sanitise_limit.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "within the limit a value is masked in log data as the request spelled it",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{URI: "/over?p=a%31&p=b%32"},
+				Output: profile.ExpectedOutput{
+					TriggeredRules:     []int{10},
+					AuditLogContains:   `[data "uri /over?p=****&p=****"]`,
+					NoAuditLogContains: "a%31",
+				},
+			}}},
+		},
+		{
+			Title: "past the limit rule messages are masked whole",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{URI: "/over?p=a%31&p=b%32&p=c%33"},
+				Output: profile.ExpectedOutput{
+					AuditLogContains:   `[data "` + strings.Repeat("*", len("uri /over?p=a%31&p=b%32&p=c%33")) + `"]`,
+					NoAuditLogContains: "c%33",
+				},
+			}}},
+		},
+	},
+	Rules: `
+SecRuleEngine On
+SecAuditLogParts ABCFHKZ
+SecArgumentsLimit 2
+SecAction "id:1,phase:1,pass,nolog,sanitiseArg:p"
+SecRule REQUEST_URI "@contains /over" "id:10,phase:1,pass,log,msg:'uri seen',logdata:'uri %{REQUEST_URI}'"
 `,
 })

@@ -88,9 +88,45 @@ func (tx *Transaction) SanitiseMatched() bool {
 // pair they parsed is not found here.
 const argSeparator = '&'
 
+// Looking for a sanitised value is a pass over the text, so without a bound
+// the request decides how long its record takes to build.
+const (
+	// maskSearchPasses is the number of values that are always looked for.
+	// That many passes is work in proportion to the text, however long it is.
+	maskSearchPasses = 16
+	// maskSearchBudget is the number of bytes that may be compared while more
+	// values than that are looked for, in the rule messages of one record and
+	// again in its request body.
+	maskSearchBudget = 32 << 20
+)
+
 // mask replaces every byte of s with an asterisk, keeping its length.
 func mask(s string) string {
 	return strings.Repeat("*", len(s))
+}
+
+// maskValues masks every occurrence of values in s and returns what is left of
+// budget. Up to maskSearchPasses values cost nothing. With more, the work is
+// the length of s for each value, and when that is more than budget, s is
+// masked whole and the budget is not spent: a text that was not searched may
+// hold any of the values.
+func maskValues(s string, values []string, budget int) (string, int) {
+	if s == "" || len(values) == 0 {
+		return s, budget
+	}
+	if len(values) > maskSearchPasses {
+		// Compared this way round, the work cannot overflow.
+		if len(values) > budget/len(s) {
+			return mask(s), budget
+		}
+		budget -= len(s) * len(values)
+	}
+	for _, v := range values {
+		if strings.Contains(s, v) {
+			s = strings.ReplaceAll(s, v, mask(v))
+		}
+	}
+	return s, budget
 }
 
 // sanitiseURLEncoded masks the raw value of every pair whose decoded name is
@@ -178,18 +214,28 @@ type auditLogRedactor struct {
 	// secrets are the values of every sanitised argument and header, decoded,
 	// raw and as transformed by the rules that matched them, longest first.
 	// They are masked wherever they reach the record in free text: rule
-	// messages, log data, matched values and error messages.
+	// messages, log data, matched values, error messages and the request body.
 	secrets []string
+	// unsearched says that the request has sanitised values that are not in
+	// secrets. No text can then be searched and found clean, so the texts that
+	// would be searched are masked whole.
+	unsearched bool
+	// textBudget and bodyBudget are what is left of maskSearchBudget for the
+	// rule messages and for the request body. They are separate so that a large
+	// body does not leave the messages unsearched.
+	textBudget int
+	bodyBudget int
 	// pathValues are the values of the sanitised ARGS_PATH arguments, longest
 	// first. Only the integration knows where they sit in the path, so they
 	// are looked for in it.
 	pathValues []string
-	// body is the request body as it goes to the record, and bodyErr the error
-	// of reading it. The body is read once, so what is logged is what was
-	// masked.
-	body     string
-	bodyErr  error
-	bodyDone bool
+	// body is the request body and bodyErr the error of reading it. The body
+	// is read once, so what is logged is what was masked. bodyReady says that
+	// body is what goes to the record.
+	body      string
+	bodyErr   error
+	bodyRead  bool
+	bodyReady bool
 }
 
 // newAuditLogRedactor returns nil when no sanitise* action ran, so the common
@@ -198,7 +244,7 @@ func (tx *Transaction) newAuditLogRedactor() *auditLogRedactor {
 	if tx.sanitise.isEmpty() {
 		return nil
 	}
-	r := &auditLogRedactor{tx: tx}
+	r := &auditLogRedactor{tx: tx, textBudget: maskSearchBudget, bodyBudget: maskSearchBudget}
 
 	seen := map[string]struct{}{}
 	add := func(v string) {
@@ -232,12 +278,14 @@ func (tx *Transaction) newAuditLogRedactor() *auditLogRedactor {
 		rawLeft := tx.WAF.ArgumentLimit
 		addRaw := func(values []string) {
 			for _, v := range values {
+				if _, ok := seen[v]; ok || v == "" {
+					continue
+				}
 				if rawLeft <= 0 {
+					r.unsearched = true
 					return
 				}
-				if _, ok := seen[v]; !ok && v != "" {
-					rawLeft--
-				}
+				rawLeft--
 				add(v)
 			}
 		}
@@ -250,7 +298,7 @@ func (tx *Transaction) newAuditLogRedactor() *auditLogRedactor {
 		if r.hasPositionalBody() {
 			var body string
 			body, r.bodyErr = tx.readRequestBodyForAuditLog()
-			r.bodyDone = true
+			r.bodyRead = true
 			if r.bodyErr == nil {
 				r.body, raw = r.sanitiseBody(body)
 				addRaw(raw)
@@ -312,14 +360,19 @@ func (r *auditLogRedactor) sanitiseBody(body string) (string, []string) {
 	return body, nil
 }
 
+// search masks every occurrence of a sanitised value in s, taking the work
+// from budget.
+func (r *auditLogRedactor) search(s string, budget *int) string {
+	if r.unsearched {
+		return mask(s)
+	}
+	s, *budget = maskValues(s, r.secrets, *budget)
+	return s
+}
+
 // maskSecrets masks every occurrence of a sanitised value in free text.
 func (r *auditLogRedactor) maskSecrets(s string) string {
-	for _, secret := range r.secrets {
-		if strings.Contains(s, secret) {
-			s = strings.ReplaceAll(s, secret, mask(secret))
-		}
-	}
-	return s
+	return r.search(s, &r.textBudget)
 }
 
 func (r *auditLogRedactor) uri(uri string) string {
@@ -329,16 +382,20 @@ func (r *auditLogRedactor) uri(uri string) string {
 }
 
 // requestBody returns the request body for the record. A url-encoded or JSON
-// body was masked by position when the redactor was built. Any other body has
-// its sanitised values masked wherever they occur, which over-masks rather
-// than leaks.
+// body was masked by position when the redactor was built. A body in any
+// format is then searched for the sanitised values, which masks a value that
+// another field repeats and over-masks rather than leaks.
 func (r *auditLogRedactor) requestBody() (string, error) {
-	if !r.bodyDone {
-		r.bodyDone = true
+	if r.bodyReady {
+		return r.body, r.bodyErr
+	}
+	r.bodyReady = true
+	if !r.bodyRead {
+		r.bodyRead = true
 		r.body, r.bodyErr = r.tx.readRequestBodyForAuditLog()
-		if r.bodyErr == nil && !r.hasPositionalBody() {
-			r.body = r.maskSecrets(r.body)
-		}
+	}
+	if r.bodyErr == nil {
+		r.body = r.search(r.body, &r.bodyBudget)
 	}
 	return r.body, r.bodyErr
 }
