@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1203,7 +1204,7 @@ func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
 // Transaction: when it does, make sure the field is reset on pool reuse, then
 // update wantFields.
 func TestTransactionFieldCount(t *testing.T) {
-	const wantFields = 35
+	const wantFields = 38
 	if got := reflect.TypeFor[Transaction]().NumField(); got != wantFields {
 		t.Fatalf("Transaction has %d fields, want %d. If you added a field, make sure it "+
 			"is reset on pool reuse in newTransaction() (or Close()), then update wantFields.", got, wantFields)
@@ -2827,4 +2828,174 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 	for b.Loop() {
 		waf.Rules.Eval(types.PhaseRequestHeaders, tx)
 	}
+}
+
+// Masking of query and body pairs is covered by the sanitise.yaml and
+// sanitise_limit.yaml profiles. These are the pair shapes their requests do not
+// have.
+func TestSanitiseURLEncoded(t *testing.T) {
+	sanitised := map[string]struct{}{"password": {}}
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"splits on the separator the argument parsers use", "x=1;password=s3cret&y=2", "x=1;password=s3cret&y=2"},
+		{"empty value is kept empty", "password=&x=1", "password=&x=1"},
+		{"pair without a value is untouched", "password&x=1", "password&x=1"},
+		{"empty input", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, masked := sanitiseURLEncoded(tt.in, sanitised)
+			if got != tt.want {
+				t.Errorf("sanitiseURLEncoded(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			if len(masked) != 0 {
+				t.Errorf("masked values = %q, want none", masked)
+			}
+		})
+	}
+}
+
+// Masking of a path argument is covered by the sanitise.yaml profile, for a
+// whole segment and for a value inside one. These are the paths its requests
+// do not have.
+func TestSanitisePath(t *testing.T) {
+	tests := []struct {
+		name       string
+		in         string
+		values     []string
+		want       string
+		wantMasked []string
+	}{
+		{"a value spanning segments is masked where it appears", "/static/a/b/c.js", []string{"a/b"}, "/static/***/c.js", nil},
+		{"a plus sign in a segment is literal", "/k/a+b", []string{"a+b"}, "/k/***", []string{"a+b"}},
+		{"a segment that only decodes to a space is not a plus", "/k/a+b", []string{"a b"}, "/k/a+b", nil},
+		{"the query is left alone", "/k/abc?next=abc", []string{"abc"}, "/k/***?next=abc", []string{"abc"}},
+		{"an encoded value inside a segment is not found", "/files/report-p%40ss.pdf", []string{"p@ss"}, "/files/report-p%40ss.pdf", nil},
+		{"no values", "/k/abc", nil, "/k/abc", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, masked := sanitisePath(tt.in, tt.values)
+			if got != tt.want {
+				t.Errorf("sanitisePath(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			if !slices.Equal(masked, tt.wantMasked) {
+				t.Errorf("masked values = %q, want %q", masked, tt.wantMasked)
+			}
+		})
+	}
+}
+
+// Not a profile: a profile would need megabytes of input to reach the budget.
+func TestMaskValues(t *testing.T) {
+	// One value more than is looked for without using the budget. None of them
+	// is in the texts below.
+	many := make([]string, maskSearchPasses+1)
+	for i := range many {
+		many[i] = "zz" + strconv.Itoa(i)
+	}
+	tests := []struct {
+		name       string
+		in         string
+		values     []string
+		budget     int
+		want       string
+		wantBudget int
+	}{
+		{"every occurrence of every value is masked", "pw hunter22 tok abc, again hunter22", []string{"hunter22", "abc"}, 0, "pw ******** tok ***, again ********", 0},
+		{"values are taken in the order given", "abcd", []string{"abcd", "bc"}, 0, "****", 0},
+		{"a few values are looked for without a budget", "nothing here", many[:maskSearchPasses], 0, "nothing here", 0},
+		// Each value costs the length of the text: with maskSearchPasses at 16,
+		// the 17 values of many cost 85 in the 5 bytes of "ab cd", and 18 cost 90.
+		{"more values take their work from the budget", "ab cd", append([]string{"cd"}, many...), 100, "ab **", 10},
+		{"work equal to the budget is done", "ab cd", many, 85, "ab cd", 0},
+		{"work over the budget masks the text whole and keeps the budget", "ab cd", many, 84, "*****", 84},
+		{"no values costs nothing", "text", nil, 5, "text", 5},
+		{"empty text costs nothing", "", many, 5, "", 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, left := maskValues(tt.in, tt.values, tt.budget)
+			if got != tt.want {
+				t.Errorf("maskValues(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			if left != tt.wantBudget {
+				t.Errorf("budget left = %d, want %d", left, tt.wantBudget)
+			}
+		})
+	}
+}
+
+// Not a profile: the harness cannot make the buffered request body unreadable.
+// The record must leave the body out and must not read it a second time, since
+// a body that a later read returned would be logged without having been masked.
+func TestAuditLogReadsSanitisedRequestBodyOnce(t *testing.T) {
+	if !environment.HasAccessToFS {
+		t.Skip("skipping test as it requires access to filesystem")
+	}
+	waf := NewWAF()
+	waf.RequestBodyAccess = true
+	// A body over the in-memory limit is kept in a temporary file, and closing
+	// that file makes every read of the body fail.
+	waf.SetRequestBodyInMemoryLimit(8)
+	tx := waf.NewTransaction()
+	tx.AuditLogParts = types.AuditLogParts("ABCKZ")
+	tx.ProcessURI("/login", "POST", "HTTP/1.1")
+	tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
+	tx.ProcessRequestHeaders()
+	const body = "user=bob&password=%68unter22"
+	if _, _, err := tx.WriteRequestBody([]byte(body)); err != nil {
+		t.Fatalf("Failed to write request body: %s", err.Error())
+	}
+	if _, err := tx.ProcessRequestBody(); err != nil {
+		t.Fatalf("Failed to process request body: %s", err.Error())
+	}
+	if got := tx.variables.argsPost.Get("password"); len(got) != 1 || got[0] != "hunter22" {
+		t.Fatalf("ARGS_POST:password = %q, want it parsed from the body", got)
+	}
+	tx.SanitiseArg("password")
+	// A rule that matched REQUEST_BODY while it could be read logged the body as
+	// the client spelled it.
+	tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{
+		Audit_: true,
+		Rule_:  &corazarules.RuleMetadata{ID_: 1},
+		MatchedDatas_: []types.MatchData{&corazarules.MatchData{
+			Variable_: variables.RequestBody,
+			Value_:    body,
+			Message_:  "body seen",
+			Data_:     "body " + body,
+		}},
+	})
+
+	file := tx.requestBodyBuffer.writer
+	if file == nil {
+		t.Fatal("request body was not buffered in a file")
+	}
+	t.Cleanup(func() { os.Remove(file.Name()) })
+	if err := file.Close(); err != nil {
+		t.Fatalf("Failed to close the request body file: %s", err.Error())
+	}
+
+	readers := len(tx.requestBodyBuffer.readers)
+	al := tx.AuditLog()
+	if body := al.Transaction().Request().Body(); body != "" {
+		t.Errorf("request body = %q, want it left out after a failed read", body)
+	}
+	if got := len(tx.requestBodyBuffer.readers) - readers; got != 1 {
+		t.Errorf("request body was read %d times, want 1", got)
+	}
+	// Without the body the redactor does not know how the password was spelled
+	// in it, so it cannot search the message and has to mask it whole.
+	messages := al.Messages()
+	if len(messages) != 1 {
+		t.Fatalf("got %d messages, want 1", len(messages))
+	}
+	if data := messages[0].Data().Data(); strings.Contains(data, "%68unter22") {
+		t.Errorf("message data = %q, want the password masked as the body spelled it", data)
+	}
+	// Close reports the file that this test already closed.
+	_ = tx.Close()
 }
