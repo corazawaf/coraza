@@ -266,7 +266,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 				case r.MultiMatch:
 					args, errs = r.transformMultiMatchArg(arg)
 					argsLen = len(args)
-				case useCache:
+				case useCache && len(arg.Value()) >= transformationCacheMinLength:
 					args[0], errs = r.transformArg(arg, cache)
 					argsLen = 1
 				default:
@@ -448,6 +448,13 @@ func transformationCacheable(rv ruleVariableParams) bool {
 	}
 	return true
 }
+
+// transformationCacheMinLength is the value length from which transformed
+// values go through the per-phase cache. Shorter values (most JSON fields,
+// IDs, cookie values) make up nearly all of a phase's entries and are cheap
+// to recompute, so they are transformed directly and the map stays small
+// enough to be emptied in place rather than regrown.
+const transformationCacheMinLength = 64
 
 // transformArg runs the rule's transformations on arg through the per-phase cache.
 // Callers skip it for variables that are not transformationCacheable.

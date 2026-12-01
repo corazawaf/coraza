@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/debuglog"
@@ -913,7 +914,7 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 
 			tx := waf.NewTransaction()
 			for i := range nArgs {
-				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), fmt.Sprintf("value-%d", i))
+				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), fmt.Sprintf("value-%064d", i))
 			}
 			tx.variables.tx.Set("probe", []string{"value"})
 			tx.ProcessRequestHeaders()
@@ -1045,4 +1046,43 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 	if matchdata[0].Data() != "ARGS_GET:test-data" {
 		t.Errorf("Expected ArgsGet-data, got %s", matchdata[0].Data())
 	}
+}
+
+func TestTransformCacheMinLength(t *testing.T) {
+	newRule := func() *Rule {
+		r := NewRule()
+		r.ID_ = 1
+		r.LogID_ = "1"
+		if err := r.AddVariable(variables.ArgsGet, "", false); err != nil {
+			t.Fatal(err)
+		}
+		err := r.AddTransformation("lowercase", func(input string) (string, bool, error) {
+			return strings.ToLower(input), true, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.SetOperator(&dummyEqOperator{}, "@eq", "0")
+		return r
+	}
+
+	t.Run("short value skips the cache", func(t *testing.T) {
+		tx := NewWAF().NewTransaction()
+		tx.AddGetRequestArgument("test", "short")
+		var matchedValues []types.MatchData
+		newRule().doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
+		if len(tx.transformationCache) != 0 {
+			t.Errorf("Expected no cache entries for a short value, got %d", len(tx.transformationCache))
+		}
+	})
+
+	t.Run("long value is cached", func(t *testing.T) {
+		tx := NewWAF().NewTransaction()
+		tx.AddGetRequestArgument("test", strings.Repeat("a", 100))
+		var matchedValues []types.MatchData
+		newRule().doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
+		if len(tx.transformationCache) == 0 {
+			t.Error("Expected a cache entry for a long value, got none")
+		}
+	})
 }
