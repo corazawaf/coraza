@@ -130,9 +130,12 @@ Representative quotes from the issue thread:
     segment, such as `/files/report-p%40ss.pdf`;
   - it sits in a body that is neither url-encoded nor JSON in a spelling other
     than the parsed value;
-  - a rule wrote it into another variable in a changed form and a later rule
-    logs that variable. Transformed forms are only known for the matches the
-    record carries;
+  - a rule logs a text that holds it after a transformation that changes it,
+    such as the request URI after `t:lowercase`, or copies it into another
+    variable in a changed form. Transformed forms are only known for matches
+    on the argument or header itself;
+  - a rule logs a part of a sanitised header, such as one cookie of a
+    sanitised `Cookie` header. A header value is looked for as a whole;
   - another argument or header holds the same value. That copy is masked in
     the body and in rule messages, but the URI, `ARGS` and the headers are
     masked by name, so its name has to be sanitised as well.

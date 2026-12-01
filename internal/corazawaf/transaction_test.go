@@ -2830,20 +2830,20 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 	}
 }
 
+// Masking of query and body pairs is covered by the sanitise.yaml and
+// sanitise_limit.yaml profiles. These are the pair shapes their requests do not
+// have.
 func TestSanitiseURLEncoded(t *testing.T) {
-	sanitised := map[string]struct{}{"password": {}, "card no": {}}
+	sanitised := map[string]struct{}{"password": {}}
 	tests := []struct {
-		name       string
-		in         string
-		want       string
-		wantMasked []string
+		name string
+		in   string
+		want string
 	}{
-		{"matches the decoded name", "Card+No=4111&x=1", "Card+No=****&x=1", []string{"4111"}},
-		{"splits on the separator the argument parsers use", "x=1;password=s3cret&y=2", "x=1;password=s3cret&y=2", nil},
-		{"empty value is kept empty", "password=&x=1", "password=&x=1", nil},
-		{"pair without a value is untouched", "password&x=1", "password&x=1", nil},
-		{"no sanitised name leaves input as is", "user=bob&id=7", "user=bob&id=7", nil},
-		{"empty input", "", "", nil},
+		{"splits on the separator the argument parsers use", "x=1;password=s3cret&y=2", "x=1;password=s3cret&y=2"},
+		{"empty value is kept empty", "password=&x=1", "password=&x=1"},
+		{"pair without a value is untouched", "password&x=1", "password&x=1"},
+		{"empty input", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2851,33 +2851,16 @@ func TestSanitiseURLEncoded(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("sanitiseURLEncoded(%q) = %q, want %q", tt.in, got, tt.want)
 			}
-			if !slices.Equal(masked, tt.wantMasked) {
-				t.Errorf("masked values = %q, want %q", masked, tt.wantMasked)
+			if len(masked) != 0 {
+				t.Errorf("masked values = %q, want none", masked)
 			}
 		})
 	}
 }
 
-func TestSanitiseURI(t *testing.T) {
-	sanitised := map[string]struct{}{"token": {}}
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{"path without a query is untouched", "/token/abc123", "/token/abc123"},
-		{"query without the name is untouched", "/a?x=token", "/a?x=token"},
-		{"empty query", "/a?", "/a?"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got, _ := sanitiseURI(tt.in, sanitised); got != tt.want {
-				t.Errorf("sanitiseURI(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
+// Masking of a path argument is covered by the sanitise.yaml profile, for a
+// whole segment and for a value inside one. These are the paths its requests
+// do not have.
 func TestSanitisePath(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -2886,13 +2869,11 @@ func TestSanitisePath(t *testing.T) {
 		want       string
 		wantMasked []string
 	}{
-		{"a value inside a segment is masked where it appears", "/files/report-abc123.pdf", []string{"abc123"}, "/files/report-******.pdf", nil},
 		{"a value spanning segments is masked where it appears", "/static/a/b/c.js", []string{"a/b"}, "/static/***/c.js", nil},
 		{"a plus sign in a segment is literal", "/k/a+b", []string{"a+b"}, "/k/***", []string{"a+b"}},
 		{"a segment that only decodes to a space is not a plus", "/k/a+b", []string{"a b"}, "/k/a+b", nil},
 		{"the query is left alone", "/k/abc?next=abc", []string{"abc"}, "/k/***?next=abc", []string{"abc"}},
 		{"an encoded value inside a segment is not found", "/files/report-p%40ss.pdf", []string{"p@ss"}, "/files/report-p%40ss.pdf", nil},
-		{"a value that is not in the path leaves it as is", "/k/abc", []string{"zzz"}, "/k/abc", nil},
 		{"no values", "/k/abc", nil, "/k/abc", nil},
 	}
 	for _, tt := range tests {
@@ -2927,9 +2908,11 @@ func TestMaskValues(t *testing.T) {
 		{"every occurrence of every value is masked", "pw hunter22 tok abc, again hunter22", []string{"hunter22", "abc"}, 0, "pw ******** tok ***, again ********", 0},
 		{"values are taken in the order given", "abcd", []string{"abcd", "bc"}, 0, "****", 0},
 		{"a few values are looked for without a budget", "nothing here", many[:maskSearchPasses], 0, "nothing here", 0},
-		{"more values take their work from the budget", "ab cd", append([]string{"cd"}, many...), 100, "ab **", 100 - 5*(maskSearchPasses+2)},
-		{"work equal to the budget is done", "ab cd", many, 5 * (maskSearchPasses + 1), "ab cd", 0},
-		{"work over the budget masks the text whole and keeps the budget", "ab cd", many, 5*(maskSearchPasses+1) - 1, "*****", 5*(maskSearchPasses+1) - 1},
+		// Each value costs the length of the text: with maskSearchPasses at 16,
+		// the 17 values of many cost 85 in the 5 bytes of "ab cd", and 18 cost 90.
+		{"more values take their work from the budget", "ab cd", append([]string{"cd"}, many...), 100, "ab **", 10},
+		{"work equal to the budget is done", "ab cd", many, 85, "ab cd", 0},
+		{"work over the budget masks the text whole and keeps the budget", "ab cd", many, 84, "*****", 84},
 		{"no values costs nothing", "text", nil, 5, "text", 5},
 		{"empty text costs nothing", "", many, 5, "", 5},
 	}

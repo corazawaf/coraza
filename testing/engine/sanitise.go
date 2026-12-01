@@ -161,6 +161,19 @@ var _ = profile.RegisterProfile(profile.Profile{
 			}}},
 		},
 		{
+			Title: "path argument inside a segment is masked where it appears",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{
+					URI:      "/files/report-abc12345.pdf",
+					PathArgs: map[string]string{"token": "abc12345"},
+				},
+				Output: profile.ExpectedOutput{
+					AuditLogContains:   "/files/report-********.pdf",
+					NoAuditLogContains: "abc12345",
+				},
+			}}},
+		},
+		{
 			Title: "sanitiseMatched masks a matched path argument",
 			Stages: []profile.Stage{{Stage: profile.SubStage{
 				Input: profile.StageInput{
@@ -180,6 +193,16 @@ var _ = profile.RegisterProfile(profile.Profile{
 				Output: profile.ExpectedOutput{
 					AuditLogContains:   "PassWord=********",
 					NoAuditLogContains: "caseval1",
+				},
+			}}},
+		},
+		{
+			Title: "an encoded argument name is matched after decoding",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{URI: "/?pass%77ord=enc0ded1"},
+				Output: profile.ExpectedOutput{
+					AuditLogContains:   "pass%77ord=********",
+					NoAuditLogContains: "enc0ded1",
 				},
 			}}},
 		},
