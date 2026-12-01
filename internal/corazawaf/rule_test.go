@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/debuglog"
@@ -836,6 +835,8 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 		variable variables.RuleVariable
 		key      string
 		count    bool
+		// length sets the argument value length; 0 keeps the default 70-byte value
+		length int
 		// wantRuns is how many times the transformation runs in the phase
 		wantRuns int
 		// wantEntries is the cache size by the last rule of the phase
@@ -868,6 +869,29 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 			variable:    variables.ArgsCombinedSize,
 			wantRuns:    nRules,
 			wantEntries: 0,
+		},
+		{
+			// Under the 64-byte minimum the value is transformed again for
+			// every rule instead of being read back from the cache.
+			name:        "values under 64 bytes skip the cache and run for every rule",
+			variable:    variables.ArgsGet,
+			length:      5,
+			wantRuns:    nArgs * nRules,
+			wantEntries: 0,
+		},
+		{
+			name:        "63-byte values skip the cache and run for every rule",
+			variable:    variables.ArgsGet,
+			length:      63,
+			wantRuns:    nArgs * nRules,
+			wantEntries: 0,
+		},
+		{
+			name:        "64-byte values run once and are cached",
+			variable:    variables.ArgsGet,
+			length:      64,
+			wantRuns:    nArgs,
+			wantEntries: nArgs,
 		},
 	}
 
@@ -914,7 +938,11 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 
 			tx := waf.NewTransaction()
 			for i := range nArgs {
-				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), fmt.Sprintf("value-%064d", i))
+				value := fmt.Sprintf("value-%064d", i)
+				if tt.length > 0 {
+					value = fmt.Sprintf("v%0*d", tt.length-1, i)
+				}
+				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), value)
 			}
 			tx.variables.tx.Set("probe", []string{"value"})
 			tx.ProcessRequestHeaders()
@@ -1048,41 +1076,3 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 	}
 }
 
-func TestTransformCacheMinLength(t *testing.T) {
-	newRule := func() *Rule {
-		r := NewRule()
-		r.ID_ = 1
-		r.LogID_ = "1"
-		if err := r.AddVariable(variables.ArgsGet, "", false); err != nil {
-			t.Fatal(err)
-		}
-		err := r.AddTransformation("lowercase", func(input string) (string, bool, error) {
-			return strings.ToLower(input), true, nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.SetOperator(&dummyEqOperator{}, "@eq", "0")
-		return r
-	}
-
-	t.Run("short value skips the cache", func(t *testing.T) {
-		tx := NewWAF().NewTransaction()
-		tx.AddGetRequestArgument("test", "short")
-		var matchedValues []types.MatchData
-		newRule().doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
-		if len(tx.transformationCache) != 0 {
-			t.Errorf("Expected no cache entries for a short value, got %d", len(tx.transformationCache))
-		}
-	})
-
-	t.Run("long value is cached", func(t *testing.T) {
-		tx := NewWAF().NewTransaction()
-		tx.AddGetRequestArgument("test", strings.Repeat("a", 100))
-		var matchedValues []types.MatchData
-		newRule().doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
-		if len(tx.transformationCache) == 0 {
-			t.Error("Expected a cache entry for a long value, got none")
-		}
-	})
-}
