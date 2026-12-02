@@ -5,7 +5,6 @@ package coraza
 
 import (
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -186,7 +185,7 @@ func TestPopulateAuditLog(t *testing.T) {
 				auditLog: &auditLogConfig{writer: writer},
 			},
 			check: func(t *testing.T, waf *corazawaf.WAF) {
-				if reflect.DeepEqual(waf.AuditLogWriter(), &writer) {
+				if waf.AuditLogWriter() != writer {
 					t.Fatal("expected AuditLogWriter to be set")
 				}
 			},
