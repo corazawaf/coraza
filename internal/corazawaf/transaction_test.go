@@ -2828,3 +2828,71 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 		waf.Rules.Eval(types.PhaseRequestHeaders, tx)
 	}
 }
+
+func TestArgsRawCollectionsAndGetters(t *testing.T) {
+	waf := NewWAF()
+	waf.ArgumentLimit = 2
+	tx := waf.NewTransaction()
+	defer tx.Close()
+
+	tx.ProcessURI("/test?k%65y=val%20one&extra=2&dropped=3", "GET", "HTTP/1.1")
+	if tx.Variables().ArgumentsLimitReached().Get() != "1" {
+		t.Fatal("expected ArgumentsLimitReached to be set to 1")
+	}
+
+	// Trigger addGetRequestArgumentRaw over-limit guard directly.
+	tx.addGetRequestArgumentRaw("overflow", "ignored")
+	if got := tx.Variables().ArgsGetRaw().Get("overflow"); len(got) != 0 {
+		t.Fatalf("expected overflow raw arg to be skipped, got %v", got)
+	}
+
+	tx.AddPostRequestArgument("p%61ram", "v%3D1")
+
+	vars := tx.Variables()
+	if got := vars.ArgsGetRaw().Get("k%65y"); len(got) != 1 || got[0] != "val%20one" {
+		t.Fatalf("ArgsGetRaw() mismatch: got %v", got)
+	}
+	if got := vars.ArgsPostRaw().Get("p%61ram"); len(got) != 1 || got[0] != "v%3D1" {
+		t.Fatalf("ArgsPostRaw() mismatch: got %v", got)
+	}
+	if got := vars.ArgsRaw().Get("k%65y"); len(got) != 1 || got[0] != "val%20one" {
+		t.Fatalf("ArgsRaw() mismatch for GET key: got %v", got)
+	}
+	if got := vars.ArgsRaw().Get("p%61ram"); len(got) != 1 || got[0] != "v%3D1" {
+		t.Fatalf("ArgsRaw() mismatch for POST key: got %v", got)
+	}
+	if got := vars.ArgsGetNamesRaw().FindString("k%65y"); len(got) != 1 || got[0].Value() != "k%65y" {
+		t.Fatalf("ArgsGetNamesRaw() mismatch: got %v", got)
+	}
+	if got := vars.ArgsPostNamesRaw().FindString("p%61ram"); len(got) != 1 || got[0].Value() != "p%61ram" {
+		t.Fatalf("ArgsPostNamesRaw() mismatch: got %v", got)
+	}
+	if got := vars.ArgsNamesRaw().FindString("k%65y"); len(got) != 1 || got[0].Value() != "k%65y" {
+		t.Fatalf("ArgsNamesRaw() mismatch: got %v", got)
+	}
+
+	rawVars := []variables.RuleVariable{
+		variables.ArgsRaw,
+		variables.ArgsGetRaw,
+		variables.ArgsPostRaw,
+		variables.ArgsNamesRaw,
+		variables.ArgsGetNamesRaw,
+		variables.ArgsPostNamesRaw,
+	}
+	for _, rv := range rawVars {
+		if tx.Collection(rv) == nil {
+			t.Fatalf("tx.Collection(%v) returned nil", rv)
+		}
+		stopped := false
+		vars.All(func(v variables.RuleVariable, col collection.Collection) bool {
+			if v == rv {
+				stopped = true
+				return false
+			}
+			return true
+		})
+		if !stopped {
+			t.Fatalf("vars.All did not visit %v", rv)
+		}
+	}
+}
