@@ -1171,11 +1171,17 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		Str("body_processor", rbp).
 		Msg("Attempting to process request body")
 
+	storagePath := tx.WAF.UploadDir
+	if storagePath == "" {
+		storagePath = tx.WAF.TmpDir
+	}
+
 	if err := bodyprocessor.ProcessRequest(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
 		Mime:                      mimeType,
-		StoragePath:               tx.WAF.UploadDir,
+		StoragePath:               storagePath,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
 		ArgumentLimit:             tx.WAF.ArgumentLimit,
+		SaveUploadedFiles:         tx.WAF.TmpSaveUploadedFiles || tx.WAF.UploadKeepFiles != types.UploadKeepFilesOff,
 	}); err != nil {
 		tx.debugLogger.Error().Err(err).Msg("Failed to process request body")
 		tx.generateRequestBodyError(err)

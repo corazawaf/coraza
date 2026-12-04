@@ -162,6 +162,25 @@ func TestValidate(t *testing.T) {
 				w.UploadDir = "/tmp"
 			},
 		}
+		testCases["tmp save uploaded files without upload dir"] = struct {
+			customizer func(*WAF)
+			expectErr  bool
+		}{
+			expectErr: false,
+			customizer: func(w *WAF) {
+				w.TmpSaveUploadedFiles = true
+			},
+		}
+	} else {
+		testCases["tmp save uploaded files without fs access"] = struct {
+			customizer func(*WAF)
+			expectErr  bool
+		}{
+			expectErr: true,
+			customizer: func(w *WAF) {
+				w.TmpSaveUploadedFiles = true
+			},
+		}
 	}
 
 	for name, tCase := range testCases {

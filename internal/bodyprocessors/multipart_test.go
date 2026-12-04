@@ -138,7 +138,8 @@ func TestMultipartTempFileRecordedOnCopyError(t *testing.T) {
 	mp := multipartProcessor(t)
 	v := corazawaf.NewTransactionVariables()
 	if err := mp.ProcessRequest(r, v, plugintypes.BodyProcessorOptions{
-		Mime: "multipart/form-data; boundary=a",
+		Mime:              "multipart/form-data; boundary=a",
+		SaveUploadedFiles: true,
 	}); err == nil {
 		t.Fatal("expected an error from the truncated body")
 	}
@@ -454,8 +455,9 @@ func TestMultipartDoesNotAccumulateOpenFileDescriptors(t *testing.T) {
 	mp := multipartProcessor(t)
 	v := corazawaf.NewTransactionVariables()
 	err := mp.ProcessRequest(strings.NewReader(payload.String()), v, plugintypes.BodyProcessorOptions{
-		Mime:        "multipart/form-data; boundary=" + boundary,
-		StoragePath: t.TempDir(),
+		Mime:              "multipart/form-data; boundary=" + boundary,
+		StoragePath:       t.TempDir(),
+		SaveUploadedFiles: true,
 	})
 	close(done)
 	wg.Wait()
@@ -891,6 +893,72 @@ func TestMultipartFilenameDuplicateName(t *testing.T) {
 	files := v.Files().FindAll()
 	if len(files) != len(want) {
 		t.Fatalf("FILES = %v, want %d entries", files, len(want))
+	}
+}
+
+func TestMultipartSaveUploadedFiles(t *testing.T) {
+	payload := "--a\r\n" +
+		"Content-Disposition: form-data; name=\"upload\"; filename=\"test.txt\"\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"\r\n" +
+		"hello multipart" +
+		"\r\n--a--\r\n"
+
+	mp := multipartProcessor(t)
+
+	t.Run("disabled by default does not write temp file", func(t *testing.T) {
+		storageDir := t.TempDir()
+		v := corazawaf.NewTransactionVariables()
+		if err := mp.ProcessRequest(strings.NewReader(payload), v, plugintypes.BodyProcessorOptions{
+			Mime:              "multipart/form-data; boundary=a",
+			StoragePath:       storageDir,
+			SaveUploadedFiles: false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if names := v.FilesTmpNames().(*collections.Map).Get(""); len(names) != 0 {
+			t.Fatalf("expected FILES_TMPNAMES to be empty, got %v", names)
+		}
+		entries, err := os.ReadDir(storageDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected no temp files in %s, got %d", storageDir, len(entries))
+		}
+		if got := v.Files().(*collections.Map).Get(""); len(got) != 1 || got[0] != "test.txt" {
+			t.Fatalf("expected FILES=[test.txt], got %v", got)
+		}
+		if got := v.FilesCombinedSize().Get(); got != "15" {
+			t.Fatalf("expected FILES_COMBINED_SIZE=15, got %q", got)
+		}
+	})
+
+	if environment.HasAccessToFS {
+		t.Run("enabled writes temp file and records FILES_TMPNAMES", func(t *testing.T) {
+			storageDir := t.TempDir()
+			v := corazawaf.NewTransactionVariables()
+			if err := mp.ProcessRequest(strings.NewReader(payload), v, plugintypes.BodyProcessorOptions{
+				Mime:              "multipart/form-data; boundary=a",
+				StoragePath:       storageDir,
+				SaveUploadedFiles: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			names := v.FilesTmpNames().(*collections.Map).Get("")
+			if len(names) != 1 {
+				t.Fatalf("expected 1 entry in FILES_TMPNAMES, got %v", names)
+			}
+			content, err := os.ReadFile(names[0])
+			if err != nil {
+				t.Fatalf("failed reading temp file %q: %v", names[0], err)
+			}
+			if string(content) != "hello multipart" {
+				t.Fatalf("unexpected temp file content %q", string(content))
+			}
+		})
 	}
 }
 

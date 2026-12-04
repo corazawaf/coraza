@@ -115,8 +115,8 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		if filename != "" {
 			var size int64
 			seenUnexpectedEOF := false
-			if environment.HasAccessToFS {
-				// Only copy file to temp when not running in TinyGo
+			if environment.HasAccessToFS && options.SaveUploadedFiles {
+				// Only copy file to temp when filesystem access is available and saving uploaded files is enabled
 				temp, err := os.CreateTemp(storagePath, "crzmp*")
 				if err != nil {
 					v.MultipartStrictError().(*collections.Single).Set("1")

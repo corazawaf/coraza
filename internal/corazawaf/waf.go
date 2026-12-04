@@ -106,6 +106,10 @@ type WAF struct {
 	// Path to store data files (ex. cache)
 	DataDir string
 
+	// TmpSaveUploadedFiles controls whether uploaded multipart files are written
+	// to temporary files on disk during transaction processing.
+	TmpSaveUploadedFiles bool
+
 	// UploadKeepFiles controls whether uploaded files are kept after the transaction.
 	// On: always keep, Off: always delete (default), RelevantOnly: keep only if log-relevant rules matched (excluding nolog rules).
 	UploadKeepFiles types.UploadKeepFilesStatus
@@ -480,6 +484,9 @@ func (w *WAF) Validate() error {
 			return errors.New("SecUploadDir is required when SecUploadKeepFiles is enabled")
 		}
 	} else {
+		if w.TmpSaveUploadedFiles {
+			return errors.New("SecTmpSaveUploadedFiles requires filesystem access, which is not available in this build")
+		}
 		if w.UploadKeepFiles != types.UploadKeepFilesOff {
 			return errors.New("SecUploadKeepFiles requires filesystem access, which is not available in this build")
 		}
