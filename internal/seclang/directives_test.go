@@ -329,6 +329,11 @@ func TestDirectives(t *testing.T) {
 			{"Ox", expectErrorOnDirective},
 			{"Off", func(w *corazawaf.WAF) bool { return w.UploadKeepFiles == types.UploadKeepFilesOff }},
 		},
+		"SecTmpSaveUploadedFiles": {
+			{"", expectErrorOnDirective},
+			{"Ox", expectErrorOnDirective},
+			{"Off", func(w *corazawaf.WAF) bool { return !w.TmpSaveUploadedFiles }},
+		},
 		"SecUploadFileMode": {
 			{"", expectErrorOnDirective},
 			{"888", expectErrorOnDirective},
@@ -514,6 +519,13 @@ func TestDirectives(t *testing.T) {
 		directiveCases["SecUploadKeepFiles"] = append(directiveCases["SecUploadKeepFiles"],
 			directiveCase{"On", func(w *corazawaf.WAF) bool { return w.UploadKeepFiles == types.UploadKeepFilesOn }},
 			directiveCase{"RelevantOnly", func(w *corazawaf.WAF) bool { return w.UploadKeepFiles == types.UploadKeepFilesRelevantOnly }},
+		)
+		directiveCases["SecTmpSaveUploadedFiles"] = append(directiveCases["SecTmpSaveUploadedFiles"],
+			directiveCase{"On", func(w *corazawaf.WAF) bool { return w.TmpSaveUploadedFiles }},
+		)
+	} else {
+		directiveCases["SecTmpSaveUploadedFiles"] = append(directiveCases["SecTmpSaveUploadedFiles"],
+			directiveCase{"On", expectErrorOnDirective},
 		)
 	}
 

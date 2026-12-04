@@ -28,6 +28,10 @@ type BodyProcessorOptions struct {
 	// ArgumentLimit is the maximum number of arguments accepted per collection.
 	// When exceeded, additional arguments are dropped and ArgumentsLimitReached is set.
 	ArgumentLimit int
+	// SaveUploadedFiles controls whether multipart file parts are written to
+	// temporary files on disk (populating FILES_TMPNAMES). When false, file
+	// parts are streamed without creating temporary files.
+	SaveUploadedFiles bool
 }
 
 // BodyProcessor interface is used to create

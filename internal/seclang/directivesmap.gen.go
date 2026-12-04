@@ -55,6 +55,7 @@ var (
 	_ directive = directiveSecAuditLogParts
 	_ directive = directiveSecAuditEngine
 	_ directive = directiveSecDataDir
+	_ directive = directiveSecTmpSaveUploadedFiles
 	_ directive = directiveSecUploadKeepFiles
 	_ directive = directiveSecUploadFileMode
 	_ directive = directiveSecUploadFileLimit
@@ -122,6 +123,7 @@ var directivesMap = map[string]directive{
 	"secauditlogparts":               directiveSecAuditLogParts,
 	"secauditengine":                 directiveSecAuditEngine,
 	"secdatadir":                     directiveSecDataDir,
+	"sectmpsaveuploadedfiles":        directiveSecTmpSaveUploadedFiles,
 	"secuploadkeepfiles":             directiveSecUploadKeepFiles,
 	"secuploadfilemode":              directiveSecUploadFileMode,
 	"secuploadfilelimit":             directiveSecUploadFileLimit,
