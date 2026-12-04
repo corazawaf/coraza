@@ -189,6 +189,8 @@ SecDataDir /tmp/
 
 # Controls whether uploaded files via multipart/form-data requests will be
 # saved to temporary files on disk (enabling FILES_TMPNAMES and @inspectFile).
+# Note: Setting SecUploadKeepFiles to On or RelevantOnly also saves temporary
+# files and populates FILES_TMPNAMES regardless of this setting.
 #
 #SecTmpSaveUploadedFiles Off
 

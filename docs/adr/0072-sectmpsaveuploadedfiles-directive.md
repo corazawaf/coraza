@@ -29,8 +29,11 @@ This caused two issues:
 ## Decision Drivers
 
 - ModSecurity parity (`SecTmpSaveUploadedFiles On|Off`, defaulting to `Off`).
-- Avoid disk writes for multipart uploads unless temp file storage or file
-  retention is explicitly enabled.
+- Avoid separate temp-file disk writes for extracted multipart file parts
+  unless temp file storage or file retention is explicitly enabled. (Note: the
+  request-body buffer itself may still spill to disk when exceeding
+  `SecRequestBodyInMemoryLimit`, which is 131072 bytes in
+  `coraza.conf-recommended`.)
 - Respect the interplay with `SecUploadKeepFiles` (ADR-0046): keeping files
   (`On` or `RelevantOnly`) requires writing temporary files even if
   `SecTmpSaveUploadedFiles` is `Off`, whereas `SecTmpSaveUploadedFiles On`
@@ -84,10 +87,12 @@ Specifically:
 
 ## Consequences
 
-- **Positive:** Eliminates unexpected temp disk I/O for default multipart
-  configurations, matches ModSecurity's documented behavior, and enables
-  `@inspectFile` workflows without requiring `SecUploadKeepFiles On|RelevantOnly`
-  or `SecUploadDir`.
+- **Positive:** Eliminates unnecessary per-part temp-file disk writes for
+  extracted multipart file parts in default configurations, matches ModSecurity's
+  documented behavior, and enables `@inspectFile` workflows without requiring
+  `SecUploadKeepFiles On|RelevantOnly` or `SecUploadDir`. Note that
+  `SecTmpSaveUploadedFiles Off` does not prevent the request-body buffer from
+  spilling to disk if the request body exceeds `SecRequestBodyInMemoryLimit`.
 - **Negative / Breaking consideration:** Existing Coraza users who relied on
   `FILES_TMPNAMES` being populated without setting `SecTmpSaveUploadedFiles On`
   or `SecUploadKeepFiles On|RelevantOnly` will need to enable

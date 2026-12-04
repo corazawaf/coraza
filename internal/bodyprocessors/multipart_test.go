@@ -455,8 +455,9 @@ func TestMultipartDoesNotAccumulateOpenFileDescriptors(t *testing.T) {
 	mp := multipartProcessor(t)
 	v := corazawaf.NewTransactionVariables()
 	err := mp.ProcessRequest(strings.NewReader(payload.String()), v, plugintypes.BodyProcessorOptions{
-		Mime:        "multipart/form-data; boundary=" + boundary,
-		StoragePath: t.TempDir(),
+		Mime:              "multipart/form-data; boundary=" + boundary,
+		StoragePath:       t.TempDir(),
+		SaveUploadedFiles: true,
 	})
 	close(done)
 	wg.Wait()
