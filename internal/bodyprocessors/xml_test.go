@@ -153,39 +153,79 @@ func TestXMLUnexpectedEOF(t *testing.T) {
 	}
 }
 
-func TestXMLProcessResponseAndArgumentLimit(t *testing.T) {
+func TestXMLProcessAndArgumentLimit(t *testing.T) {
 	bp := &xmlBodyProcessor{}
 	xmldoc := `<response status="ok" code="200" extra="val"><data>SecretPayload</data><more>Text</more></response>`
 
-	// Without limit
-	v := newTestTransactionVariables()
-	err := bp.ProcessResponse(strings.NewReader(xmldoc), v, plugintypes.BodyProcessorOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.ArgumentsLimitReached().Get() == "1" {
-		t.Error("expected ArgumentsLimitReached not to be set")
-	}
-	if len(v.ResponseXML().Get("//@*")) != 3 {
-		t.Errorf("expected 3 attributes, got %d", len(v.ResponseXML().Get("//@*")))
-	}
-	if len(v.ResponseXML().Get("/*")) != 2 {
-		t.Errorf("expected 2 contents, got %d", len(v.ResponseXML().Get("/*")))
+	testCases := []struct {
+		name string
+		call func(body string, v *testTransactionVariables, opts plugintypes.BodyProcessorOptions) error
+		col  func(v *testTransactionVariables) *collections.Map
+	}{
+		{
+			name: "ProcessRequest",
+			call: func(body string, v *testTransactionVariables, opts plugintypes.BodyProcessorOptions) error {
+				return bp.ProcessRequest(strings.NewReader(body), v, opts)
+			},
+			col: func(v *testTransactionVariables) *collections.Map { return v.requestXML },
+		},
+		{
+			name: "ProcessResponse",
+			call: func(body string, v *testTransactionVariables, opts plugintypes.BodyProcessorOptions) error {
+				return bp.ProcessResponse(strings.NewReader(body), v, opts)
+			},
+			col: func(v *testTransactionVariables) *collections.Map { return v.responseXML },
+		},
 	}
 
-	// With ArgumentLimit = 2 (caps total collected attrs + contents to 2)
-	vLimited := newTestTransactionVariables()
-	err = bp.ProcessResponse(strings.NewReader(xmldoc), vLimited, plugintypes.BodyProcessorOptions{
-		ArgumentLimit: 2,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if vLimited.ArgumentsLimitReached().Get() != "1" {
-		t.Error("expected ArgumentsLimitReached to be set to 1")
-	}
-	total := len(vLimited.ResponseXML().Get("//@*")) + len(vLimited.ResponseXML().Get("/*"))
-	if total != 2 {
-		t.Errorf("expected 2 total XML items with limit=2, got %d", total)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Without limit
+			v := newTestTransactionVariables()
+			if err := tc.call(xmldoc, v, plugintypes.BodyProcessorOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if v.ArgumentsLimitReached().Get() == "1" {
+				t.Error("expected ArgumentsLimitReached not to be set")
+			}
+			if got := len(tc.col(v).Get("//@*")); got != 3 {
+				t.Errorf("expected 3 attributes, got %d", got)
+			}
+			if got := len(tc.col(v).Get("/*")); got != 2 {
+				t.Errorf("expected 2 contents, got %d", got)
+			}
+
+			// With ArgumentLimit = 2 (truncates inside attributes)
+			vAttrLimited := newTestTransactionVariables()
+			if err := tc.call(xmldoc, vAttrLimited, plugintypes.BodyProcessorOptions{ArgumentLimit: 2}); err != nil {
+				t.Fatal(err)
+			}
+			if vAttrLimited.ArgumentsLimitReached().Get() != "1" {
+				t.Error("expected ArgumentsLimitReached to be set to 1")
+			}
+			total := len(tc.col(vAttrLimited).Get("//@*")) + len(tc.col(vAttrLimited).Get("/*"))
+			if total != 2 {
+				t.Errorf("expected 2 total XML items with limit=2, got %d", total)
+			}
+
+			// With ArgumentLimit = 4 (3 attrs + 1 content; truncates inside CharData)
+			vContentLimited := newTestTransactionVariables()
+			if err := tc.call(xmldoc, vContentLimited, plugintypes.BodyProcessorOptions{ArgumentLimit: 4}); err != nil {
+				t.Fatal(err)
+			}
+			if vContentLimited.ArgumentsLimitReached().Get() != "1" {
+				t.Error("expected ArgumentsLimitReached to be set to 1 on CharData truncation")
+			}
+			totalContentLimited := len(tc.col(vContentLimited).Get("//@*")) + len(tc.col(vContentLimited).Get("/*"))
+			if totalContentLimited != 4 {
+				t.Errorf("expected 4 total XML items with limit=4, got %d", totalContentLimited)
+			}
+
+			// Malformed XML returns an error
+			vErr := newTestTransactionVariables()
+			if err := tc.call(`<root></mismatch>`, vErr, plugintypes.BodyProcessorOptions{}); err == nil {
+				t.Error("expected syntax error for mismatched XML closing tag")
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/collections"
 )
@@ -17,27 +18,18 @@ type xmlBodyProcessor struct {
 }
 
 func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
-	values, contents, truncated, err := readXML(reader, options.ArgumentLimit)
-	if err != nil {
-		return err
-	}
-	col := v.RequestXML()
-	col.Set("//@*", values)
-	col.Set("/*", contents)
-	if truncated {
-		if alr := v.ArgumentsLimitReached(); alr != nil {
-			alr.(*collections.Single).Set("1")
-		}
-	}
-	return nil
+	return processXML(reader, v, options, v.RequestXML())
 }
 
 func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
+	return processXML(reader, v, options, v.ResponseXML())
+}
+
+func processXML(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions, col collection.Map) error {
 	values, contents, truncated, err := readXML(reader, options.ArgumentLimit)
 	if err != nil {
 		return err
 	}
-	col := v.ResponseXML()
 	col.Set("//@*", values)
 	col.Set("/*", contents)
 	if truncated {
