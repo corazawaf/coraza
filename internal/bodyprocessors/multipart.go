@@ -238,8 +238,8 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				src = io.TeeReader(p, &asField)
 			}
 			seenUnexpectedEOF := false
-			if environment.HasAccessToFS && !overLimit {
-				// Only copy file to temp when not running in TinyGo
+			if environment.HasAccessToFS && !overLimit && options.SaveUploadedFiles {
+				// Only copy file to temp when filesystem access is available, within the upload file limit, and saving uploaded files is enabled
 				temp, err := os.CreateTemp(storagePath, "crzmp*")
 				if err != nil {
 					v.MultipartStrictError().(*collections.Single).Set("1")

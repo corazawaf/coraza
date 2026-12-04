@@ -1438,12 +1438,18 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 	// recorded earlier, and is put back afterwards; no rule runs in between.
 	limitReachedBefore := tx.variables.argumentsLimitReached.Get()
 	tx.variables.argumentsLimitReached.Set("0")
+	storagePath := tx.WAF.UploadDir
+	if storagePath == "" {
+		storagePath = tx.WAF.TmpDir
+	}
+
 	err = bodyprocessor.ProcessRequest(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
 		Mime:                      mimeType,
-		StoragePath:               tx.WAF.UploadDir,
+		StoragePath:               storagePath,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
 		ArgumentLimit:             tx.WAF.ArgumentLimit,
 		UploadFileLimit:           tx.WAF.UploadFileLimit,
+		SaveUploadedFiles:         tx.WAF.TmpSaveUploadedFiles || tx.WAF.UploadKeepFiles != types.UploadKeepFilesOff,
 	})
 	if tx.variables.argumentsLimitReached.Get() == "1" {
 		// A dropped body argument is also a request body error.
