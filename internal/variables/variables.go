@@ -513,7 +513,8 @@ const (
 	// ```
 	RequestCookiesNames // CanBeSelected
 	// Description: Contains a list of temporary files' names on the disk. Useful when used
-	// together with @inspectFile. Available only on inspected multipart/form-data requests.
+	// together with @inspectFile. Available only on inspected multipart/form-data requests
+	// when `SecTmpSaveUploadedFiles On` or `SecUploadKeepFiles On|RelevantOnly` is enabled.
 	// ---
 	// ```seclang
 	// SecRule FILES_TMPNAMES "@inspectFile /path/to/inspect_script.pl" "id:21"

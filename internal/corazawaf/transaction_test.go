@@ -2497,6 +2497,117 @@ func TestUploadKeepFiles(t *testing.T) {
 	})
 }
 
+func TestTmpSaveUploadedFiles(t *testing.T) {
+	payload := "--a\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename=\"upload.txt\"\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"\r\n" +
+		"uploaded payload" +
+		"\r\n--a--\r\n"
+
+	runMultipart := func(t *testing.T, waf *WAF, logMatched bool) []string {
+		t.Helper()
+		tx := waf.NewTransaction()
+		tx.ProcessConnection("127.0.0.1", 8080, "127.0.0.1", 80)
+		tx.ProcessURI("/upload", "POST", "HTTP/1.1")
+		tx.AddRequestHeader("Content-Type", "multipart/form-data; boundary=a")
+		tx.ProcessRequestHeaders()
+		if _, _, err := tx.WriteRequestBody([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ProcessRequestBody(); err != nil {
+			t.Fatal(err)
+		}
+		if logMatched {
+			tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: true})
+		}
+		tmpNames := append([]string(nil), tx.Variables().FilesTmpNames().(*collections.Map).Get("")...)
+		if err := tx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return tmpNames
+	}
+
+	t.Run("default Off does not write temp files", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		waf := NewWAF()
+		waf.RequestBodyAccess = true
+		waf.TmpDir = tmpDir
+
+		names := runMultipart(t, waf, false)
+		if len(names) != 0 {
+			t.Fatalf("expected FILES_TMPNAMES to be empty, got %v", names)
+		}
+		entries, err := os.ReadDir(tmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected no temp files in %s, got %d", tmpDir, len(entries))
+		}
+	})
+
+	if !environment.HasAccessToFS {
+		return
+	}
+
+	t.Run("TmpSaveUploadedFiles true populates FILES_TMPNAMES and deletes on Close", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		waf := NewWAF()
+		waf.RequestBodyAccess = true
+		waf.TmpSaveUploadedFiles = true
+		waf.TmpDir = tmpDir
+
+		names := runMultipart(t, waf, false)
+		if len(names) != 1 {
+			t.Fatalf("expected 1 entry in FILES_TMPNAMES, got %v", names)
+		}
+		if _, err := os.Stat(names[0]); !os.IsNotExist(err) {
+			t.Fatalf("expected temp file %q to be deleted on Close when UploadKeepFiles is Off", names[0])
+		}
+	})
+
+	t.Run("UploadKeepFiles On saves and retains temp files even when TmpSaveUploadedFiles is false", func(t *testing.T) {
+		uploadDir := t.TempDir()
+		waf := NewWAF()
+		waf.RequestBodyAccess = true
+		waf.UploadKeepFiles = types.UploadKeepFilesOn
+		waf.UploadDir = uploadDir
+
+		names := runMultipart(t, waf, false)
+		if len(names) != 1 {
+			t.Fatalf("expected 1 entry in FILES_TMPNAMES, got %v", names)
+		}
+		if _, err := os.Stat(names[0]); err != nil {
+			t.Fatalf("expected temp file %q to be kept when UploadKeepFiles is On: %v", names[0], err)
+		}
+	})
+
+	t.Run("UploadKeepFiles RelevantOnly saves and retains only when log rule matches", func(t *testing.T) {
+		uploadDir := t.TempDir()
+		waf := NewWAF()
+		waf.RequestBodyAccess = true
+		waf.UploadKeepFiles = types.UploadKeepFilesRelevantOnly
+		waf.UploadDir = uploadDir
+
+		keptNames := runMultipart(t, waf, true)
+		if len(keptNames) != 1 {
+			t.Fatalf("expected 1 entry in FILES_TMPNAMES, got %v", keptNames)
+		}
+		if _, err := os.Stat(keptNames[0]); err != nil {
+			t.Fatalf("expected temp file %q to be kept when log rule matched: %v", keptNames[0], err)
+		}
+
+		deletedNames := runMultipart(t, waf, false)
+		if len(deletedNames) != 1 {
+			t.Fatalf("expected 1 entry in FILES_TMPNAMES, got %v", deletedNames)
+		}
+		if _, err := os.Stat(deletedNames[0]); !os.IsNotExist(err) {
+			t.Fatalf("expected temp file %q to be deleted when no rule matched", deletedNames[0])
+		}
+	})
+}
+
 func TestRequestFilename(t *testing.T) {
 	tests := []struct {
 		name     string

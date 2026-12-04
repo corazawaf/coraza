@@ -1279,6 +1279,37 @@ func directiveSecDataDir(options *DirectiveOptions) error {
 	return nil
 }
 
+// Description: Configures whether files uploaded via multipart/form-data requests are
+// temporarily saved to disk during transaction processing.
+// Syntax: SecTmpSaveUploadedFiles On|Off
+// Default: Off
+// ---
+// When set to `On`, Coraza writes uploaded multipart file parts to temporary files on disk
+// and populates the `FILES_TMPNAMES` collection (for use with operators such as `@inspectFile`).
+// Temporary files are deleted when the transaction closes unless `SecUploadKeepFiles` preserves them.
+//
+// Example:
+// ```seclang
+// SecTmpSaveUploadedFiles On
+// ```
+func directiveSecTmpSaveUploadedFiles(options *DirectiveOptions) error {
+	if len(options.Opts) == 0 {
+		return errEmptyOptions
+	}
+
+	b, err := parseBoolean(options.Opts)
+	if err != nil {
+		return err
+	}
+
+	if !environment.HasAccessToFS && b {
+		return fmt.Errorf("SecTmpSaveUploadedFiles: cannot enable saving uploaded files: filesystem access is disabled")
+	}
+
+	options.WAF.TmpSaveUploadedFiles = b
+	return nil
+}
+
 // Description: Configures whether intercepted files will be kept after the transaction is processed.
 // Syntax: SecUploadKeepFiles On|RelevantOnly|Off
 // Default: Off
