@@ -835,6 +835,8 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 		variable variables.RuleVariable
 		key      string
 		count    bool
+		// length sets the argument value length; 0 keeps the default 70-byte value
+		length int
 		// wantRuns is how many times the transformation runs in the phase
 		wantRuns int
 		// wantEntries is the cache size by the last rule of the phase
@@ -867,6 +869,29 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 			variable:    variables.ArgsCombinedSize,
 			wantRuns:    nRules,
 			wantEntries: 0,
+		},
+		{
+			// Under the 64-byte minimum the value is transformed again for
+			// every rule instead of being read back from the cache.
+			name:        "values under 64 bytes skip the cache and run for every rule",
+			variable:    variables.ArgsGet,
+			length:      5,
+			wantRuns:    nArgs * nRules,
+			wantEntries: 0,
+		},
+		{
+			name:        "63-byte values skip the cache and run for every rule",
+			variable:    variables.ArgsGet,
+			length:      63,
+			wantRuns:    nArgs * nRules,
+			wantEntries: 0,
+		},
+		{
+			name:        "64-byte values run once and are cached",
+			variable:    variables.ArgsGet,
+			length:      64,
+			wantRuns:    nArgs,
+			wantEntries: nArgs,
 		},
 	}
 
@@ -913,7 +938,11 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 
 			tx := waf.NewTransaction()
 			for i := range nArgs {
-				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), fmt.Sprintf("value-%d", i))
+				value := fmt.Sprintf("value-%064d", i)
+				if tt.length > 0 {
+					value = fmt.Sprintf("v%0*d", tt.length-1, i)
+				}
+				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), value)
 			}
 			tx.variables.tx.Set("probe", []string{"value"})
 			tx.ProcessRequestHeaders()
@@ -1046,3 +1075,4 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 		t.Errorf("Expected ArgsGet-data, got %s", matchdata[0].Data())
 	}
 }
+
