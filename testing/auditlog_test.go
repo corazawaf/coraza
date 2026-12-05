@@ -412,158 +412,75 @@ func TestAuditLogRequestBody(t *testing.T) {
 	}
 }
 
-// Arule expected to be logged (log and auditlog flags enabled) should
-// print the error message in the audit log as part of the H section.
-func TestAuditLogHFlag(t *testing.T) {
-	waf := corazawaf.NewWAF()
-	parser := seclang.NewParser(waf)
-	if err := parser.FromString(`
-		SecRuleEngine DetectionOnly
-		SecAuditEngine On
-		SecAuditLogFormat json
-		SecAuditLogType serial
-		SecAuditLogParts AHZ
-		SecAuditLogRelevantStatus ".*"
-		# An audit log should contain messages section on H flag included
-		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'expected rule message'"
-	`); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
-		t.Fatal(err)
-	}
-	tx := waf.NewTransaction()
-	tx.AddGetRequestArgument("test", "test")
-	tx.ProcessRequestHeaders()
-	// now we read file
-	if _, err := file.Seek(0, 0); err != nil {
-		t.Error(err)
-	}
-	tx.ProcessLogging()
-	var al auditlog.Log
-	if err := json.NewDecoder(file).Decode(&al); err != nil {
-		t.Error(err)
-	}
-	if len(al.Messages()) != 1 {
-		t.Fatalf("Expected 1 message, got %d", len(al.Messages()))
-	}
-	type auditLogWithErrMesg interface{ ErrorMessage() string }
-	alWithErrMsg, ok := al.Messages()[0].(auditLogWithErrMesg)
-	if !ok {
-		t.Fatalf("Expected message to be of type auditLogWithErrMesg")
-	}
-	expected := "expected rule message"
-	if !strings.Contains(alWithErrMsg.ErrorMessage(), expected) {
-		t.Errorf("Expected audit log to contain %q, got %q", expected, alWithErrMsg.ErrorMessage())
-	}
-}
-
-// With H and K set, a rule matching several variables gets one message per
-// match but its error log, which already lists every match, only once.
+// Part H puts the rules' error log in the audit log messages, once per rule.
 // Not a profile: the harness cannot inspect audit log messages.
-func TestAuditLogHKFlagsErrorMessageOncePerRule(t *testing.T) {
-	waf := corazawaf.NewWAF()
-	parser := seclang.NewParser(waf)
-	if err := parser.FromString(`
-		SecRuleEngine DetectionOnly
-		SecAuditEngine On
-		SecAuditLogFormat json
-		SecAuditLogType serial
-		SecAuditLogParts AHKZ
-		SecAuditLogRelevantStatus ".*"
-		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'expected rule message'"
-	`); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
-		t.Fatal(err)
-	}
-	tx := waf.NewTransaction()
-	tx.AddGetRequestArgument("a", "1")
-	tx.AddGetRequestArgument("b", "2")
-	tx.AddGetRequestArgument("c", "3")
-	tx.ProcessRequestHeaders()
-	tx.ProcessLogging()
-	var al auditlog.Log
-	if err := json.NewDecoder(file).Decode(&al); err != nil {
-		t.Fatal(err)
-	}
-	if len(al.Messages()) != 3 {
-		t.Fatalf("Expected 3 messages, got %d", len(al.Messages()))
+func TestAuditLogErrorMessage(t *testing.T) {
+	tests := []struct {
+		name         string
+		parts        string
+		args         []string
+		wantMessages int
+		wantErrMsgs  int
+	}{
+		{name: "H without K", parts: "AHZ", args: []string{"a"}, wantMessages: 1, wantErrMsgs: 1},
+		{name: "K without H", parts: "ABCKZ", args: []string{"a"}, wantMessages: 1, wantErrMsgs: 0},
+		// The error log already lists every match, so it is not repeated per match.
+		{name: "H and K, three matches", parts: "AHKZ", args: []string{"a", "b", "c"}, wantMessages: 3, wantErrMsgs: 1},
 	}
 	type auditLogWithErrMesg interface{ ErrorMessage() string }
-	withErrMsg := 0
-	for _, m := range al.Messages() {
-		if m.(auditLogWithErrMesg).ErrorMessage() != "" {
-			withErrMsg++
-		}
-	}
-	if withErrMsg != 1 {
-		t.Errorf("Expected the rule error log once, got it on %d messages", withErrMsg)
-	}
-	if msg := al.Messages()[0].(auditLogWithErrMesg).ErrorMessage(); !strings.Contains(msg, "expected rule message") {
-		t.Errorf("Expected first message to carry the rule error log, got %q", msg)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			parser := seclang.NewParser(waf)
+			if err := parser.FromString(fmt.Sprintf(`
+				SecRuleEngine DetectionOnly
+				SecAuditEngine On
+				SecAuditLogFormat json
+				SecAuditLogType serial
+				SecAuditLogParts %s
+				SecAuditLogRelevantStatus ".*"
+				SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'expected rule message'"
+			`, tt.parts)); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.CreateTemp(t.TempDir(), "tmp.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
+				t.Fatal(err)
+			}
+			tx := waf.NewTransaction()
+			for _, arg := range tt.args {
+				tx.AddGetRequestArgument(arg, "test")
+			}
+			tx.ProcessRequestHeaders()
+			tx.ProcessLogging()
+			var al auditlog.Log
+			if err := json.NewDecoder(file).Decode(&al); err != nil {
+				t.Fatal(err)
+			}
+			if len(al.Messages()) != tt.wantMessages {
+				t.Fatalf("Expected %d messages, got %d", tt.wantMessages, len(al.Messages()))
+			}
+			errMsgs := 0
+			for _, m := range al.Messages() {
+				if msg := m.(auditLogWithErrMesg).ErrorMessage(); msg != "" {
+					errMsgs++
+					if !strings.Contains(msg, "expected rule message") {
+						t.Errorf("Expected error message to contain the rule message, got %q", msg)
+					}
+				}
+			}
+			if errMsgs != tt.wantErrMsgs {
+				t.Errorf("Expected %d messages with an error message, got %d", tt.wantErrMsgs, errMsgs)
+			}
+		})
 	}
 }
 
-func TestAuditLogWithKFlagWithoutHFlag(t *testing.T) {
-	waf := corazawaf.NewWAF()
-	parser := seclang.NewParser(waf)
-	if err := parser.FromString(`
-		SecRuleEngine DetectionOnly
-		SecAuditEngine On
-		SecAuditLogFormat json
-		SecAuditLogType serial
-		SecAuditLogParts ABCKZ
-		SecAuditLogRelevantStatus ".*"
-		# auditlog should not contain error logs without H flag included
-		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'unexpected logged message'"
-	`); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
-		t.Fatal(err)
-	}
-	tx := waf.NewTransaction()
-	tx.AddGetRequestArgument("test", "test")
-	tx.ProcessRequestHeaders()
-	// now we read file
-	if _, err := file.Seek(0, 0); err != nil {
-		t.Error(err)
-	}
-	tx.ProcessLogging()
-	var al auditlog.Log
-	if err := json.NewDecoder(file).Decode(&al); err != nil {
-		t.Error(err)
-	}
-	if len(al.Messages()) != 1 {
-		t.Fatalf("Expected 1 message, got %d", len(al.Messages()))
-	}
-	type auditLogWithErrMesg interface{ ErrorMessage() string }
-	alWithErrMsg, ok := al.Messages()[0].(auditLogWithErrMesg)
-	if !ok {
-		t.Fatalf("Expected message to be of type auditLogWithErrMesg")
-	}
-	notExpected := "unexpected logged message"
-	if strings.Contains(alWithErrMsg.ErrorMessage(), notExpected) {
-		t.Errorf("Not expected audit log to contain %q, got %q", notExpected, alWithErrMsg.ErrorMessage())
-	}
-}
 func TestAuditLogRelevantOnlyDetectionOnly(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	parser := seclang.NewParser(waf)
