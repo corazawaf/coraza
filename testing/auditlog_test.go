@@ -477,6 +477,9 @@ func TestAuditLogErrorMessage(t *testing.T) {
 			if errMsgs != tt.wantErrMsgs {
 				t.Errorf("Expected %d messages with an error message, got %d", tt.wantErrMsgs, errMsgs)
 			}
+			if tt.wantErrMsgs > 0 && al.Messages()[0].(auditLogWithErrMesg).ErrorMessage() == "" {
+				t.Errorf("Expected the first message to carry the error message")
+			}
 		})
 	}
 }
