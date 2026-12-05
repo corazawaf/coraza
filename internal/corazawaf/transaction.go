@@ -1638,7 +1638,7 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				mrWithlog, ok := mr.(*corazarules.MatchedRule)
 				if ok && mrWithlog.Audit() {
 					r := mr.Rule()
-					for _, matchData := range mr.MatchedDatas() {
+					for i, matchData := range mr.MatchedDatas() {
 						newAlEntry := auditlog.Message{
 							Actionset_: strings.Join(tx.WAF.ComponentNames, " "),
 							Message_:   matchData.Message(),
@@ -1658,8 +1658,9 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 							},
 						}
 						// If AuditLogPartAuditLogTrailer (H) is set, we expect to log the error messages emitted by the rules
-						// in the audit log
-						if auditLogPartAuditLogTrailerSet {
+						// in the audit log. ErrorLog() already covers every match of the rule, so it is attached to the
+						// first message only; repeating it per match made the record quadratic in the match count.
+						if auditLogPartAuditLogTrailerSet && i == 0 {
 							newAlEntry.ErrorMessage_ = mr.ErrorLog()
 						}
 						al.Messages_ = append(al.Messages_, newAlEntry)
