@@ -463,6 +463,59 @@ func TestAuditLogHFlag(t *testing.T) {
 	}
 }
 
+// With H and K set, a rule matching several variables gets one message per
+// match but its error log, which already lists every match, only once.
+// Not a profile: the harness cannot inspect audit log messages.
+func TestAuditLogHKFlagsErrorMessageOncePerRule(t *testing.T) {
+	waf := corazawaf.NewWAF()
+	parser := seclang.NewParser(waf)
+	if err := parser.FromString(`
+		SecRuleEngine DetectionOnly
+		SecAuditEngine On
+		SecAuditLogFormat json
+		SecAuditLogType serial
+		SecAuditLogParts AHKZ
+		SecAuditLogRelevantStatus ".*"
+		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'expected rule message'"
+	`); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
+		t.Fatal(err)
+	}
+	tx := waf.NewTransaction()
+	tx.AddGetRequestArgument("a", "1")
+	tx.AddGetRequestArgument("b", "2")
+	tx.AddGetRequestArgument("c", "3")
+	tx.ProcessRequestHeaders()
+	tx.ProcessLogging()
+	var al auditlog.Log
+	if err := json.NewDecoder(file).Decode(&al); err != nil {
+		t.Fatal(err)
+	}
+	if len(al.Messages()) != 3 {
+		t.Fatalf("Expected 3 messages, got %d", len(al.Messages()))
+	}
+	type auditLogWithErrMesg interface{ ErrorMessage() string }
+	withErrMsg := 0
+	for _, m := range al.Messages() {
+		if m.(auditLogWithErrMesg).ErrorMessage() != "" {
+			withErrMsg++
+		}
+	}
+	if withErrMsg != 1 {
+		t.Errorf("Expected the rule error log once, got it on %d messages", withErrMsg)
+	}
+	if msg := al.Messages()[0].(auditLogWithErrMesg).ErrorMessage(); !strings.Contains(msg, "expected rule message") {
+		t.Errorf("Expected first message to carry the rule error log, got %q", msg)
+	}
+}
+
 func TestAuditLogWithKFlagWithoutHFlag(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	parser := seclang.NewParser(waf)
