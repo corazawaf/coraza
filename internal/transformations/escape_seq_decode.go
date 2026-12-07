@@ -6,6 +6,7 @@ package transformations
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	utils "github.com/corazawaf/coraza/v3/internal/strings"
 )
@@ -79,6 +80,20 @@ func doEscapeSeqDecode(input string, pos int) (string, bool) {
 				continue
 			}
 
+			/* ANSI-C Unicode (\uXXXX or \UXXXXXXXX). */
+			if input[i+1] == 'u' || input[i+1] == 'U' {
+				hexDigits := 4
+				if input[i+1] == 'U' {
+					hexDigits = 8
+				}
+				if r, ok := decodeUnicodeEscape(input, i+2, hexDigits); ok {
+					d += utf8.EncodeRune(data[d:], r)
+					i += 2 + hexDigits
+					changed = true
+					continue
+				}
+			}
+
 			if isODigit(input[i+1]) { /* Octal. */
 				j := 2
 				for j < 4 && i+j < inputLen && isODigit(input[i+j]) {
@@ -116,4 +131,26 @@ func doEscapeSeqDecode(input string, pos int) (string, bool) {
 
 func isODigit(c byte) bool {
 	return (c >= '0') && (c <= '7')
+}
+
+// decodeUnicodeEscape parses an ANSI-C \uXXXX or \UXXXXXXXX escape sequence
+// starting at start. Non-scalar code points (surrogates or values above
+// utf8.MaxRune) are rejected so callers fall back to raw byte copying
+// rather than emitting replacement characters.
+func decodeUnicodeEscape(input string, start, digits int) (rune, bool) {
+	if start+digits > len(input) {
+		return 0, false
+	}
+	var r rune
+	for k := range digits {
+		c := input[start+k]
+		if !utils.ValidHex(c) {
+			return 0, false
+		}
+		r = (r << 4) | rune(xsingle2c(c))
+	}
+	if !utf8.ValidRune(r) {
+		return 0, false
+	}
+	return r, true
 }

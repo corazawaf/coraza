@@ -114,3 +114,37 @@ SecRule TX:matched_times "@eq 1" "id:11, phase:1, pass, log, t:none"
 SecRule TX:matched_times2 "@eq 2" "id:12, phase:1, pass, log, t:none"
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "jha-pravin",
+		Description: "Test escapeSeqDecode with ANSI-C unicode escapes",
+		Enabled:     true,
+		Name:        "escape_seq_decode_unicode.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "escapeSeqDecode decodes \\uXXXX and \\UXXXXXXXX sequences",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test",
+							Headers: map[string]string{
+								"X-Payload-U4": `\u003cscript\u003e`,
+								"X-Payload-U8": `\U0000003cscript\U0000003e`,
+							},
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{2001, 2002},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRule REQUEST_HEADERS:X-Payload-U4 "@contains <script>" "id:2001,phase:1,pass,log,t:none,t:escapeSeqDecode"
+SecRule REQUEST_HEADERS:X-Payload-U8 "@contains <script>" "id:2002,phase:1,pass,log,t:none,t:escapeSeqDecode"
+`,
+})

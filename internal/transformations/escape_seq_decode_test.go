@@ -28,7 +28,7 @@ func TestEscapeSeqDecode(t *testing.T) {
 		},
 		{
 			input: "\\a\\b\\f\\n\\r\\t\\v\\u0000\\?\\'\\\"\\0\\12\\123\\x00\\xff",
-			want:  "\a\b\f\n\r\t\vu0000?'\"\x00\nS\x00\xff",
+			want:  "\a\b\f\n\r\t\v\x00?'\"\x00\nS\x00\xff",
 		},
 		{
 			input: "\\z",
@@ -95,6 +95,51 @@ func TestEscapeSeqDecodeOctal(t *testing.T) {
 			}
 			if !changed {
 				t.Errorf("input %q: expected changed to be true", tt.input)
+			}
+		})
+	}
+}
+
+func TestEscapeSeqDecodeUnicode(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "u4 nul", input: `\u0000`, want: "\x00"},
+		{name: "u4 ascii", input: `\u0041\u006a\u006B`, want: "Ajk"},
+		{name: "u4 script payload", input: `\u003cscript\u003e`, want: "<script>"},
+		{name: "u4 2-byte utf8", input: `\u00e9`, want: "é"},
+		{name: "u4 3-byte utf8", input: `\u3042`, want: "あ"},
+		{name: "u4 trailing digit", input: `\u00415`, want: "A5"},
+		{name: "U8 ascii", input: `\U00000041`, want: "A"},
+		{name: "U8 2-byte utf8", input: `\U000000e9`, want: "é"},
+		{name: "U8 4-byte emoji", input: `\U0001F600`, want: "😀"},
+		{name: "U8 trailing char", input: `\U00000041B`, want: "AB"},
+		{name: "escaped backslash before u4", input: `\\u0041`, want: `\u0041`},
+		{name: "escaped backslash before U8", input: `\\U0001F600`, want: `\U0001F600`},
+		{name: "u4 too short", input: `\u123`, want: "u123"},
+		{name: "u4 invalid hex", input: `\u12zz`, want: "u12zz"},
+		{name: "U8 too short", input: `\U1234567`, want: "U1234567"},
+		{name: "U8 invalid hex", input: `\U1234567z`, want: "U1234567z"},
+		{name: "u4 high surrogate fallback", input: `\ud800`, want: "ud800"},
+		{name: "u4 low surrogate fallback", input: `\udfff`, want: "udfff"},
+		{name: "U8 surrogate fallback", input: `\U0000D800`, want: "U0000D800"},
+		{name: "U8 above max rune fallback", input: `\U00110000`, want: "U00110000"},
+		{name: "U8 max uint32 fallback", input: `\Uffffffff`, want: "Uffffffff"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			have, changed, err := escapeSeqDecode(tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if have != tc.want {
+				t.Errorf("input %q: have %q (% x), want %q (% x)", tc.input, have, have, tc.want, tc.want)
+			}
+			if !changed {
+				t.Errorf("input %q: expected changed to be true", tc.input)
 			}
 		})
 	}
