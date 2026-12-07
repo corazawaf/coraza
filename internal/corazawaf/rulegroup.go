@@ -170,10 +170,8 @@ func (rg *RuleGroup) Eval(phase types.RulePhase, tx *Transaction) bool {
 	tx.lastPhase = phase
 	usedRules := 0
 	ts := time.Now().UnixNano()
+	// The previous phase emptied the cache when it ended, see below.
 	transformationCache := tx.transformationCache
-	for k := range transformationCache {
-		delete(transformationCache, k)
-	}
 	// The logging phase always runs, as in ModSecurity: a plain allow issued in an
 	// earlier phase skips the remaining request and response phases, not this one.
 	// An allow issued by a logging phase rule still stops the rest of the phase.
@@ -266,7 +264,16 @@ RulesLoop:
 				break RulesLoop
 			}
 		case corazatypes.AllowTypeAll:
-			break RulesLoop
+			// A plain allow skips phases 1 to 4 but not the logging phase (see above).
+			// Multiphase evaluation can run a logging phase rule here, in an earlier phase
+			// where its variables are ready, and does not evaluate those variables again
+			// in phase 5. So keep looking for such rules and skip only the others.
+			if !multiphaseEvaluation || phase == types.PhaseLogging {
+				break RulesLoop
+			}
+			if r.Phase_ != types.PhaseLogging {
+				continue RulesLoop
+			}
 		}
 		// Reset matched_vars only when the previous rule actually populated it.
 		// In typical CRS evaluation most rules don't match, so this avoids
@@ -275,7 +282,17 @@ RulesLoop:
 			tx.variables.matchedVars.Reset()
 		}
 
+		// Past the switch above, a plain allow in phases 1 to 4 means r is a logging phase rule
+		// that multiphase evaluation runs early. As in phase 5, it must not change how the
+		// allowed request is handled: it keeps the plain allow and cannot interrupt.
+		earlyLoggingAfterAllow := multiphaseEvaluation &&
+			tx.AllowType == corazatypes.AllowTypeAll && phase != types.PhaseLogging
+
 		r.Evaluate(phase, tx, transformationCache)
+		if earlyLoggingAfterAllow {
+			tx.AllowType = corazatypes.AllowTypeAll
+			tx.interruption = nil
+		}
 		tx.Capture = false // we reset captures
 		usedRules++
 
@@ -306,6 +323,21 @@ RulesLoop:
 	// Reset Skip counter at the end of each phase. Skip actions work only within the current processing phase
 	tx.Skip = 0
 
+	// The cache is only valid within a phase, and its entries keep every transformed
+	// value alive. Empty it now rather than when the next phase starts: a connector
+	// waits for the upstream between the request and the response phases, and with
+	// many arguments (a large JSON body under CRS) the entries can weigh far more
+	// than the request itself. Deleting the entries keeps the map's table, which is
+	// what makes reusing it cheap; past a size that only such requests reach, drop
+	// the map instead so the table goes too.
+	if len(transformationCache) > maxRetainedTransformationCacheEntries {
+		tx.transformationCache = map[transformationKey]transformationValue{}
+	} else {
+		for k := range transformationCache {
+			delete(transformationCache, k)
+		}
+	}
+
 	tx.stopWatches[phase] = time.Now().UnixNano() - ts
 	return tx.IsInterrupted()
 }
@@ -317,6 +349,10 @@ RulesLoop:
 func NewRuleGroup() RuleGroup {
 	return RuleGroup{}
 }
+
+// maxRetainedTransformationCacheEntries is the size past which a phase's
+// transformation cache is dropped rather than emptied in place.
+const maxRetainedTransformationCacheEntries = 8192
 
 type transformationKey struct {
 	// TODO(anuraaga): This is a big hack to support performance on TinyGo. TinyGo
