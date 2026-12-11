@@ -158,6 +158,9 @@ func (p *Parser) parseString(data string) error {
 			linebuffer.Reset()
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
 	if inBackticks {
 		return errors.New("backticks left open")
 	}

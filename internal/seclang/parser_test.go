@@ -60,6 +60,36 @@ func TestInvalidDirective(t *testing.T) {
 	}
 }
 
+func TestParseConfigLineLength(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		comment string
+		wantErr bool
+	}{
+		{name: "normal comment", comment: "# A configuration comment"},
+		{name: "oversized comment", comment: "#" + strings.Repeat("x", bufio.MaxScanTokenSize), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			waf := coraza.NewWAF()
+			p := NewParser(waf)
+			config := "SecRuleEngine On\n" + tc.comment + "\n" + `SecAction "id:1,phase:1,pass"`
+			err := p.FromString(config)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an error for an oversized configuration line")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if count := waf.Rules.Count(); count != 1 {
+				t.Errorf("got %d rules, want 1", count)
+			}
+		})
+	}
+}
+
 func TestCommentsWithBackticks(t *testing.T) {
 	waf := coraza.NewWAF()
 	p := NewParser(waf)
