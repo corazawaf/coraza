@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jcchavezs/mergefs"
 	"github.com/jcchavezs/mergefs/io"
@@ -183,6 +184,40 @@ func TestHardcodedSubIncludeDirective(t *testing.T) {
 	}
 	if waf.Rules.Count() != 4 {
 		t.Error("Expected 4 rules loaded using include directive. Found: ", waf.Rules.Count())
+	}
+}
+
+func TestNestedIncludeRuleFiles(t *testing.T) {
+	waf := coraza.NewWAF()
+	p := NewParser(waf)
+	p.SetRoot(fstest.MapFS{
+		"parent.conf": {Data: []byte(`SecAction "id:1,phase:1,pass"
+Include child.conf
+SecAction "id:5,phase:1,pass"`)},
+		"child.conf": {Data: []byte(`SecAction "id:2,phase:1,pass"
+Include grandchild.conf
+SecAction "id:4,phase:1,pass"`)},
+		"grandchild.conf": {Data: []byte(`SecAction "id:3,phase:1,pass"`)},
+	})
+	if err := p.FromFile("parent.conf"); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[int]string{
+		1: "parent.conf",
+		2: "child.conf",
+		3: "grandchild.conf",
+		4: "child.conf",
+		5: "parent.conf",
+	}
+	rules := waf.Rules.GetRules()
+	if len(rules) != len(want) {
+		t.Fatalf("got %d rules, want %d", len(rules), len(want))
+	}
+	for _, rule := range rules {
+		if file := want[rule.ID()]; rule.File() != file || file == "" {
+			t.Errorf("rule %d source file = %q, want %q", rule.ID(), rule.File(), file)
+		}
 	}
 }
 

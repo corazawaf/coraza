@@ -37,7 +37,7 @@ type Parser struct {
 // files in the directory matching the pattern.
 // It will return an error if there are no files matching the pattern.
 func (p *Parser) FromFile(profilePath string) error {
-	originalDir := p.currentDir
+	originalDir, originalFile := p.currentDir, p.currentFile
 
 	var files []string
 	isGlob := strings.Contains(profilePath, "*")
@@ -73,7 +73,7 @@ func (p *Parser) FromFile(profilePath string) error {
 		if err != nil {
 			// we don't use defer for this as tinygo does not seem to like it
 			p.currentDir = originalDir
-			p.currentFile = ""
+			p.currentFile = originalFile
 			return fmt.Errorf("failed to readfile: %s", err.Error())
 		}
 
@@ -81,7 +81,7 @@ func (p *Parser) FromFile(profilePath string) error {
 		if err != nil {
 			// we don't use defer for this as tinygo does not seem to like it
 			p.currentDir = originalDir
-			p.currentFile = ""
+			p.currentFile = originalFile
 			return fmt.Errorf("failed to parse string: %s", err.Error())
 		}
 		// restore the lastDir post processing all includes
@@ -89,7 +89,7 @@ func (p *Parser) FromFile(profilePath string) error {
 	}
 	// we don't use defer for this as tinygo does not seem to like it
 	p.currentDir = originalDir
-	p.currentFile = ""
+	p.currentFile = originalFile
 
 	return nil
 }
