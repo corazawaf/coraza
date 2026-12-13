@@ -35,6 +35,9 @@ type BodyProcessorOptions struct {
 	// body that are stored. Past it, file parts are still parsed and listed but
 	// not stored, and MultipartFileLimitExceeded is set. Zero means no limit.
 	UploadFileLimit int
+	// JsonArgumentLimit replaces ArgumentLimit for the values flattened from a
+	// JSON body. 0 means unset, in which case JSON bodies use ArgumentLimit.
+	JsonArgumentLimit int
 }
 
 // BodyProcessor interface is used to create
