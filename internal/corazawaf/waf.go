@@ -162,6 +162,11 @@ type WAF struct {
 	// Configures the maximum number of ARGS that will be accepted for processing.
 	ArgumentLimit int
 
+	// JsonArgumentLimit is the maximum number of values the JSON body processor
+	// flattens from a request or response body. Set by SecJsonArgumentsLimit.
+	// 0 means unset: JSON bodies follow ArgumentLimit.
+	JsonArgumentLimit int
+
 	// RxPreFilterEnabled controls whether the @rx operator uses
 	// literal pre-filtering. Set by the SecRxPreFilter directive.
 	RxPreFilterEnabled bool

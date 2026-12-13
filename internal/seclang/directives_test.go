@@ -463,6 +463,13 @@ func TestDirectives(t *testing.T) {
 			// according to modsec docs SecArgumentsLimit 1000
 			{"1000", func(waf *corazawaf.WAF) bool { return waf.ArgumentLimit == 1000 }},
 		},
+		"SecJsonArgumentsLimit": {
+			{"", expectErrorOnDirective},
+			{"x", expectErrorOnDirective},
+			{"0", expectErrorOnDirective},
+			{"-1", expectErrorOnDirective},
+			{"5000", func(waf *corazawaf.WAF) bool { return waf.JsonArgumentLimit == 5000 && waf.ArgumentLimit == 1000 }},
+		},
 	}
 	if environment.HasAccessToFS {
 		directiveCases["SecUploadDir"] = []directiveCase{

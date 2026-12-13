@@ -67,6 +67,12 @@ SecRequestBodyJsonDepthLimit 1024
 # If legitimate requests send more values, raise this value rather than removing those rules.
 SecArgumentsLimit 1000
 
+# Maximum number of values Coraza keeps from a JSON request or response body.
+# Unset, JSON bodies follow SecArgumentsLimit. Set it when legitimate JSON
+# documents flatten to more values than SecArgumentsLimit allows, so that the
+# limit on query and form arguments can stay low.
+#SecJsonArgumentsLimit 5000
+
 # Maximum request body size (bytes) Coraza will accept for buffering. When
 # supporting file uploads, this value has to be as large as the largest
 # file that should be accepted.

@@ -1794,9 +1794,10 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // ---
 // The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded or JSON request
 // bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
-// use the same limit. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
-// is set to 1, so a rule can reject the request (see rules 200004 and 200005 in
-// coraza.conf-recommended). The value must be greater than 0.
+// use the same limit; SecJsonArgumentsLimit replaces it for JSON bodies. Arguments beyond
+// the limit are dropped and ARGUMENTS_LIMIT_REACHED is set to 1, so a rule can reject the
+// request (see rules 200004 and 200005 in coraza.conf-recommended). The value must be
+// greater than 0.
 //
 // Example:
 // ```seclang
@@ -1811,6 +1812,34 @@ func directiveSecArgumentsLimit(options *DirectiveOptions) error {
 		return errors.New("argument limit should be bigger than 0")
 	}
 	options.WAF.ArgumentLimit = limit
+	return nil
+}
+
+// Description: Configures the maximum number of values Coraza keeps from a JSON body.
+// Default: the value of SecArgumentsLimit
+// Syntax: SecJsonArgumentsLimit [LIMIT]
+// ---
+// The JSON body processor flattens every leaf of a request body into ARGS_POST, and
+// of a response body into RESPONSE_ARGS. This directive bounds those values instead
+// of SecArgumentsLimit, so a deployment that receives large legitimate JSON documents
+// can raise it without raising the limit on query and form arguments. Values beyond
+// the limit are dropped and ARGUMENTS_LIMIT_REACHED is set to 1, as with
+// SecArgumentsLimit. When the directive is not used, JSON bodies follow
+// SecArgumentsLimit. The value must be greater than 0.
+//
+// Example:
+// ```seclang
+// SecJsonArgumentsLimit 5000
+// ```
+func directiveSecJsonArgumentsLimit(options *DirectiveOptions) error {
+	limit, err := strconv.Atoi(options.Opts)
+	if err != nil {
+		return err
+	}
+	if limit <= 0 {
+		return errors.New("json argument limit should be bigger than 0")
+	}
+	options.WAF.JsonArgumentLimit = limit
 	return nil
 }
 

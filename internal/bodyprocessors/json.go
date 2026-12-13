@@ -31,7 +31,7 @@ func (js *jsonBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.Tran
 	ss := s.String()
 	// Process with recursion limit
 	col := v.ArgsPost()
-	data, truncated, err := readJSON(ss, bpo.RequestBodyRecursionLimit, bpo.ArgumentLimit)
+	data, truncated, err := readJSON(ss, bpo.RequestBodyRecursionLimit, jsonArgumentLimit(bpo))
 	// The collection is populated before checking the error to still perform a best effort inspection of the payload.
 	//
 	// Add, not SetIndex: col is case-insensitive by default (and RESPONSE_ARGS
@@ -73,7 +73,7 @@ func (js *jsonBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Tra
 	ss := s.String()
 	// Process with recursion limit
 	col := v.ResponseArgs()
-	data, truncated, err := readJSON(ss, bpo.ResponseBodyRecursionLimit, bpo.ArgumentLimit)
+	data, truncated, err := readJSON(ss, bpo.ResponseBodyRecursionLimit, jsonArgumentLimit(bpo))
 	// The collection is populated before checking the error to still perform a best effort inspection of the payload.
 	// See the comment in ProcessRequest: Add rather than SetIndex avoids a
 	// case-insensitive collision silently overwriting one value (GHSA-5gj4-9gm7-2fx2).
@@ -97,6 +97,18 @@ func (js *jsonBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Tra
 	}
 
 	return nil
+}
+
+// jsonArgumentLimit returns the number of values a JSON body may flatten to:
+// SecJsonArgumentsLimit when set, SecArgumentsLimit otherwise. A JSON document
+// is one structured payload, and its leaf count says little about an argument
+// flood, so deployments with large legitimate documents can raise this limit
+// without raising the one on query and form arguments. See #1895.
+func jsonArgumentLimit(bpo plugintypes.BodyProcessorOptions) int {
+	if bpo.JsonArgumentLimit > 0 {
+		return bpo.JsonArgumentLimit
+	}
+	return bpo.ArgumentLimit
 }
 
 // flattenBytesFactor bounds the flattened form relative to the body that

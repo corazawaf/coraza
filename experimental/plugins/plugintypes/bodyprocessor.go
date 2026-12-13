@@ -28,6 +28,9 @@ type BodyProcessorOptions struct {
 	// ArgumentLimit is the maximum number of arguments accepted per collection.
 	// When exceeded, additional arguments are dropped and ArgumentsLimitReached is set.
 	ArgumentLimit int
+	// JsonArgumentLimit replaces ArgumentLimit for the values flattened from a
+	// JSON body. 0 means unset, in which case JSON bodies use ArgumentLimit.
+	JsonArgumentLimit int
 }
 
 // BodyProcessor interface is used to create
