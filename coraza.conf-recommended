@@ -25,6 +25,9 @@ SecRxPreFilter Off
 #
 SecRequestBodyAccess On
 
+# The content-type patterns below skip any leading non-letters (such as Unicode
+# spaces), as a backend trims them before choosing its parser.
+#
 # Deny several Content-Type headers.
 # Content-Type is a single-value header (RFC 9110, section 8.3). With several,
 # rules 200000 and 200001 below may select a body processor from a different
@@ -37,20 +40,20 @@ SecRule &REQUEST_HEADERS:Content-Type "@gt 1" \
 # Enable XML request body parser.
 # Initiate XML Processor in case of xml content-type
 #
-SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*(?:application(?:/soap\+|/)|text/)xml" \
      "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
 
 # Enable JSON request body parser.
 # Initiate JSON Processor in case of JSON content-type; change accordingly
 # if the application does not use 'application/json'
 #
-SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
      "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enable JSON request body parser for more subtypes.
 # Adapt this rule to engage the JSON Processor for "+json" subtypes
 #
-SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[a-z0-9.-]+[+]json" \
      "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enforces strict validation for requests whose URI could not be parsed

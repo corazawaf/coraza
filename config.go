@@ -5,6 +5,7 @@ package coraza
 
 import (
 	"io/fs"
+	"slices"
 
 	"github.com/corazawaf/coraza/v3/debuglog"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -197,7 +198,8 @@ func (c *wafConfig) WithResponseBodyLimit(limit int) WAFConfig {
 
 func (c *wafConfig) WithResponseBodyMimeTypes(mimeTypes []string) WAFConfig {
 	ret := c.clone()
-	ret.responseBodyMimeTypes = mimeTypes
+	// The slice belongs to the caller, who may reuse its backing array.
+	ret.responseBodyMimeTypes = slices.Clone(mimeTypes)
 	return ret
 }
 
