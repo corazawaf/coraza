@@ -231,10 +231,45 @@
       "name" : "normalisePath"
    },
    {
+      "output" : "/admin/",
+      "ret" : 1,
+      "type" : "tfn",
+      "input" : "/admin/.",
+      "name" : "normalisePath"
+   },
+   {
+      "output" : "/admin/",
+      "ret" : 1,
+      "type" : "tfn",
+      "input" : "/admin/x/..",
+      "name" : "normalisePath"
+   },
+   {
+      "output" : "/.git/",
+      "ret" : 1,
+      "type" : "tfn",
+      "input" : "/.git/x/..",
+      "name" : "normalisePath"
+   },
+   {
       "output" : "/",
       "ret" : 1,
       "type" : "tfn",
       "input" : "/a/../",
+      "name" : "normalisePath"
+   },
+   {
+      "output" : "/",
+      "ret" : 1,
+      "type" : "tfn",
+      "input" : "/a/..",
+      "name" : "normalisePath"
+   },
+   {
+      "output" : "/admin/...",
+      "ret" : 0,
+      "type" : "tfn",
+      "input" : "/admin/...",
       "name" : "normalisePath"
    }
 ]
