@@ -63,6 +63,13 @@ func TestMap(t *testing.T) {
 		t.Fatal("The lengths are not equal.")
 	}
 
+	// Adding back the key just removed must list it again.
+	c.Remove("user-agent")
+	c.Add("user-agent", "value4")
+	if l := len(c.FindRegex(regexp.MustCompile("^user-agent$"))); l != 1 {
+		t.Errorf("FindRegex after Remove and Add = %d matches, want 1", l)
+	}
+
 }
 
 // TestMapTotalValuesVsLen is a regression test for GHSA-3ww9-vw83-9w5x: Len
@@ -368,6 +375,9 @@ func TestMapResetKeepsOrDropsTable(t *testing.T) {
 			c.Reset()
 			if changed := reflect.ValueOf(c.data).Pointer() != before; changed != tc.wantNew {
 				t.Errorf("table replaced = %v, want %v", changed, tc.wantNew)
+			}
+			if c.lastKey != "" || c.lastLower != "" {
+				t.Errorf("Reset kept the last added key %q", c.lastKey)
 			}
 			c.Add("a", "b")
 			if c.Len() != 1 || c.TotalValues() != 1 {

@@ -702,11 +702,15 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	// We reuse the matches slice to store filtered results avoiding extra allocation.
 	filteredCount := 0
 	foldCase := !caseSensitiveKeys(rv.Variable)
-	for _, c := range matches {
+	var lastKey, lkey string
+	for i, c := range matches {
 		isException := false
-		lkey := c.Key()
-		if foldCase {
-			lkey = stringsutil.ToLower(lkey)
+		if len(rv.Exceptions) > 0 && (i == 0 || c.Key() != lastKey) {
+			lastKey = c.Key()
+			lkey = lastKey
+			if foldCase {
+				lkey = stringsutil.ToLower(lastKey)
+			}
 		}
 		for _, ex := range rv.Exceptions {
 			// KeyStr is only meaningful without KeyRx: a regex exception from ctl
@@ -1736,14 +1740,18 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 // for use in audit log parts (Part J).
 func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionRequestFiles {
 	var files []plugintypes.AuditLogTransactionRequestFiles
+	// seen counts earlier uses of a filename: the n-th use takes the n-th size.
+	seen := map[string]int{}
 	for _, file := range tx.variables.files.Get("") {
 		var size int64
-		if fs := tx.variables.filesSizes.Get(file); len(fs) > 0 {
-			parsed, err := strconv.ParseInt(fs[0], 10, 64)
+		n := seen[strings.ToLower(file)]
+		seen[strings.ToLower(file)]++
+		if fs := tx.variables.filesSizes.Get(file); n < len(fs) {
+			parsed, err := strconv.ParseInt(fs[n], 10, 64)
 			if err != nil {
 				tx.DebugLogger().Debug().
 					Str("file", file).
-					Str("raw_size", fs[0]).
+					Str("raw_size", fs[n]).
 					Err(err).
 					Msg("Failed to parse file size for audit log")
 			} else {
