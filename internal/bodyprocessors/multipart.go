@@ -314,7 +314,7 @@ func originFileName(p *multipart.Part) filenameFields {
 		}
 		return f
 	}
-	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd)
+	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd) || hasSingleQuote(cd)
 	// ParseMediaType folds the type and parameter names; other parsers read
 	// them as written, so any such spelling is flagged.
 	if disposition != "form-data" || hasUnexpectedParamName(cd) {
@@ -545,6 +545,30 @@ func hasUnexpectedParamName(s string) bool {
 		default:
 			found = true
 		}
+		return !found
+	})
+	return found
+}
+
+// hasSingleQuote reports a single quote outside a double-quoted value, which
+// other parsers read as opening a quoted string. The charset and language
+// quotes of a filename* parameter (at most two) are not counted.
+func hasSingleQuote(s string) bool {
+	if !strings.Contains(s, "'") {
+		return false
+	}
+	found := false
+	forEachParam(s, func(seg string) bool {
+		key, value, _ := strings.Cut(seg, "=")
+		if strings.HasPrefix(strings.TrimSpace(value), `"`) {
+			value = ""
+		}
+		quotes := strings.Count(value, "'")
+		k := strings.ToLower(strings.TrimSpace(key))
+		if quotes <= 2 && strings.HasPrefix(k, "filename") && strings.HasSuffix(k, "*") {
+			quotes = 0
+		}
+		found = quotes > 0 || strings.Contains(key, "'")
 		return !found
 	})
 	return found
