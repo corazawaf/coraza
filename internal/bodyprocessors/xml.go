@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -122,6 +123,12 @@ func decodeXML(reader io.Reader, maxDepth int) ([]string, []string, error) {
 			break
 		}
 		switch tok := token.(type) {
+		case xml.ProcInst:
+			if tok.Target == "xml" {
+				if err := checkXMLDecl(string(tok.Inst)); err != nil {
+					return nil, nil, err
+				}
+			}
 		case xml.StartElement:
 			sawElement = true
 			sawRoot = true
@@ -179,6 +186,35 @@ func decodeXML(reader io.Reader, maxDepth int) ([]string, []string, error) {
 		return attrs, content, errNotXMLDocument
 	}
 	return attrs, content, nil
+}
+
+// checkXMLDecl refuses a declaration naming an encoding other than UTF-8,
+// allowing blanks around "=" which the decoder's own check does not.
+func checkXMLDecl(decl string) error {
+	const blanks = " \t\r\n"
+	for {
+		decl = strings.TrimLeft(decl, blanks)
+		if decl == "" {
+			return nil
+		}
+		name, rest, ok := strings.Cut(decl, "=")
+		if !ok {
+			return errors.New("xml: malformed XML declaration")
+		}
+		name = strings.TrimRight(name, blanks)
+		rest = strings.TrimLeft(rest, blanks)
+		if strings.ContainsAny(name, blanks) || rest == "" || (rest[0] != '"' && rest[0] != '\'') {
+			return errors.New("xml: malformed XML declaration")
+		}
+		value, after, ok := strings.Cut(rest[1:], rest[:1])
+		if !ok {
+			return errors.New("xml: malformed XML declaration")
+		}
+		if name == "encoding" && !strings.EqualFold(value, "utf-8") {
+			return fmt.Errorf("xml: unsupported XML encoding %q, only UTF-8 is supported", value)
+		}
+		decl = after
+	}
 }
 
 func isUnexpectedEOFXMLSyntaxError(err error) bool {
