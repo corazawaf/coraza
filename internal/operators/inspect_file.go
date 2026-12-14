@@ -29,8 +29,10 @@ import (
 // Only standard output counts; what the program writes to standard error is ignored.
 //
 // Returns:
-// true if the external program indicates a match (non-'1' output), false on timeout, start failure or '1' output.
-// The exit status is ignored.
+// true if the external program indicates a match (non-'1' output), false on timeout, start
+// failure or '1' output. The exit status is ignored. A value the program cannot be started
+// with (a NUL byte, or longer than the system allows for one argument) also returns true,
+// since it was not inspected.
 //
 // Example:
 // ```seclang
@@ -76,6 +78,11 @@ func fileExists(p string) bool {
 }
 
 func (o *inspectFile) Evaluate(tx plugintypes.TransactionState, value string) bool {
+	// A NUL byte cannot be part of an argument, so the program would not start. The value comes
+	// from the client; it must not pass as accepted.
+	if strings.IndexByte(value, 0) != -1 {
+		return true
+	}
 	// TODO add relative path capabilities
 	// TODO add lua special support
 	ctx, cancel := context.WithTimeout(context.Background(), o.timeout)
@@ -85,8 +92,15 @@ func (o *inspectFile) Evaluate(tx plugintypes.TransactionState, value string) bo
 	cmd.Env = withTransactionEnv(os.Environ(), tx)
 	killProcessGroupOnCancel(cmd)
 	cmd.WaitDelay = pipeWaitDelay
-	// Only stdout is the answer; what the program writes to stderr must not change it.
-	output, err := cmd.Output()
+	// Only the first stdout byte is used; the rest is drained, not buffered. What the
+	// program writes to stderr must not change the verdict.
+	var output firstByte
+	cmd.Stdout = &output
+	err := cmd.Run()
+	if isArgumentTooLong(err) {
+		// Same as above: the value itself kept the program from starting.
+		return true
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return false
 	}
@@ -96,7 +110,20 @@ func (o *inspectFile) Evaluate(tx plugintypes.TransactionState, value string) bo
 	if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) {
 		return false
 	}
-	return len(output) > 0 && output[0] != '1'
+	return output.seen && output.b != '1'
+}
+
+// firstByte keeps the first byte written to it and discards the rest.
+type firstByte struct {
+	b    byte
+	seen bool
+}
+
+func (w *firstByte) Write(p []byte) (int, error) {
+	if !w.seen && len(p) > 0 {
+		w.b, w.seen = p[0], true
+	}
+	return len(p), nil
 }
 
 // withTransactionEnv adds the transaction's ENV entries (set by setenv) to env.
