@@ -133,6 +133,28 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// a line comment ends at the line feed
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=1%20--%20x%0AUNION/**/SELECT%20p",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{809},
+						},
+					},
+				},
+				{
+					// a comment right after another comment is removed too
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=1+UNION/**//**/SELECT+x",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{786},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -158,6 +180,10 @@ SecRule ARGS:f "@contains .ssh/" "id:783, phase:1, log, t:none, t:normalizePathW
 SecRule ARGS:q "@contains ../" "id:802, phase:1, pass, log, t:none, t:normalizePathWin"
 
 SecRule ARGS:q "@beginsWith /tmp/" "id:803, phase:1, pass, log, t:none, t:normalizePathWin"
+
+SecRule ARGS:q "@rx (?i)union\s*select" "id:809, phase:1, pass, log, t:none, t:removeComments"
+
+SecRule ARGS:q "@rx (?i)union\s*select" "id:786, phase:1, log, t:none, t:removeComments"
 `,
 })
 
