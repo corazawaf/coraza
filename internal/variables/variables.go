@@ -125,7 +125,11 @@ const (
 	// SecRule REMOTE_ADDR "@ipMatch 192.168.1.101" "phase:1,id:35,log,pass,msg:'Request from a specific IP address'"
 	// ```
 	RemoteAddr
-	// RemoteHost kept for compatibility
+	// Description: This variable holds the client address, same as REMOTE_ADDR. No hostname is resolved.
+	// ---
+	// ```seclang
+	// SecRule REMOTE_HOST "@ipMatch 192.168.1.0/24" "phase:1,id:36,deny"
+	// ```
 	RemoteHost
 	// Description: This variable holds information on the source port that the client used when
 	// initiating the connection.
