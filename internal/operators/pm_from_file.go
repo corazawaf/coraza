@@ -45,6 +45,7 @@ func newPMFromFile(options plugintypes.OperatorOptions) (plugintypes.Operator, e
 
 	var lines []string
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
 	for sc.Scan() {
 		l := sc.Text()
 		l = strings.TrimSpace(l)
@@ -55,6 +56,9 @@ func newPMFromFile(options plugintypes.OperatorOptions) (plugintypes.Operator, e
 			continue
 		}
 		lines = append(lines, l)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 
 	lines = pmPatterns(lines)

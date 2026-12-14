@@ -118,6 +118,8 @@ func (p *Parser) FromString(data string) error {
 
 func (p *Parser) parseString(data string) error {
 	scanner := bufio.NewScanner(strings.NewReader(data))
+	// The input is in memory: let a line be as long as it, instead of the 64 KiB default.
+	scanner.Buffer(nil, len(data)+1)
 	var linebuffer strings.Builder
 	inBackticks := false
 	for scanner.Scan() {
@@ -157,6 +159,9 @@ func (p *Parser) parseString(data string) error {
 			}
 			linebuffer.Reset()
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
 	}
 	if inBackticks {
 		return errors.New("backticks left open")

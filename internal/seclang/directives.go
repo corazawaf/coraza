@@ -1105,10 +1105,9 @@ func directiveSecAuditLogStorageDir(options *DirectiveOptions) error {
 // Description: Configures the mode (permissions) of any directories created for the
 // concurrent audit logs, using an octal mode value as parameter (as used in `chmod`).
 // Syntax: SecAuditLogDirMode octal_mode|"default"
-// Default: 0600
+// Default: 0700
 // ---
-// The default mode for new audit log directories (0600) only grants read/write access
-// to the owner.
+// The default mode for new audit log directories (0700) only grants access to the owner.
 //
 // Example:
 // ```seclang
