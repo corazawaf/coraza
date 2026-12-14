@@ -30,6 +30,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	if !strings.HasPrefix(mediaType, "multipart/") {
 		return errors.New("not a multipart body")
 	}
+	if hasBackslashBeforeClosingQuote(mimeType) {
+		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
+		v.MultipartStrictError().(*collections.Single).Set("1")
+	}
 	mr := multipart.NewReader(reader, params["boundary"])
 	totalSize := int64(0)
 	filesCol := v.Files()
@@ -43,6 +47,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	multipartFilenameCharsetCol := v.MultipartFilenameCharset()
 	multipartFilenameLanguageCol := v.MultipartFilenameLanguage()
 	multipartNameCol := v.MultipartName()
+	argsStored := 0
 	for {
 		p, err := mr.NextPart()
 		if err == io.EOF {
@@ -179,8 +184,14 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				flagUnexpectedEOF(v)
 			}
 			totalSize += int64(len(data))
-			postCol.Add(p.FormName(), string(data))
-			addPHPAlias(postCol, p.FormName(), string(data))
+			// Past SecArgumentsLimit fields are dropped and the flag is set.
+			if options.ArgumentLimit > 0 && argsStored >= options.ArgumentLimit {
+				v.ArgumentsLimitReached().(*collections.Single).Set("1")
+			} else {
+				postCol.Add(p.FormName(), string(data))
+				addPHPAlias(postCol, p.FormName(), string(data))
+				argsStored++
+			}
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				break
@@ -287,7 +298,7 @@ func originFileName(p *multipart.Part) filenameFields {
 	cd := p.Header.Get("Content-Disposition")
 	var f filenameFields
 
-	_, dispositionParams, err := mime.ParseMediaType(cd)
+	disposition, dispositionParams, err := mime.ParseMediaType(cd)
 	if err != nil {
 		// A part with no Content-Disposition at all simply carries no
 		// filename; only a header that is present but unparseable is a
@@ -297,6 +308,12 @@ func originFileName(p *multipart.Part) filenameFields {
 			f.duplicateParam = hasDuplicateParam(cd)
 		}
 		return f
+	}
+	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd)
+	// ParseMediaType folds the type and parameter names; other parsers read
+	// them as written, so any such spelling is flagged.
+	if disposition != "form-data" || hasUnexpectedParamName(cd) {
+		f.malformed = true
 	}
 	plainFilename := dispositionParams["filename"]
 	f.filename = plainFilename
@@ -487,6 +504,45 @@ func hasDuplicateParam(s string) bool {
 		return true
 	})
 	return duplicate
+}
+
+// hasBackslashBeforeClosingQuote reports whether a quoted string is closed
+// right after an escaped backslash (x="\\"). Go ends the string there, but other
+// parsers read the quote as escaped and merge the next parameters into it.
+func hasBackslashBeforeClosingQuote(s string) bool {
+	inQuotes := false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\\' && inQuotes:
+			i++ // an escaped character, which a closing quote is not
+		case s[i] == '"':
+			if inQuotes && s[i-1] == '\\' {
+				return true
+			}
+			inQuotes = !inQuotes
+		}
+	}
+	return false
+}
+
+// hasUnexpectedParamName reports whether a parameter name is written as
+// anything other than exactly "name", "filename" or "filename*".
+func hasUnexpectedParamName(s string) bool {
+	found := false
+	forEachParam(s, func(seg string) bool {
+		// The disposition type has no "=" and is skipped.
+		key, _, ok := strings.Cut(seg, "=")
+		if !ok {
+			return true
+		}
+		switch strings.TrimLeft(key, " \t") {
+		case "name", "filename", "filename*":
+		default:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // forEachParam walks a Content-Disposition-style parameter list, calling fn

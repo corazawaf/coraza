@@ -193,6 +193,7 @@ func WrapHandler(waf coraza.WAF, h http.Handler) http.Handler {
 		// It fails if any of these functions returns an error and it stops on interruption.
 		if it, err := processRequest(tx, r); err != nil {
 			tx.DebugLogger().Error().Err(err).Msg("Failed to process request")
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		} else if it != nil {
 			setInterruptionHeaders(w.Header(), it)
