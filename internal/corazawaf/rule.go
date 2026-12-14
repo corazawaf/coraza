@@ -731,12 +731,16 @@ func (r *Rule) appendVariable(rv ruleVariableParams) {
 	}
 }
 
-// needToSplitConcatenatedVariable returns true if the variable v is Args or ArgsNames and the
-// variable ve is ArgsGet, ArgsPost, ArgsGetNames or ArgsPostNames
+// needToSplitConcatenatedVariable returns true if ve is one of the variables AddVariable splits v into:
+// ArgsGet or ArgsPost for Args, ArgsGetNames or ArgsPostNames for ArgsNames.
 func needToSplitConcatenatedVariable(v variables.RuleVariable, ve variables.RuleVariable) bool {
-	return (v == variables.Args || v == variables.ArgsNames) &&
-		(ve == variables.ArgsGet || ve == variables.ArgsPost ||
-			ve == variables.ArgsGetNames || ve == variables.ArgsPostNames)
+	switch v {
+	case variables.Args:
+		return ve == variables.ArgsGet || ve == variables.ArgsPost
+	case variables.ArgsNames:
+		return ve == variables.ArgsGetNames || ve == variables.ArgsPostNames
+	}
+	return false
 }
 
 // AddVariableNegation adds an exception to a variable
