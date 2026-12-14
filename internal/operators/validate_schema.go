@@ -138,7 +138,7 @@ func (o *validateSchema) Evaluate(tx plugintypes.TransactionState, data string) 
 		// If we found data in TX, validate it
 		if bodyData != "" {
 			// Return true if validation fails (violation)
-			return !o.isValidJSON(tx, bodyData)
+			return !o.validBody(tx, bodyData)
 		}
 	}
 
@@ -148,6 +148,33 @@ func (o *validateSchema) Evaluate(tx plugintypes.TransactionState, data string) 
 	}
 
 	return !o.isValidJSON(tx, data)
+}
+
+// operatorCacher is implemented by transactions that let operators keep a result
+// until the transaction is closed.
+type operatorCacher interface {
+	OperatorCache() map[any]any
+}
+
+type bodyVerdict struct {
+	body  string
+	valid bool
+}
+
+// validBody validates the transaction's JSON body. The body is the same for every
+// value of the target, so the verdict is computed once per body and kept.
+func (o *validateSchema) validBody(tx plugintypes.TransactionState, body string) bool {
+	c, ok := tx.(operatorCacher)
+	if !ok {
+		return o.isValidJSON(tx, body)
+	}
+	cache := c.OperatorCache()
+	if v, ok := cache[o].(bodyVerdict); ok && v.body == body {
+		return v.valid
+	}
+	valid := o.isValidJSON(tx, body)
+	cache[o] = bodyVerdict{body: body, valid: valid}
+	return valid
 }
 
 // isValidJSON performs comprehensive JSON Schema validation. tx may be nil.
