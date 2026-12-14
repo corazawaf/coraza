@@ -47,14 +47,23 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	counter := &boundaryCounter{r: reader, marker: []byte("--" + boundary)}
 	lines := newPartHeaderLineChecker(counter, boundary)
 	endings := newLineEndings(lines, boundary)
-	scanner := newHeaderFoldingScanner(endings, boundary)
+	foldScanner := newHeaderFoldingScanner(endings, boundary)
 	// A folded part header is read differently by other parsers: flag it.
 	defer func() {
-		if scanner.folded {
+		if foldScanner.folded {
 			v.MultipartStrictError().(*collections.Single).Set("1")
 		}
 	}()
-	mr := multipart.NewReader(scanner, boundary)
+	delimScanner := newDelimiterScanner(foldScanner, boundary)
+	// Delimiter lines that other parsers read differently are flagged.
+	defer func() {
+		_, _ = io.Copy(io.Discard, delimScanner)
+		delimScanner.finish()
+		if delimScanner.flagged {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+		}
+	}()
+	mr := multipart.NewReader(delimScanner, boundary)
 	parts := 0
 	totalSize := int64(0)
 	filesCol := v.Files()
@@ -79,9 +88,9 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		}
 		if err == io.EOF {
 			// Drain the epilogue through the full reader chain (not just
-			// counter directly): endings also needs to see those bytes to
-			// track bare-LF/CRLF framing past the closing delimiter.
-			_, _ = io.Copy(io.Discard, endings)
+			// counter directly): every wrapping scanner needs to see those
+			// bytes too, to track its own framing past the closing delimiter.
+			_, _ = io.Copy(io.Discard, delimScanner)
 			// A complete body holds one "--boundary" per part plus the closing
 			// one. More means text a backend may read as a delimiter.
 			if boundary != "" && counter.count > parts+1 {
@@ -174,6 +183,11 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		}
 		if filename != "" {
 			var size int64
+			var asField bytes.Buffer
+			var src io.Reader = p
+			if fields.readAsFieldByGo {
+				src = io.TeeReader(p, &asField)
+			}
 			seenUnexpectedEOF := false
 			if environment.HasAccessToFS {
 				// Only copy file to temp when not running in TinyGo
@@ -182,7 +196,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 					v.MultipartStrictError().(*collections.Single).Set("1")
 					return err
 				}
-				sz, err := copyBuffered(tempWriter, temp, p)
+				sz, err := copyBuffered(tempWriter, temp, src)
 				if cerr := temp.Close(); cerr != nil && err == nil {
 					err = cerr
 				}
@@ -212,7 +226,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 					}
 				}
 			} else {
-				sz, err := io.Copy(io.Discard, p)
+				sz, err := io.Copy(io.Discard, src)
 				if err != nil {
 					if !errors.Is(err, io.ErrUnexpectedEOF) {
 						v.MultipartStrictError().(*collections.Single).Set("1")
@@ -224,6 +238,9 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				size = sz
 			}
 			totalSize += size
+			if fields.readAsFieldByGo {
+				addField(postCol, p.FormName(), asField.String(), quotedPrintable)
+			}
 			filesCol.Add("", filename)
 			fileSizesCol.SetIndex(filename, 0, fmt.Sprintf("%d", size))
 			if fields.altFilename != "" && fields.altFilename != filename {
@@ -512,6 +529,10 @@ type filenameFields struct {
 	// found, independent of whether charset/language themselves are empty
 	// (language is optional and legitimately blank even when present).
 	hasExtended bool
+	// readAsFieldByGo reports that Go's mime/multipart treats this part as a
+	// field while the part is a file here (see originFileName), so its content
+	// is also exposed in ARGS_POST.
+	readAsFieldByGo bool
 	// malformed reports that a Content-Disposition header was present but
 	// could not be parsed, or carried a "filename*" that did not match the
 	// RFC 5987 "charset'[language]'value" shape at all, or held an RFC 2047
@@ -674,6 +695,24 @@ func originFileName(p *multipart.Part) filenameFields {
 		if rawPlain != "" && rawPlain != filename {
 			f.altFilename = rawPlain
 		}
+	}
+	// Go's mime.ParseMediaType only uses a "filename*" whose charset is
+	// utf-8 or us-ascii. Without a plain "filename" the part is then a field
+	// for Go's reader but a file here, and a decoded empty "filename*" next
+	// to a plain "filename" makes it a field for Go (the empty value replaces
+	// the plain one) while it is a file here. The two readings put the body in
+	// different places (FILES against ARGS_POST), so the content of the part is
+	// exposed in both.
+	if isGoExtendedCharset(f.charset) && filename == "" && f.altFilename != "" {
+		f.readAsFieldByGo = true
+	}
+	if !isGoExtendedCharset(f.charset) && filename != "" && !hasPlainFilename(cd) {
+		f.readAsFieldByGo = true
+	}
+	// Go drops a "filename*" whose escapes do not decode, so without a plain
+	// "filename" the part is a field for Go there too.
+	if isGoExtendedCharset(f.charset) && invalidEscape && !hasPlainFilename(cd) {
+		f.readAsFieldByGo = true
 	}
 	// An unresolvable "%" escape leaves the raw bytes in place (see
 	// percentDecodeLenient) rather than falling back to a decoy plain
@@ -988,4 +1027,27 @@ func copyBuffered(bw *bufio.Writer, dst io.Writer, src io.Reader) (int64, error)
 		err = ferr
 	}
 	return n, err
+}
+
+// isGoExtendedCharset reports whether mime.ParseMediaType decodes a
+// "filename*" with this charset (utf-8 and us-ascii only).
+func isGoExtendedCharset(charset string) bool {
+	switch strings.ToLower(charset) {
+	case "utf-8", "us-ascii":
+		return true
+	}
+	return false
+}
+
+// hasPlainFilename reports whether the header carries a non-empty plain
+// "filename" parameter.
+func hasPlainFilename(cd string) bool {
+	raw, ok := findParam(cd, "filename")
+	if !ok {
+		return false
+	}
+	if unquoted, wasQuoted := unquoteIfQuoted(raw); wasQuoted {
+		raw = unquoted
+	}
+	return raw != ""
 }

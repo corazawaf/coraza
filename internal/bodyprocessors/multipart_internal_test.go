@@ -391,3 +391,17 @@ func TestCopyBuffered(t *testing.T) {
 		})
 	}
 }
+
+// Not a profile: the claim is an allocation count, which rules cannot observe.
+func TestDelimiterScannerDoesNotAllocatePerLine(t *testing.T) {
+	body := []byte(strings.Repeat("a\r\n", 1000))
+	buf := make([]byte, len(body))
+	allocs := testing.AllocsPerRun(10, func() {
+		s := newDelimiterScanner(bytes.NewReader(body), "XB")
+		_, _ = io.ReadFull(s, buf)
+	})
+	// The scanner and its line buffer, not one allocation per line.
+	if allocs > 20 {
+		t.Errorf("scanning 1000 lines allocated %v times", allocs)
+	}
+}
