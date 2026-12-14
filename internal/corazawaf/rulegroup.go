@@ -197,22 +197,6 @@ RulesLoop:
 			}
 		}
 
-		// we skip the rule in case it's in the excluded list
-		if _, skip := tx.ruleRemoveByID[r.ID_]; skip {
-			tx.DebugLogger().Debug().
-				Int("rule_id", r.ID_).
-				Msg("Skipping rule")
-			continue RulesLoop
-		}
-		for _, rng := range tx.ruleRemoveByIDRanges {
-			if r.ID_ >= rng[0] && r.ID_ <= rng[1] {
-				tx.DebugLogger().Debug().
-					Int("rule_id", r.ID_).
-					Msg("Skipping rule")
-				continue RulesLoop
-			}
-		}
-
 		// we always evaluate secmarkers
 		if tx.SkipAfter != "" {
 			if r.SecMark_ == tx.SkipAfter {
@@ -269,6 +253,24 @@ RulesLoop:
 				continue RulesLoop
 			}
 		}
+
+		// we skip the rule in case it's in the excluded list. Checked after skip handling,
+		// so a removed rule still counts for skip.
+		if _, skip := tx.ruleRemoveByID[r.ID_]; skip {
+			tx.DebugLogger().Debug().
+				Int("rule_id", r.ID_).
+				Msg("Skipping rule")
+			continue RulesLoop
+		}
+		for _, rng := range tx.ruleRemoveByIDRanges {
+			if r.ID_ >= rng[0] && r.ID_ <= rng[1] {
+				tx.DebugLogger().Debug().
+					Int("rule_id", r.ID_).
+					Msg("Skipping rule")
+				continue RulesLoop
+			}
+		}
+
 		// Reset matched_vars only when the previous rule actually populated it.
 		// In typical CRS evaluation most rules don't match, so this avoids
 		// iterating an empty map on every rule.
