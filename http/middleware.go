@@ -7,6 +7,7 @@
 package http
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -149,7 +150,7 @@ func WrapHandler(waf coraza.WAF, h http.Handler) http.Handler {
 		ww, processResponse := wrap(w, r, tx)
 
 		// We continue with the other middlewares by catching the response
-		h.ServeHTTP(ww, r)
+		serveAfterBlock(h, ww, r)
 
 		if err := processResponse(tx, r); err != nil {
 			tx.DebugLogger().Error().Err(err).Msg("Failed to close the response")
@@ -158,6 +159,33 @@ func WrapHandler(waf coraza.WAF, h http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(fn)
+}
+
+// serveAfterBlock calls the handler. A handler that aborts because a write failed
+// on a blocked response (for example a reverse proxy) must not turn the block
+// status into a closed connection; any other panic is passed on.
+func serveAfterBlock(h http.Handler, w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		if rw, ok := w.(interface{ refusedWrite() bool }); ok && rw.refusedWrite() && isBlockedWriteAbort(rec) {
+			return
+		}
+		panic(rec)
+	}()
+	h.ServeHTTP(w, r)
+}
+
+func isBlockedWriteAbort(rec any) bool {
+	if rec == http.ErrAbortHandler {
+		return true
+	}
+	if err, ok := rec.(error); ok && errors.Is(err, errResponseInterrupted) {
+		return true
+	}
+	return strings.Contains(fmt.Sprint(rec), errResponseInterrupted.Error())
 }
 
 // obtainStatusCodeFromInterruptionOrDefault returns the desired status code derived from the interruption

@@ -11,11 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/corazawaf/coraza/v3/types"
 )
+
+// errResponseInterrupted is returned by Write once the response has been blocked.
+var errResponseInterrupted = errors.New("response interrupted by the WAF")
 
 // hijackerTracker wraps an http.Hijacker and tracks whether Hijack has been called.
 type hijackerTracker struct {
@@ -53,6 +58,9 @@ type rwInterceptor struct {
 	wroteBufferedBodyToDownstream bool
 	isHijacked                    bool
 	allowFlushing                 bool
+	// inspectedHeaders is the header snapshot evaluated in phase 3; it is the one sent.
+	inspectedHeaders http.Header
+	writeRefused     bool
 }
 
 // WriteHeader records the status code to be sent right before the moment
@@ -78,6 +86,7 @@ func (i *rwInterceptor) WriteHeader(statusCode int) {
 		}
 	}
 
+	i.inspectedHeaders = i.w.Header().Clone()
 	i.statusCode = statusCode
 	if it := i.tx.ProcessResponseHeaders(statusCode, i.proto); it != nil {
 		i.cleanHeaders()
@@ -121,15 +130,37 @@ func (i *rwInterceptor) overrideWriteHeader(statusCode int) {
 
 // flushWriteHeader sends the status code to the delegate writers
 func (i *rwInterceptor) flushWriteHeader() {
-	if !i.isWriteHeaderFlush {
-		i.w.WriteHeader(i.statusCode)
-		i.isWriteHeaderFlush = true
+	if i.isWriteHeaderFlush {
+		return
 	}
+	i.isWriteHeaderFlush = true
+
+	if i.inspectedHeaders == nil {
+		i.w.WriteHeader(i.statusCode)
+		return
+	}
+
+	// Send the headers phase 3 evaluated, then restore what the handler added
+	// later so the delegate still emits declared trailers.
+	h := i.w.Header()
+	late := maps.Clone(h)
+	clear(h)
+	maps.Copy(h, i.inspectedHeaders)
+	for k, vv := range late {
+		// keep unannounced trailers visible so the delegate picks a framing that carries them
+		if strings.HasPrefix(k, http.TrailerPrefix) {
+			h[k] = vv
+		}
+	}
+	i.w.WriteHeader(i.statusCode)
+	clear(h)
+	maps.Copy(h, late)
 }
 
 // cleanHeaders removes all headers from the response, whatever the spelling of their keys.
 func (i *rwInterceptor) cleanHeaders() {
 	clear(i.w.Header())
+	i.inspectedHeaders = nil
 }
 
 // Write buffers the response body until the request body limit is reach or an
@@ -144,6 +175,13 @@ func (i *rwInterceptor) Write(b []byte) (int, error) {
 	}
 
 	if i.tx.IsInterrupted() {
+		if !i.tx.IsResponseBodyAccessible() || !i.tx.IsResponseBodyProcessable() {
+			// The body isn't buffered in this mode, so WriteResponseBody never runs
+			// to report the block; surface it here instead so a write loop or a
+			// reverse proxy copying the body can notice and stop.
+			i.writeRefused = true
+			return 0, errResponseInterrupted
+		}
 		// if there is an interruption it must be from at least phase 3 and hence
 		// WriteHeader or Write should have been called and hence the status code
 		// has been flushed to the delegated response writer.
@@ -166,10 +204,8 @@ func (i *rwInterceptor) Write(b []byte) (int, error) {
 			i.overrideWriteHeader(obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode))
 			// We only flush the status code after an interruption.
 			i.flushWriteHeader()
-			// We return the number of bytes as according to the interface io.Writer
-			// if we don't return an error, the number of bytes written is len(p).
-			// See https://pkg.go.dev/io#Writer
-			return len(b), nil
+			i.writeRefused = true
+			return 0, errResponseInterrupted
 		}
 		if err != nil || n == len(b) {
 			return n, err
@@ -188,6 +224,9 @@ func (i *rwInterceptor) Write(b []byte) (int, error) {
 	// directly to the caller.
 	return i.w.Write(b)
 }
+
+// refusedWrite reports whether a Write failed because the response was blocked.
+func (i *rwInterceptor) refusedWrite() bool { return i.writeRefused }
 
 func (i *rwInterceptor) Header() http.Header {
 	return i.w.Header()
@@ -230,11 +269,14 @@ func (i *rwInterceptor) writeBufferedResponseBodyToDownstream() error {
 	// as next step is write into the response writer (triggering a 200 in the
 	// response status code.)
 	i.flushWriteHeader()
+
+	// Release only once, even if the copy fails: part of the body may be sent
+	// already. Later writes go to the delegate writer, which reports its error.
+	i.wroteBufferedBodyToDownstream = true
 	if _, err := io.Copy(i.w, reader); err != nil {
 		return fmt.Errorf("failed to copy the response body: %v", err)
 	}
 
-	i.wroteBufferedBodyToDownstream = true
 	return nil
 }
 
@@ -242,6 +284,7 @@ type responseWriter interface {
 	http.ResponseWriter
 	io.ReaderFrom
 	http.Flusher
+	refusedWrite() bool
 }
 
 var _ responseWriter = (*rwInterceptor)(nil)
