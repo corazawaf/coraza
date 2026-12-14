@@ -759,6 +759,8 @@ const (
 	// url.ParseRequestURI (e.g. it contains raw control bytes) or contains a raw "#".
 	// QUERY_STRING and ARGS_GET are populated from a best-effort split on "?" in
 	// the first case, and keep everything after "?" in the second.
+	// It is also set for a "scheme:rest" target (no slash after the colon, not
+	// CONNECT); REQUEST_FILENAME then holds the decoded rest.
 	URIParseError
 	// ArgumentsLimitReached is set to 1 when the number of arguments
 	// exceeds the configured SecArgumentsLimit and arguments were dropped.

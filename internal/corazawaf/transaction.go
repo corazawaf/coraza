@@ -1025,6 +1025,19 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		tx.variables.requestURI.Set(uri)
 		path = parsedURL.Path
 		query = parsedURL.RawQuery
+		switch {
+		case parsedURL.Opaque != "" && method != "CONNECT":
+			// "scheme:rest" parses without error but leaves Path empty. Flag it and
+			// expose the decoded rest; CONNECT (host:port) has no path.
+			tx.variables.uriParseError.Set("1")
+			path = parsedURL.Opaque
+			if unescaped, err := url.PathUnescape(path); err == nil {
+				path = unescaped
+			}
+		case parsedURL.Opaque == "" && path == "":
+			// An empty path in absolute form means "/" (RFC 9110, section 4.2.3).
+			path = "/"
+		}
 	}
 	offset := strings.LastIndexAny(path, "/\\")
 	if offset != -1 && len(path) > offset+1 {
@@ -1782,9 +1795,10 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 			URI_:         tx.variables.requestURI.Get(),
 			Protocol_:    tx.variables.requestProtocol.Get(),
 			HTTPVersion_: tx.variables.requestProtocol.Get(),
+			// Body arguments are only recorded together with the body (parts C or I).
 			// Copied: the pooled transaction's maps are reused after Close.
 			Args_: collections.NewConcatKeyed(variables.Args,
-				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy()),
+				tx.variables.argsGet.Copy(), tx.variables.argsPath.Copy()),
 			Length_: int32(requestLength),
 		},
 		HighestSeverity_: highestSeverity,
@@ -1796,7 +1810,14 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		switch part {
 		case types.AuditLogPartRequestHeaders:
 			al.Transaction_.Request_.Headers_ = tx.variables.requestHeaders.Data()
+		case types.AuditLogPartRequestBodyAlternative:
+			// Copied: the pooled transaction's maps are reused after Close.
+			al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args,
+				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy())
 		case types.AuditLogPartRequestBody:
+			// Copied: the pooled transaction's maps are reused after Close.
+			al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args,
+				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy())
 			reader, err := tx.requestBodyBuffer.Reader()
 			if err == nil {
 				// A body kept in memory is at most MemoryLimit bytes, so only a spooled body is cut.
