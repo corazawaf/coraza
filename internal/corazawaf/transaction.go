@@ -739,23 +739,10 @@ func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVaria
 		KeyRx:    keyRx,
 	}
 
-	if multiphaseEvaluation && (variable == variables.Args || variable == variables.ArgsNames) {
-		// ARGS and ARGS_NAMES have to be splitted into _GET and _POST
-		switch variable {
-		case variables.Args:
-			c.Variable = variables.ArgsGet
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
-			c.Variable = variables.ArgsPost
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
-		case variables.ArgsNames:
-			c.Variable = variables.ArgsGetNames
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
-			c.Variable = variables.ArgsPostNames
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
-		}
-		// A counted ARGS or ARGS_NAMES is not split, so remove it by its own name too.
-		c.Variable = variable
-	}
+	// The variable is stored as the rule author wrote it (e.g. ARGS); matching
+	// against a rule's own split variables (ArgsGet/ArgsPost/ArgsPath) is
+	// resolved via ruleVariableParams.writtenVariable() when exceptions are
+	// applied, so no splitting is needed here.
 	tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
 }
 

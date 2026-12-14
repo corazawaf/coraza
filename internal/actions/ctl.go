@@ -437,6 +437,8 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 		if rxPattern != strings.ToLower(rxPattern) {
 			rxPattern = "(?i)" + rxPattern
 		}
+		// As in a rule's own regex selector, the dot matches a line feed in a name too.
+		rxPattern = "(?s)" + rxPattern
 		var err error
 		if memoizer != nil {
 			re, compileErr := memoizer.Do("regexp:"+rxPattern, func() (any, error) { return regexp.Compile(rxPattern) })

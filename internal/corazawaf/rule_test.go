@@ -408,7 +408,7 @@ func TestRuleNegativeVariables(t *testing.T) {
 		t.Error(err)
 	}
 
-	if rule.variables[1].KeyRx == nil || rule.variables[1].KeyRx.String() != "test.*" {
+	if rule.variables[1].KeyRx == nil || rule.variables[1].KeyRx.String() != "(?s)test.*" {
 		t.Error("variable regex cannot be nil")
 	}
 }
@@ -425,7 +425,7 @@ func TestVariablesRxAreCaseSensitive(t *testing.T) {
 	if err := rule.AddVariable(variables.ArgsGet, "/Som3ThinG/", false); err != nil {
 		t.Error(err)
 	}
-	if rule.variables[0].KeyRx.String() != "Som3ThinG" {
+	if rule.variables[0].KeyRx.String() != "(?s)Som3ThinG" {
 		t.Error("variable key is not case insensitive")
 	}
 }
@@ -438,7 +438,7 @@ func TestVariablesRxAreLowercasedForCaseInsensitiveCollections(t *testing.T) {
 	if rule.variables[0].KeyRx == nil {
 		t.Fatal("expected regex to be set")
 	}
-	if rule.variables[0].KeyRx.String() != "multipart_headers_content_types_.*" {
+	if rule.variables[0].KeyRx.String() != "(?s)multipart_headers_content_types_.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX, got %q", rule.variables[0].KeyRx.String())
 	}
 }
@@ -458,7 +458,7 @@ func TestVariableNegationRxLowercasedForCaseInsensitiveCollections(t *testing.T)
 	if ex.KeyRx == nil {
 		t.Fatal("expected regex exception to be set")
 	}
-	if ex.KeyRx.String() != "some_pattern.*" {
+	if ex.KeyRx.String() != "(?s)some_pattern.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX exception, got %q", ex.KeyRx.String())
 	}
 }
@@ -1044,5 +1044,77 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 	}
 	if matchdata[0].Data() != "ARGS_GET:test-data" {
 		t.Errorf("Expected ArgsGet-data, got %s", matchdata[0].Data())
+	}
+}
+
+func TestMatchRecordedByRuleIdentity(t *testing.T) {
+	newLink := func(parentID int) *Rule {
+		c := NewRule()
+		c.ParentID_ = parentID
+		c.operator = nil
+		return c
+	}
+	tests := map[string]struct {
+		build       func() *Rule
+		wantMatched int
+	}{
+		"rule with id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.ID_ = 1
+				r.operator = nil
+				return r
+			},
+			wantMatched: 1,
+		},
+		"rule without id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.operator = nil
+				return r
+			},
+			wantMatched: 1,
+		},
+		"secmarker": {
+			build: func() *Rule {
+				r := NewRule()
+				r.SecMark_ = "END"
+				r.operator = nil
+				return r
+			},
+			wantMatched: 0,
+		},
+		"three-rule chain without id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.operator = nil
+				r.HasChain = true
+				l1 := newLink(noID)
+				l1.HasChain = true
+				l1.Chain = newLink(noID)
+				r.Chain = l1
+				return r
+			},
+			wantMatched: 1,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := tc.build()
+			r.Severity_ = types.RuleSeverityCritical
+			tx := NewWAF().NewTransaction()
+			var collective []types.MatchData
+			r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &collective, chainLevelZero, tx.transformationCache)
+			if got := len(tx.matchedRules); got != tc.wantMatched {
+				t.Errorf("matched rules: want %d, got %d", tc.wantMatched, got)
+			}
+			wantSeverity := "255"
+			if tc.wantMatched > 0 {
+				wantSeverity = strconv.Itoa(types.RuleSeverityCritical.Int())
+			}
+			if got := tx.variables.highestSeverity.Get(); got != wantSeverity {
+				t.Errorf("highest severity: want %s, got %s", wantSeverity, got)
+			}
+		})
 	}
 }
