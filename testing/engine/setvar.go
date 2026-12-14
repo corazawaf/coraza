@@ -31,6 +31,21 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "setvar sign comes from the rule text",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/fields?signed=-tx.foo&number=%2b5",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{102, 104, 107},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRule ARGS_NAMES "@rx ." \
@@ -50,5 +65,13 @@ SecRule TX:empty "@rx ^$" "id:7,log"
 SecRule TX:empty "@rx ." "id:8,log"
 SecAction "id:9,nolog,setvar:'TX.%{tx.unset}=empty_key_marker'"
 SecRule TX "@streq empty_key_marker" "id:10,log"
+
+SecRule ARGS:signed "@rx ." "id:101,nolog,setvar:'TX.signed=%{MATCHED_VAR}'"
+SecRule TX:signed "@streq -tx.foo" "id:102,log"
+SecRule ARGS:number "@rx ." "id:103,nolog,setvar:'TX.number=%{MATCHED_VAR}'"
+SecRule TX:number "@streq +5" "id:104,log"
+SecAction "id:105,nolog,setvar:TX.score=5"
+SecAction "id:106,nolog,setvar:TX.score=+%{TX.missing},setvar:TX.score=-%{Tx.missing},setvar:TX.score=+%{REQUEST_HEADERS.missing}"
+SecRule TX:score "@streq 5" "id:107,log"
 `,
 })
