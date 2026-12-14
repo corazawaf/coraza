@@ -8,11 +8,11 @@ package operators
 import (
 	"bufio"
 	"bytes"
-	"strings"
 
 	ahocorasick "github.com/petar-dambovaliev/aho-corasick"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	utils "github.com/corazawaf/coraza/v3/internal/strings"
 )
 
 // Description:
@@ -48,7 +48,7 @@ func newPMFromFile(options plugintypes.OperatorOptions) (plugintypes.Operator, e
 	sc.Buffer(nil, len(data)+1)
 	for sc.Scan() {
 		l := sc.Text()
-		l = strings.TrimSpace(l)
+		l = utils.TrimASCIISpace(l)
 		if len(l) == 0 {
 			continue
 		}

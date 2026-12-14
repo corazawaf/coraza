@@ -188,7 +188,7 @@ func TestDefaultActionsErrors(t *testing.T) {
 func TestDefaultActionsForPhase2Overridable(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	p := NewParser(waf)
-	// A SecDefaultAction at phase:2 defined by the user has to override the hardcoded defaultActionsPhase2
+	// A SecDefaultAction at phase:2 defined by the user has to override the hardcoded defaultActions
 	err := p.FromString(`
 	SecDefaultAction "phase:2,nolog,noauditlog,pass"
 	SecAction "id:1,noauditlog"
@@ -202,35 +202,34 @@ func TestDefaultActionsForPhase2Overridable(t *testing.T) {
 	if waf.Rules.GetRules()[0].Audit != false {
 		t.Error("failed to set audit to false")
 	}
-	if waf.Rules.GetRules()[1].Log != false {
-		t.Error("phase 1 rules shouldn't have log set by default actions of different phases")
+	if waf.Rules.GetRules()[1].Log != true {
+		t.Error("phase 1 rules should keep the hardcoded log default when only phase 2 is overridden")
 	}
-	if waf.Rules.GetRules()[1].Audit != false {
-		t.Error("phase 1 rules shouldn't have log set by default actions of different phases")
+	if waf.Rules.GetRules()[1].Audit != true {
+		t.Error("phase 1 rules should keep the hardcoded auditlog default when only phase 2 is overridden")
 	}
 }
 
 func TestDefaultActionsForPhase2(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	p := NewParser(waf)
-	// Via defaultActionsPhase2 variable, the default actions for phase 2 are hardcoded in Coraza.
+	// Via defaultActions variable, the default actions are hardcoded in Coraza for every phase.
 	// Only a SecDefaultAction of the same phase should override it.
 	err := p.FromString(`
-	SecDefaultAction "phase:3,log,auditlog,pass"
-	SecAction "id:1,phase:2"
-	SecAction "id:2,phase:1"`)
+	SecDefaultAction "phase:3,nolog,noauditlog,pass"
+	SecAction "id:1,phase:1"
+	SecAction "id:2,phase:2"
+	SecAction "id:3,phase:3"
+	SecAction "id:4,phase:4"
+	SecAction "id:5,phase:5"`)
 	if err != nil {
 		t.Errorf("unexpected error: %s", err.Error())
 	}
-	if waf.Rules.GetRules()[0].Log != true {
-		t.Error("failed to set log to true because of default actions")
-	}
-	if waf.Rules.GetRules()[0].Audit != true {
-		t.Error("failed to set audit to true because of default actions")
-	}
-
-	if waf.Rules.GetRules()[1].Log || waf.Rules.GetRules()[1].Audit {
-		t.Error("phase 1 rules shouldn't have log set by default actions of different phases")
+	for _, r := range waf.Rules.GetRules() {
+		want := r.ID_ != 3
+		if r.Log != want || r.Audit != want {
+			t.Errorf("rule %d: log=%t audit=%t, want both %t", r.ID_, r.Log, r.Audit, want)
+		}
 	}
 }
 
@@ -580,5 +579,48 @@ func BenchmarkParseActions(b *testing.B) {
 	actionsToBeParsed := "id:980170,phase:5,pass,t:none,noauditlog,msg:'Anomaly Scores:Inbound Scores - Outbound Scores',tag:test"
 	for i := 0; i < b.N; i++ {
 		_, _ = parseActions(nil, actionsToBeParsed)
+	}
+}
+
+func TestIgnoredScriptRuleInChain(t *testing.T) {
+	tests := map[string]struct {
+		conf    string
+		wantErr bool
+	}{
+		"script alone": {
+			conf: `SecRuleScript "/f.lua" "id:1,phase:1,pass"
+SecRule ARGS "x" "id:2,phase:1,pass"`,
+		},
+		"chain inside a quoted action value": {
+			conf: `SecRuleScript "/f.lua" "id:1,phase:1,pass,msg:'a,chain,b'"
+SecRule ARGS "x" "id:2,phase:1,pass"`,
+		},
+		"script starts chain": {
+			conf: `SecRuleScript "/f.lua" "id:1,phase:1,pass,chain"
+SecRule ARGS "x"`,
+			wantErr: true,
+		},
+		"script is last link": {
+			conf: `SecRule ARGS "x" "id:1,phase:1,pass,chain"
+SecRuleScript "/f.lua"`,
+			wantErr: true,
+		},
+		"script is middle link": {
+			conf: `SecRule ARGS "x" "id:1,phase:1,pass,chain"
+SecRuleScript "/f.lua" "chain"
+SecRule ARGS "y"`,
+			wantErr: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := NewParser(corazawaf.NewWAF()).FromString(tc.conf)
+			if tc.wantErr && err == nil {
+				t.Fatal("expected an error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
 	}
 }

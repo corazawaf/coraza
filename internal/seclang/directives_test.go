@@ -276,6 +276,25 @@ func TestSecDataset(t *testing.T) {
 	}
 }
 
+// Not a profile: TestDirectives below calls each directive once against a fresh WAF,
+// so it cannot cover a repeated directive accumulating state across calls.
+func TestSecResponseBodyMimeTypeAccumulates(t *testing.T) {
+	waf := corazawaf.NewWAF()
+	p := NewParser(waf)
+	if err := p.FromString("SecResponseBodyMimeType text/html\nSecResponseBodyMimeType text/plain\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(waf.ResponseBodyMimeTypes, ","); got != "text/html,text/plain" {
+		t.Errorf("expected repeated directives to add up, got %q", got)
+	}
+	if err := p.FromString("SecResponseBodyMimeTypesClear\n"); err != nil {
+		t.Fatal(err)
+	}
+	if len(waf.ResponseBodyMimeTypes) != 0 {
+		t.Errorf("expected SecResponseBodyMimeTypesClear to empty the list, got %v", waf.ResponseBodyMimeTypes)
+	}
+}
+
 var expectErrorOnDirective func(*corazawaf.WAF) bool = nil
 var expectNoErrorOnDirective func(*corazawaf.WAF) bool = func(*corazawaf.WAF) bool { return true }
 
@@ -293,6 +312,12 @@ func TestDirectives(t *testing.T) {
 			{"", expectErrorOnDirective},
 			{"999", func(w *corazawaf.WAF) bool { return w.Rules.Count() == 1 }},
 			{"MY_TEXT", func(w *corazawaf.WAF) bool { return w.Rules.Count() == 1 }},
+		},
+		"SecRuleUpdateTargetByMsg": {
+			{"", expectErrorOnDirective},
+			{"onlymsg", expectErrorOnDirective},
+			{`"a" "b" ARGS`, expectErrorOnDirective},
+			{`"my msg" "ARGS:x"`, func(w *corazawaf.WAF) bool { return w.Rules.Count() == 0 }},
 		},
 		"SecWebAppId": {
 			{"", expectErrorOnDirective},
@@ -325,6 +350,11 @@ func TestDirectives(t *testing.T) {
 		"SecAction": {
 			{"", expectErrorOnDirective},
 			{`"id:1,tag:test"`, func(w *corazawaf.WAF) bool { return w.Rules.Count() == 1 }},
+		},
+		"SecRuleScript": {
+			{`/path/to/file.lua`, expectNoErrorOnDirective},
+			{`"/path/to/file.lua" "id:1,phase:1,pass,log"`, expectNoErrorOnDirective},
+			{`"/path/to/file.lua" "id:1, phase:1, pass, log, chain"`, expectErrorOnDirective},
 		},
 		"SecRuleRemoveByTag": {
 			{"", expectErrorOnDirective},
@@ -394,6 +424,12 @@ func TestDirectives(t *testing.T) {
 		"SecResponseBodyMimeType": {
 			{"", expectErrorOnDirective},
 			{"text/html", func(w *corazawaf.WAF) bool { return w.ResponseBodyMimeTypes[0] == "text/html" }},
+			{`"text/plain" 'text/html'`, func(w *corazawaf.WAF) bool {
+				return strings.Join(w.ResponseBodyMimeTypes, ",") == "text/plain,text/html"
+			}},
+			{"text/plain\ttext/html", func(w *corazawaf.WAF) bool {
+				return strings.Join(w.ResponseBodyMimeTypes, ",") == "text/plain,text/html"
+			}},
 		},
 		"SecServerSignature": {
 			{"", expectErrorOnDirective},
