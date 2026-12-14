@@ -65,11 +65,20 @@ func (m *macro) Expand(tx plugintypes.TransactionState) string {
 	return res.String()
 }
 
+// firstGetter is implemented by collections that can return one value without copying all of them.
+type firstGetter interface {
+	GetFirst(key string) (string, bool)
+}
+
 func expandToken(tx plugintypes.TransactionState, token macroToken) string {
 	if token.variable == variables.Unknown {
 		return token.text
 	}
 	switch col := tx.Collection(token.variable).(type) {
+	case firstGetter:
+		if v, ok := col.GetFirst(token.key); ok {
+			return v
+		}
 	case collection.Keyed:
 		if c := col.Get(token.key); len(c) > 0 {
 			return c[0]
@@ -128,6 +137,7 @@ func (m *macro) compile(input string) error {
 				if input[i-1] == '.' {
 					return fmt.Errorf("empty variable name")
 				}
+				// The key keeps its case; each collection folds it or not.
 				varName, key, _ := strings.Cut(currentToken.String(), ".")
 				v, err := variables.Parse(varName)
 				if err != nil {
@@ -136,7 +146,7 @@ func (m *macro) compile(input string) error {
 				m.tokens = append(m.tokens, macroToken{
 					text:     currentToken.String(),
 					variable: v,
-					key:      strings.ToLower(key),
+					key:      key,
 				})
 				currentToken.Reset()
 				continue
