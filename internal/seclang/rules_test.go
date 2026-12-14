@@ -1432,6 +1432,7 @@ SecRule ARGS "@contains z" "id:20,phase:1,deny,status:403"
 					t.Error("a=z passed rule 20, which the ctl does not select")
 				}
 			}
+			// Fill each ctl's selection cache before the rule group changes.
 			check("x")
 			if err := p.FromString(`SecRule ARGS "@contains y" "id:11,phase:1,deny,status:403,tag:t1,msg:'m1'"`); err != nil {
 				t.Fatal(err)
