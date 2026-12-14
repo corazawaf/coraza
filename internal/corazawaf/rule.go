@@ -678,9 +678,10 @@ func caseSensitiveVariable(v variables.RuleVariable) bool {
 	res := false
 	switch v {
 	case variables.Args, variables.ArgsNames,
-		variables.ArgsGet, variables.ArgsPost,
+		variables.ArgsGet, variables.ArgsPost, variables.ArgsPath,
 		variables.ArgsGetNames, variables.ArgsPostNames:
-		res = true
+		// These keep key case only when the collections are built case sensitive.
+		res = shouldUseCaseSensitiveNamedCollection
 	}
 	return res
 }
@@ -691,13 +692,21 @@ func caseSensitiveKeys(v variables.RuleVariable) bool {
 	return shouldUseCaseSensitiveNamedCollection && caseSensitiveVariable(v)
 }
 
+// foldRegexKey makes a key regex ignore case without editing its text, so escapes like \S keep their meaning.
+func foldRegexKey(rx string) string {
+	if rx == utils.ToLower(rx) {
+		return rx
+	}
+	return "(?i)" + rx
+}
+
 // FoldKeyRegex returns a key regex for v that compares case as v's collection
-// does: as written when its keys keep case, lowercased otherwise.
+// does: as written when its keys keep case, ignoring case otherwise.
 func FoldKeyRegex(v variables.RuleVariable, rx string) string {
 	if caseSensitiveKeys(v) {
 		return rx
 	}
-	return utils.ToLower(rx)
+	return foldRegexKey(rx)
 }
 
 // newRuleVariableParams creates a new ruleVariableParams
@@ -735,7 +744,7 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 	var re *regexp.Regexp
 	if isRegex, rx := hasRegex(key); isRegex {
 		if !caseSensitiveVariable(v) {
-			rx = utils.ToLower(rx)
+			rx = foldRegexKey(rx)
 		}
 		rx = utils.KeyRegexExpr(rx)
 		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
