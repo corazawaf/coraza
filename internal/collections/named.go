@@ -71,6 +71,11 @@ func (c *NamedCollection) Data() map[string][]string {
 	return result
 }
 
+// Copy returns an independent deep copy of the collection.
+func (c *NamedCollection) Copy() *NamedCollection {
+	return &NamedCollection{Map: c.Map.Copy()}
+}
+
 // Name returns the name for the current CollectionMap
 func (c *NamedCollection) Name() string {
 	return c.Map.Name()
@@ -104,7 +109,8 @@ func (c *NamedCollectionNames) FindRegex(key *regexp.Regexp) []types.MatchData {
 	n := 0
 	// Collect matching data slices in a single pass to avoid evaluating the regex twice per key.
 	var matched [][]keyValue
-	for k, data := range c.collection.data {
+	for _, k := range c.collection.keys {
+		data := c.collection.data[k]
 		if key.MatchString(k) {
 			n += len(data)
 			matched = append(matched, data)
@@ -157,12 +163,32 @@ func (c *NamedCollectionNames) FindString(key string) []types.MatchData {
 	return res
 }
 
+// Get returns the names stored under key, as received, never the values.
 func (c *NamedCollectionNames) Get(key string) []string {
-	return c.collection.Get(key)
+	if !c.collection.isCaseSensitive {
+		key = strings.ToLower(key)
+	}
+	data := c.collection.data[key]
+	if len(data) == 0 {
+		return nil
+	}
+	names := make([]string, len(data))
+	for i, d := range data {
+		names[i] = d.key
+	}
+	return names
 }
 
+// GetFirst returns the first name stored under key, as received, never the value.
 func (c *NamedCollectionNames) GetFirst(key string) (string, bool) {
-	return c.collection.GetFirst(key)
+	if !c.collection.isCaseSensitive {
+		key = strings.ToLower(key)
+	}
+	data := c.collection.data[key]
+	if len(data) == 0 {
+		return "", false
+	}
+	return data[0].key, true
 }
 
 func (c *NamedCollectionNames) FindAll() []types.MatchData {
@@ -179,17 +205,26 @@ func (c *NamedCollectionNames) FindAll() []types.MatchData {
 	buf := make([]corazarules.MatchData, n)
 	res := make([]types.MatchData, n)
 	i := 0
-	for _, m := range []map[string][]keyValue{c.collection.data, c.collection.aliases} {
-		for _, data := range m {
-			for _, d := range data {
-				buf[i] = corazarules.MatchData{
-					Variable_: c.variable,
-					Key_:      d.key,
-					Value_:    d.key,
-				}
-				res[i] = &buf[i]
-				i++
+	for _, k := range c.collection.keys {
+		for _, d := range c.collection.data[k] {
+			buf[i] = corazarules.MatchData{
+				Variable_: c.variable,
+				Key_:      d.key,
+				Value_:    d.key,
 			}
+			res[i] = &buf[i]
+			i++
+		}
+	}
+	for _, data := range c.collection.aliases {
+		for _, d := range data {
+			buf[i] = corazarules.MatchData{
+				Variable_: c.variable,
+				Key_:      d.key,
+				Value_:    d.key,
+			}
+			res[i] = &buf[i]
+			i++
 		}
 	}
 	return res
@@ -204,8 +239,8 @@ func (c *NamedCollectionNames) String() string {
 	res.WriteString(c.variable.Name())
 	res.WriteString(": ")
 	firstOccurrence := true
-	for _, data := range c.collection.data {
-		for _, d := range data {
+	for _, k := range c.collection.keys {
+		for _, d := range c.collection.data[k] {
 			if !firstOccurrence {
 				res.WriteString(",")
 			}

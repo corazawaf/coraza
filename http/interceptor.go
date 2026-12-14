@@ -8,6 +8,7 @@ package http
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -24,7 +25,14 @@ type hijackerTracker struct {
 
 // Hijack delegates to the underlying http.Hijacker and marks the interceptor
 // as hijacked on success, so that response processing is skipped.
+// Once the transaction is interrupted the hijack is refused.
 func (h *hijackerTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h.interceptor.tx.IsInterrupted() {
+		// The deny status is already sent and WriteHeader cannot report it,
+		// so the error is how the handler learns it must stop.
+		return nil, nil, errors.New("failed to hijack the connection: transaction interrupted")
+	}
+
 	conn, rw, err := h.hijacker.Hijack()
 	if err != nil {
 		return conn, rw, err
@@ -55,6 +63,13 @@ func (i *rwInterceptor) WriteHeader(statusCode int) {
 		return
 	}
 
+	// Interim 1xx responses (except 101) come before the final response; do not
+	// record them as the status to evaluate. They are dropped, not relayed.
+	if statusCode >= 100 && statusCode <= 199 && statusCode != http.StatusSwitchingProtocols {
+		i.tx.DebugLogger().Debug().Int("status_code", statusCode).Msg("http: dropping informational response")
+		return
+	}
+
 	i.wroteHeader = true
 
 	for k, vv := range i.w.Header() {
@@ -72,16 +87,28 @@ func (i *rwInterceptor) WriteHeader(statusCode int) {
 		return
 	}
 
+	if !i.tx.IsResponseBodyAccessible() || !i.tx.IsResponseBodyProcessable() {
+		// The body will not be buffered and nothing has been sent yet, so run
+		// the response body phase now (on an empty body) and enforce its verdict.
+		if it, err := i.tx.ProcessResponseBody(); err != nil {
+			i.tx.DebugLogger().Error().Err(err).Msg("Failed to process response body")
+		} else if it != nil {
+			i.cleanHeaders()
+			i.Header().Set("Content-Length", "0")
+			i.statusCode = obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode)
+			i.flushWriteHeader()
+			return
+		}
+		// if the response body isn't accessible or processable we can already allow flushing
+		// we need to set this flag before the first call to Flush()
+		i.allowFlushing = true
+	}
+
 	// For WebSocket upgrades (101 Switching Protocols), flush the headers
 	// immediately. The connection is about to be hijacked for bidirectional
 	// communication and there will be no HTTP response body to process.
 	if statusCode == http.StatusSwitchingProtocols {
 		i.flushWriteHeader()
-	}
-	if !i.tx.IsResponseBodyAccessible() || !i.tx.IsResponseBodyProcessable() {
-		// if the response body isn't accessible or processable we can already allow flushing
-		// we need to set this flag before the first call to Flush()
-		i.allowFlushing = true
 	}
 }
 
@@ -125,6 +152,10 @@ func (i *rwInterceptor) Write(b []byte) (int, error) {
 	if !i.wroteHeader {
 		// if no header has been wrote at this point we aim to return 200
 		i.WriteHeader(http.StatusOK)
+		if i.tx.IsInterrupted() {
+			// the implicit WriteHeader was interrupted and the status has been sent
+			return len(b), nil
+		}
 	}
 
 	if i.tx.IsResponseBodyAccessible() && i.tx.IsResponseBodyProcessable() && !i.wroteBufferedBodyToDownstream {
@@ -242,6 +273,8 @@ func wrap(w http.ResponseWriter, r *http.Request, tx types.Transaction) (
 		// and during writing the response body. If so, response status code
 		// has been sent over the flush already.
 		if tx.IsInterrupted() {
+			// The handler may have added trailer keys after the flush; drop them.
+			i.cleanHeaders()
 			return nil
 		}
 

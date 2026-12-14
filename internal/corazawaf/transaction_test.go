@@ -2828,3 +2828,22 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 		waf.Rules.Eval(types.PhaseRequestHeaders, tx)
 	}
 }
+
+func TestAuditLogArgsSurviveTransactionReuse(t *testing.T) {
+	tx := makeTransaction(t)
+	tx.AddGetRequestArgument("user", "alice")
+	al := tx.AuditLog()
+	if err := tx.Close(); err != nil {
+		t.Fatalf("Failed to close transaction: %s", err.Error())
+	}
+	// A recycled transaction fills the same maps with another request's arguments.
+	tx.AddGetRequestArgument("user", "bob")
+	var alice, bob bool
+	for _, md := range al.Transaction().Request().Args().FindAll() {
+		alice = alice || md.Value() == "alice"
+		bob = bob || md.Value() == "bob"
+	}
+	if !alice || bob {
+		t.Fatalf("record arguments changed after close: alice=%v bob=%v", alice, bob)
+	}
+}

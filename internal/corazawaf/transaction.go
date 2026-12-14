@@ -401,7 +401,7 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 		// one is unrecognized, desynchronizes which body Coraza inspects from
 		// which body the backend parses -- see GHSA-w253-m66g-rx24. The header
 		// was added above, so a count of 1 means this is the first one.
-		if len(tx.variables.requestHeaders.Get("content-type")) == 1 {
+		if tx.variables.requestHeaders.CountValues("content-type") == 1 {
 			// Trimmed the way mime.ParseMediaType trims the media type, which
 			// a typical backend uses to pick its own parser: TrimSpace strips
 			// Unicode whitespace (U+0085, U+00A0, U+3000, ...) that net/http
@@ -1588,8 +1588,10 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 			URI_:         tx.variables.requestURI.Get(),
 			Protocol_:    tx.variables.requestProtocol.Get(),
 			HTTPVersion_: tx.variables.requestProtocol.Get(),
-			Args_:        tx.variables.args,
-			Length_:      int32(requestLength),
+			// Copied: the pooled transaction's maps are reused after Close.
+			Args_: collections.NewConcatKeyed(variables.Args,
+				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy()),
+			Length_: int32(requestLength),
 		},
 		HighestSeverity_: highestSeverity,
 		IsInterrupted_:   tx.IsInterrupted(),

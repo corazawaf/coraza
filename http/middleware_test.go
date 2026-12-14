@@ -260,11 +260,13 @@ type httpTest struct {
 	reqBodyLimit            int
 	shouldRejectOnBodyLimit bool
 	respHeaders             map[string]string
+	respTrailers            map[string]string
 	respBody                string
 	expectedProto           string
 	expectedStatus          int
 	expectedRespHeadersKeys []string
 	expectedRespBody        string
+	expectedRespTrailers    map[string]string
 }
 
 var expectedNoBlockingHeaders = []string{"Content-Type", "Content-Length", "Coraza-Middleware", "Date"}
@@ -344,6 +346,24 @@ func TestHttpServer(t *testing.T) {
 			expectedStatus:          403,
 			expectedRespBody:        "", // blocking at response body phase means returning it empty
 			expectedRespHeadersKeys: expectedBlockingHeaders,
+		},
+		"response headers blocking drops trailers HTTP/2": {
+			http2:                   true,
+			reqURI:                  "/hello",
+			respHeaders:             map[string]string{"foo": "bar"},
+			respTrailers:            map[string]string{"X-Debug": "secret"},
+			expectedProto:           "HTTP/2.0",
+			expectedStatus:          401,
+			expectedRespHeadersKeys: expectedBlockingHeaders,
+		},
+		"trailers pass when not blocking HTTP/2": {
+			http2:                   true,
+			reqURI:                  "/hello",
+			respTrailers:            map[string]string{"X-Debug": "kept"},
+			expectedProto:           "HTTP/2.0",
+			expectedStatus:          201,
+			expectedRespHeadersKeys: expectedNoBlockingHeaders,
+			expectedRespTrailers:    map[string]string{"X-Debug": "kept"},
 		},
 		"allow": {
 			reqURI:                  "/allow_me",
@@ -483,6 +503,9 @@ func runAgainstWAF(t *testing.T, tCase httpTest, waf coraza.WAF) {
 				serverErrC <- err
 			}
 		}
+		for k, v := range tCase.respTrailers {
+			w.Header().Set(http.TrailerPrefix+k, v)
+		}
 	})))
 	if tCase.http2 {
 		ts.EnableHTTP2 = true
@@ -521,6 +544,15 @@ func runAgainstWAF(t *testing.T, tCase httpTest, waf coraza.WAF) {
 
 	if want, have := tCase.expectedRespBody, string(resBody); want != have {
 		t.Errorf("unexpected response body, want: %q, have %q", want, have)
+	}
+
+	if want, have := len(tCase.expectedRespTrailers), len(res.Trailer); want != have {
+		t.Errorf("unexpected response trailers, want: %v, have: %v", tCase.expectedRespTrailers, res.Trailer)
+	}
+	for k, v := range tCase.expectedRespTrailers {
+		if have := res.Trailer.Get(k); have != v {
+			t.Errorf("unexpected trailer %q, want: %q, have: %q", k, v, have)
+		}
 	}
 
 	err = res.Body.Close()
@@ -622,6 +654,14 @@ func TestHandlerAPI(t *testing.T) {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(201)
 				w.WriteHeader(202)
+			},
+			expectedStatusCode: 201,
+		},
+		"informational status code before the final one": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusEarlyHints)
+				w.WriteHeader(201)
+				_, _ = w.Write([]byte{1, 2, 3})
 			},
 			expectedStatusCode: 201,
 		},

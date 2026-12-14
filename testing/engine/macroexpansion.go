@@ -29,6 +29,22 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "keyed names macros expand to the name",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?action=view",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{303},
+							NonTriggeredRules: []int{304},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecAction "id:1,pass,setvar:'tx.inbound_anomaly_score_threshold=5',setvar:'tx.blocking_paranoia_level=1'"
@@ -44,5 +60,9 @@ SecRule TX:executing_paranoia_level "@lt %{tx.blocking_paranoia_level}" "id:9015
 SecAction "id:300,pass,setvar:'tx.joined=a%{tx.unset}b'"
 SecRule TX:joined "@streq ab" "id:301,log,pass"
 SecAction "id:302,phase:1,pass,log,msg:'json=%{JSON.a}'"
+
+SecRule ARGS_GET_NAMES "@streq %{ARGS_GET_NAMES.action}" "id:303,phase:1,log,pass"
+
+SecRule ARGS_GET "@streq %{ARGS_NAMES.action}" "id:304,phase:1,log,pass"
 `,
 })
