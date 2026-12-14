@@ -47,27 +47,14 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 		return types.PhaseResponseHeaders
 	case variables.UniqueID:
 		return types.PhaseRequestHeaders
-	case variables.Time:
-		return types.PhaseRequestHeaders
-	case variables.TimeDay:
-		return types.PhaseRequestHeaders
-	case variables.TimeEpoch:
-		return types.PhaseRequestHeaders
-	case variables.TimeHour:
-		return types.PhaseRequestHeaders
-	case variables.TimeMin:
-		return types.PhaseRequestHeaders
-	case variables.TimeMon:
-		return types.PhaseRequestHeaders
-	case variables.TimeSec:
-		return types.PhaseRequestHeaders
-	case variables.TimeWday:
-		return types.PhaseRequestHeaders
-	case variables.TimeYear:
-		return types.PhaseRequestHeaders
+	case variables.Time, variables.TimeDay, variables.TimeEpoch, variables.TimeHour,
+		variables.TimeMin, variables.TimeMon, variables.TimeSec, variables.TimeWday,
+		variables.TimeYear:
+		// The value changes between phases, so the rule runs in its own phase.
+		return types.PhaseUnknown
 	case variables.ArgsCombinedSize:
-		// Size changes between phase 1 and 2 so evaluate both times
-		return types.PhaseRequestHeaders
+		// Grows between headers and body and cannot be split per phase: read it in the rule's phase.
+		return types.PhaseUnknown
 	case variables.FilesCombinedSize:
 		return types.PhaseRequestBody
 	case variables.FullRequestLength:
@@ -219,7 +206,8 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 	case variables.JSON:
 		return types.PhaseRequestBody
 	case variables.Env:
-		return types.PhaseRequestHeaders
+		// Written by setenv in any phase, like TX by setvar.
+		return types.PhaseUnknown
 	case variables.UrlencodedError:
 		return types.PhaseRequestHeaders
 	case variables.URIParseError:
@@ -301,21 +289,33 @@ func (r *Rule) AddMacroVariables(data string, operatorArg bool) {
 func (r *Rule) ComputeChainMinPhase() {
 	if r.ParentID_ == 0 && r.HasChain {
 		r.chainMinPhase = types.PhaseUnknown
+		// A chain that sets TX itself (setvar in an earlier link) may read it in the phase it matches.
+		setsVar := hasSetvarAction(r)
 		for c := r.Chain; c != nil; c = c.Chain {
 			c.chainPhase = r.Phase_
 			singleChainedRuleMinPhase := types.PhaseUnknown
+			onlyUnknown := len(c.variables) > 0
 			for _, v := range c.variables {
 				min := minPhaseForRule(v.Variable, r.Phase_)
 				if min == types.PhaseUnknown {
+					if isMatchedVariable(v.Variable) {
+						onlyUnknown = false
+					}
 					continue
 				}
+				onlyUnknown = false
 				if singleChainedRuleMinPhase == types.PhaseUnknown || min < singleChainedRuleMinPhase {
 					singleChainedRuleMinPhase = min
 				}
 			}
+			if onlyUnknown && !setsVar {
+				// No variable of the link has a known phase (e.g. TX): wait for the rule's own phase.
+				singleChainedRuleMinPhase = r.Phase_
+			}
 			if r.chainMinPhase == types.PhaseUnknown || singleChainedRuleMinPhase > r.chainMinPhase {
 				r.chainMinPhase = singleChainedRuleMinPhase
 			}
+			setsVar = setsVar || hasSetvarAction(c)
 		}
 		// The chain can not match before the macros of its rules can be expanded,
 		// but never later than the phase of the rule.
@@ -324,7 +324,31 @@ func (r *Rule) ComputeChainMinPhase() {
 				r.chainMinPhase = macroMinPhase
 			}
 		}
+		// A chain is never evaluated after its own phase (rulegroup enforces phase <= r.Phase_
+		// for chained rules), so it cannot be ready later than that either.
+		if r.Phase_ != 0 && r.chainMinPhase > r.Phase_ {
+			r.chainMinPhase = r.Phase_
+		}
 	}
+}
+
+// hasSetvarAction reports whether r has a setvar action.
+func hasSetvarAction(r *Rule) bool {
+	for _, a := range r.actions {
+		if a.Name == "setvar" {
+			return true
+		}
+	}
+	return false
+}
+
+// isMatchedVariable reports whether v is one of the variables written by the match itself.
+func isMatchedVariable(v variables.RuleVariable) bool {
+	switch v {
+	case variables.MatchedVar, variables.MatchedVars, variables.MatchedVarName, variables.MatchedVarsNames:
+		return true
+	}
+	return false
 }
 
 // startsChainWithoutID reports whether r, a top-level rule, starts a chain and has no id.
@@ -371,86 +395,168 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 	return false
 }
 
+// levelValue identifies a matched value inside a chain. Variable, key and value all have
+// to be equal: the same value under a different key (e.g. two different TX entries both
+// set to "1") is not the same match.
+type levelValue struct {
+	level    int
+	variable variables.RuleVariable
+	key      string
+	value    string
+}
+
+func levelValueOf(md types.MatchData) levelValue {
+	return levelValue{md.ChainLevel(), md.Variable(), md.Key(), md.Value()}
+}
+
+// multiphaseMatches holds the values matched during one evaluation of a rule and its
+// chain, and what the earlier matches of that chain are compared against, built once
+// per evaluation rather than once per matched value.
+type multiphaseMatches struct {
+	// values are the values matched so far in this evaluation, by every link.
+	values []types.MatchData
+	// scanned is how many of values the fields below account for.
+	scanned int
+	// depth is the highest chain level among the scanned values.
+	depth int
+	// id is the chain id the earlier matches in prior were collected for.
+	id int
+	// seen is how many of tx.matchedRules were looked at for prior.
+	seen  int
+	prior []priorChainMatch
+}
+
+// priorChainMatch is an earlier match of the chain being evaluated.
+type priorChainMatch struct {
+	depth  int
+	values map[levelValue]struct{}
+	// shared is, per chain level, the first scanned value of this evaluation that
+	// this earlier match also matched.
+	shared []types.MatchData
+}
+
+// sync brings prior up to date with the matches of the chain id recorded in tx, and
+// accounts for the values appended since the last call.
+func (m *multiphaseMatches) sync(tx *Transaction, id int) {
+	if m.id != id || m.seen > len(tx.matchedRules) {
+		m.id, m.seen, m.prior = id, 0, nil
+	}
+	for _, matchedRule := range tx.matchedRules[m.seen:] {
+		if matchedRule.Rule().ID() != id {
+			continue
+		}
+		p := priorChainMatch{
+			depth:  matchedChainDepth(matchedRule.MatchedDatas()),
+			values: make(map[levelValue]struct{}, len(matchedRule.MatchedDatas())),
+		}
+		for _, md := range matchedRule.MatchedDatas() {
+			p.values[levelValueOf(md)] = struct{}{}
+		}
+		for _, md := range m.values[:m.scanned] {
+			p.add(md)
+		}
+		m.prior = append(m.prior, p)
+	}
+	m.seen = len(tx.matchedRules)
+	for _, md := range m.values[m.scanned:] {
+		if l := md.ChainLevel(); l > m.depth {
+			m.depth = l
+		}
+		for i := range m.prior {
+			m.prior[i].add(md)
+		}
+	}
+	m.scanned = len(m.values)
+}
+
+// add records md as the shared value of its level if it is the first one this match has.
+func (p *priorChainMatch) add(md types.MatchData) {
+	lv := levelValueOf(md)
+	if lv.level < 0 {
+		return
+	}
+	if lv.level < len(p.shared) && p.shared[lv.level] != nil {
+		return
+	}
+	if _, ok := p.values[lv]; !ok {
+		return
+	}
+	for len(p.shared) <= lv.level {
+		p.shared = append(p.shared, nil)
+	}
+	p.shared[lv.level] = md
+}
+
 // isMultiphaseDoubleEvaluation checks if the rule already matched against the same variables.
 // It avoids running more then once the relative actions (e.g. avoids incrementing the anomaly score twice).
 // Currently, it is intended for chained matches because the same variables are evaluated multiple times and not
 // constained to the min phase. If the same match is found, the actions of the most inner rule are skipped and the match
-// is not added to matchedValues (and removed from collectiveMatchedValues)
-func isMultiphaseDoubleEvaluation(tx *Transaction, phase types.RulePhase, r *Rule, collectiveMatchedValues *[]types.MatchData, mr types.MatchData) bool {
-	*collectiveMatchedValues = append(*collectiveMatchedValues, mr)
+// is not added to matchedValues (nor to the values of this evaluation)
+func isMultiphaseDoubleEvaluation(tx *Transaction, phase types.RulePhase, r *Rule, matches *multiphaseMatches, mr types.MatchData) bool {
 	// noID is not a parent to look for: it is the ParentID_ of every rule that is not chained,
 	// and the ID of every matched rule that has no id. Return before any work proportional
 	// to the values matched so far, which every match of an unchained rule would pay.
 	if r.ParentID_ == noID {
+		matches.values = append(matches.values, mr)
 		return false
 	}
-
-	depth := -1
-	for _, matchedRule := range tx.matchedRules {
-		if matchedRule.Rule().ID() != r.ParentID_ {
-			continue
-		}
-		if depth < 0 {
-			depth = matchedChainDepth(*collectiveMatchedValues)
-		}
-		if matchedChainDepth(matchedRule.MatchedDatas()) != depth {
+	// Each earlier value is accounted for once per evaluation, and mr is checked against
+	// it below in O(1) per earlier match of the chain.
+	matches.sync(tx, r.ParentID_)
+	mrValue := levelValueOf(mr)
+	depth := max(matches.depth, mrValue.level)
+	for _, p := range matches.prior {
+		if p.depth != depth {
 			continue
 		}
 		// A chain is one value per level, and every combination exists, so a new chain
 		// already matched when, at each level, some value of this evaluation matched before.
-		// Variable, key and value all have to be equal: the same value under a different
-		// key (e.g. two different TX entries both set to "1") is not the same match.
-		type levelValue struct {
-			level    int
-			variable variables.RuleVariable
-			key      string
-			value    string
-		}
-		matched := make(map[levelValue]struct{}, len(matchedRule.MatchedDatas()))
-		for _, md := range matchedRule.MatchedDatas() {
-			matched[levelValue{md.ChainLevel(), md.Variable(), md.Key(), md.Value()}] = struct{}{}
-		}
-		// First shared value per level, in evaluation order.
-		shared := make([]types.MatchData, depth+1)
-		for _, md := range *collectiveMatchedValues {
-			if l := md.ChainLevel(); l >= 0 && l <= depth && shared[l] == nil {
-				if _, ok := matched[levelValue{l, md.Variable(), md.Key(), md.Value()}]; ok {
-					shared[l] = md
+		complete := true
+		for l := 0; l <= depth; l++ {
+			if l < len(p.shared) && p.shared[l] != nil {
+				continue
+			}
+			if l == mrValue.level {
+				if _, ok := p.values[mrValue]; ok {
+					continue
 				}
 			}
-		}
-		var res strings.Builder
-		complete := true
-		for n, m := range shared {
-			if m == nil {
-				complete = false
-				break
-			}
-			if n != 0 {
-				res.WriteString(" - ")
-			}
-			res.WriteString(m.Variable().Name())
+			complete = false
+			break
 		}
 		if !complete {
 			continue
 		}
 		// The chained values already matched: skip the actions to avoid running them twice.
-		rid := r.ID_
-		if rid == 0 {
-			rid = r.ParentID_
+		if logEvent := tx.DebugLogger().Debug(); logEvent.IsEnabled() {
+			var res strings.Builder
+			for l := 0; l <= depth; l++ {
+				if l != 0 {
+					res.WriteString(" - ")
+				}
+				if l < len(p.shared) && p.shared[l] != nil {
+					res.WriteString(p.shared[l].Variable().Name())
+				} else {
+					res.WriteString(mr.Variable().Name())
+				}
+			}
+			rid := r.ID_
+			if rid == 0 {
+				rid = r.ParentID_
+			}
+			logEvent.Int("rule_id", rid).Int("phase", int(phase)).
+				Str("matched chain", res.String()).Msg("Chain already matched, skipping actions enforcement")
 		}
-		tx.DebugLogger().Debug().Int("rule_id", rid).Int("phase", int(phase)).
-			Str("matched chain", res.String()).Msg("Chain already matched, skipping actions enforcement")
-		*collectiveMatchedValues = (*collectiveMatchedValues)[:len(*collectiveMatchedValues)-1]
 		return true
 	}
+	matches.values = append(matches.values, mr)
 	return false
 }
 
 // isMultiphaseMatchedChainValue reports whether an outer rule of a chain (first or middle) matched a value that is
 // already part of a chain stored in an earlier phase. Its actions are not run again, otherwise they would overwrite
 // what the last rule of the chain set.
-func isMultiphaseMatchedChainValue(tx *Transaction, phase types.RulePhase, r *Rule, chainLevel int, mr types.MatchData) bool {
+func isMultiphaseMatchedChainValue(tx *Transaction, phase types.RulePhase, r *Rule, matches *multiphaseMatches, mr types.MatchData) bool {
 	if !r.HasChain {
 		return false
 	}
@@ -458,16 +564,14 @@ func isMultiphaseMatchedChainValue(tx *Transaction, phase types.RulePhase, r *Ru
 	if ruleID == noID {
 		ruleID = r.ParentID_
 	}
-	for _, matchedRule := range tx.matchedRules {
-		if matchedRule.Rule().ID() != ruleID {
-			continue
-		}
-		for _, md := range matchedRule.MatchedDatas() {
-			if md.ChainLevel() == chainLevel && md.Variable() == mr.Variable() && md.Key() == mr.Key() && md.Value() == mr.Value() {
-				tx.DebugLogger().Debug().Int("rule_id", ruleID).Int("phase", int(phase)).
-					Str("variable", mr.Variable().Name()).Msg("Chain already matched, skipping actions enforcement")
-				return true
-			}
+	// The earlier matches' values are collected once per evaluation, not once per match.
+	matches.sync(tx, ruleID)
+	value := levelValueOf(mr)
+	for _, p := range matches.prior {
+		if _, ok := p.values[value]; ok {
+			tx.DebugLogger().Debug().Int("rule_id", ruleID).Int("phase", int(phase)).
+				Str("variable", mr.Variable().Name()).Msg("Chain already matched, skipping actions enforcement")
+			return true
 		}
 	}
 	return false

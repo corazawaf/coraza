@@ -158,7 +158,9 @@ func (rg *RuleGroup) Eval(phase types.RulePhase, tx *Transaction) bool {
 
 	tx.lastPhase = phase
 	usedRules := 0
-	ts := time.Now().UnixNano()
+	now := time.Now()
+	ts := now.UnixNano()
+	tx.refreshTimeVariables(now)
 	// The previous phase emptied the cache when it ended, see below.
 	transformationCache := tx.transformationCache
 	tx.variables.transformationCacheBytes = 0

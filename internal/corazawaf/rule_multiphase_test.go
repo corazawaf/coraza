@@ -143,7 +143,7 @@ func TestChainMinPhaseNotWrittenOnEvaluate(t *testing.T) {
 	r.Chain = chainedRule
 	tx := NewWAF().NewTransaction()
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if r.chainMinPhase != types.PhaseUnknown {
 		t.Fatalf("doEvaluate mutated the shared rule: chainMinPhase = %d", r.chainMinPhase)

@@ -1825,9 +1825,21 @@ func (tx *Transaction) generateResponseBodyError(err error) {
 	tx.variables.resBodyProcessorErrorMsg.Set(err.Error())
 }
 
-// setTimeVariables sets all the time variables
+// setTimeVariables sets all the time variables from the transaction timestamp
 func (tx *Transaction) setTimeVariables() {
-	timestamp := time.Unix(0, tx.Timestamp)
+	tx.setTimeVariablesAt(time.Unix(0, tx.Timestamp))
+}
+
+// refreshTimeVariables moves the time variables to now once the second changed.
+func (tx *Transaction) refreshTimeVariables(now time.Time) {
+	var buf [20]byte
+	if tx.variables.timeEpoch.Get() == string(strconv.AppendInt(buf[:0], now.Unix(), 10)) {
+		return
+	}
+	tx.setTimeVariablesAt(now)
+}
+
+func (tx *Transaction) setTimeVariablesAt(timestamp time.Time) {
 	tx.variables.timeEpoch.Set(strconv.FormatInt(timestamp.Unix(), 10))
 
 	timeOnly := timestamp.Format(time.TimeOnly)

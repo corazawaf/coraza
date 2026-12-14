@@ -1031,7 +1031,7 @@ func TestMatchRuleDisruptiveActionPopulated(t *testing.T) {
 
 			tx.AddGetRequestArgument("test", "0")
 
-			var matchedValues []types.MatchData
+			var matchedValues multiphaseMatches
 			rule.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 
 			if len(tx.matchedRules) != 1 {
