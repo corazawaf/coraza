@@ -475,7 +475,10 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 			val := strings.TrimSpace(strings.ToLower(value))
 			if strings.HasPrefix(val, "application/x-www-form-urlencoded") {
 				tx.variables.reqbodyProcessor.Set("URLENCODED")
-			} else if strings.HasPrefix(val, "multipart/form-data") {
+			} else if strings.HasPrefix(val, "multipart/form-data") ||
+				// net/http MultipartReader (and other form parsers) read multipart/mixed
+				// as a form, so it needs the same inspection.
+				strings.HasPrefix(val, "multipart/mixed") {
 				tx.variables.reqbodyProcessor.Set("MULTIPART")
 			}
 		}
@@ -773,6 +776,9 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	filteredCount := 0
 	foldCase := !caseSensitiveKeys(rv.Variable)
 	var lastKey, lkey string
+	// A count over a whole collection or a regex selector is not lowered by key or
+	// regex exceptions; an exception for the whole target still applies.
+	countsManyKeys := rv.Count && (rv.KeyRx != nil || rv.KeyStr == "")
 	for i, c := range matches {
 		isException := false
 		if len(rv.Exceptions) > 0 && (i == 0 || c.Key() != lastKey) {
@@ -783,6 +789,9 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 			}
 		}
 		for _, ex := range rv.Exceptions {
+			if countsManyKeys && (ex.KeyRx != nil || ex.KeyStr != "") {
+				continue
+			}
 			// KeyStr is only meaningful without KeyRx: a regex exception from ctl
 			// carries an empty KeyStr, which would otherwise match a key named "".
 			if (ex.KeyRx != nil && stringsutil.MatchKeyRegex(ex.KeyRx, lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || exceptionKey(ex.KeyStr, foldCase) == lkey)) {
@@ -1080,6 +1089,40 @@ func setAndReturnBodyLimitInterruption(tx *Transaction, status int) (*types.Inte
 	return tx.interruption, 0, nil
 }
 
+// syncRequestBodyLimit gives the buffer the transaction's limit, which ctl may have changed.
+func (tx *Transaction) syncRequestBodyLimit() {
+	opts := &tx.requestBodyBuffer.options
+	opts.Limit = tx.RequestBodyLimit
+	if tx.WAF.requestBodyInMemoryLimit == nil {
+		opts.MemoryLimit = tx.RequestBodyLimit
+	}
+}
+
+// syncResponseBodyLimit gives the buffer the transaction's limit, which ctl may have changed.
+func (tx *Transaction) syncResponseBodyLimit() {
+	opts := &tx.responseBodyBuffer.options
+	opts.Limit = tx.ResponseBodyLimit
+	opts.MemoryLimit = tx.ResponseBodyLimit
+}
+
+// requestBodyLimitAction is the action to take when the request body limit is
+// reached. In DetectionOnly the WAF forces ProcessPartial; a transaction that
+// ctl:ruleEngine switched to On uses the value the operator wrote.
+func (tx *Transaction) requestBodyLimitAction() types.BodyLimitAction {
+	if tx.WAF.DetectionOnlyOverrodeBodyLimits && tx.RuleEngine != types.RuleEngineDetectionOnly {
+		return tx.WAF.ConfiguredRequestBodyLimitAction
+	}
+	return tx.WAF.RequestBodyLimitAction
+}
+
+// responseBodyLimitAction is requestBodyLimitAction for the response body.
+func (tx *Transaction) responseBodyLimitAction() types.BodyLimitAction {
+	if tx.WAF.DetectionOnlyOverrodeBodyLimits && tx.RuleEngine != types.RuleEngineDetectionOnly {
+		return tx.WAF.ConfiguredResponseBodyLimitAction
+	}
+	return tx.WAF.ResponseBodyLimitAction
+}
+
 // WriteRequestBody writes bytes from a slice of bytes into the request body,
 // it returns an interruption if the writing bytes go beyond the request body limit.
 // It won't copy the bytes if the body access isn't accessible.
@@ -1095,11 +1138,11 @@ func (tx *Transaction) WriteRequestBody(b []byte) (*types.Interruption, int, err
 	if tx.RequestBodyLimit == tx.requestBodyBuffer.length {
 		// tx.RequestBodyLimit will never be zero so if this happened, we have an
 		// interruption (that has been previously raised, but ignored by the connector) for sure.
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -1117,17 +1160,18 @@ func (tx *Transaction) WriteRequestBody(b []byte) (*types.Interruption, int, err
 
 	if tx.requestBodyBuffer.length+writingBytes >= tx.RequestBodyLimit {
 		tx.variables.inboundDataError.Set("1")
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			// We interrupt this transaction in case RequestBodyLimitAction is Reject
 			return setAndReturnBodyLimitInterruption(tx, 413)
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			writingBytes = tx.RequestBodyLimit - tx.requestBodyBuffer.length
 			runProcessRequestBody = true
 		}
 	}
 
+	tx.syncRequestBodyLimit()
 	w, err := tx.requestBodyBuffer.Write(b[:writingBytes])
 	if err != nil {
 		return nil, 0, err
@@ -1160,11 +1204,11 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 	if tx.RequestBodyLimit == tx.requestBodyBuffer.length {
 		// tx.RequestBodyLimit will never be zero so if this happened, we have an
 		// interruption (that has been previously raised, but ignored by the connector) for sure.
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -1183,11 +1227,11 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 		}
 		if tx.requestBodyBuffer.length+writingBytes >= tx.RequestBodyLimit {
 			tx.variables.inboundDataError.Set("1")
-			if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+			if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 				return setAndReturnBodyLimitInterruption(tx, 413)
 			}
 
-			if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+			if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 				writingBytes = tx.RequestBodyLimit - tx.requestBodyBuffer.length
 				runProcessRequestBody = true
 			}
@@ -1196,6 +1240,7 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 		writingBytes = tx.RequestBodyLimit - tx.requestBodyBuffer.length
 	}
 
+	tx.syncRequestBodyLimit()
 	w, err := io.CopyN(tx.requestBodyBuffer, r, writingBytes)
 	if err != nil && err != io.EOF {
 		return nil, int(w), err
@@ -1203,11 +1248,11 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 
 	if tx.requestBodyBuffer.length == tx.RequestBodyLimit {
 		tx.variables.inboundDataError.Set("1")
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			return setAndReturnBodyLimitInterruption(tx, 413)
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			runProcessRequestBody = true
 		}
 	}
@@ -1331,6 +1376,10 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 // Note: Remember to check for a possible intervention.
 func (tx *Transaction) ProcessResponseHeaders(code int, proto string) *types.Interruption {
 	if tx.IsRuleEngineOff() {
+		// No rules run, but the audit log still decides on the response status
+		// (SecAuditLogRelevantStatus), so record it.
+		tx.variables.responseStatus.Set(strconv.Itoa(code))
+		tx.variables.responseProtocol.Set(proto)
 		return nil
 	}
 
@@ -1397,11 +1446,11 @@ func (tx *Transaction) WriteResponseBody(b []byte) (*types.Interruption, int, er
 	if tx.ResponseBodyLimit == tx.responseBodyBuffer.length {
 		// tx.ResponseBodyLimit will never be zero so if this happened, we have an
 		// interruption for sure.
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -1412,16 +1461,17 @@ func (tx *Transaction) WriteResponseBody(b []byte) (*types.Interruption, int, er
 	)
 	if tx.responseBodyBuffer.length+writingBytes >= tx.ResponseBodyLimit {
 		tx.variables.outboundDataError.Set("1")
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			// We interrupt this transaction in case ResponseBodyLimitAction is Reject
 			return setAndReturnBodyLimitInterruption(tx, 500)
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			writingBytes = tx.ResponseBodyLimit - tx.responseBodyBuffer.length
 			runProcessResponseBody = true
 		}
 	}
+	tx.syncResponseBodyLimit()
 	w, err := tx.responseBodyBuffer.Write(b[:writingBytes])
 	if err != nil {
 		return nil, 0, err
@@ -1446,11 +1496,11 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 	}
 
 	if tx.ResponseBodyLimit == tx.responseBodyBuffer.length {
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -1463,11 +1513,11 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 		writingBytes = int64(l.Len())
 		if tx.responseBodyBuffer.length+writingBytes >= tx.ResponseBodyLimit {
 			tx.variables.outboundDataError.Set("1")
-			if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+			if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 				return setAndReturnBodyLimitInterruption(tx, 500)
 			}
 
-			if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+			if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 				writingBytes = tx.ResponseBodyLimit - tx.responseBodyBuffer.length
 				runProcessResponseBody = true
 			}
@@ -1476,6 +1526,7 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 		writingBytes = tx.ResponseBodyLimit - tx.responseBodyBuffer.length
 	}
 
+	tx.syncResponseBodyLimit()
 	w, err := io.CopyN(tx.responseBodyBuffer, r, writingBytes)
 	if err != nil && err != io.EOF {
 		return nil, int(w), err
@@ -1483,11 +1534,11 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 
 	if tx.responseBodyBuffer.length == tx.ResponseBodyLimit {
 		tx.variables.outboundDataError.Set("1")
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			return setAndReturnBodyLimitInterruption(tx, 500)
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			runProcessResponseBody = true
 		}
 	}
@@ -1546,6 +1597,17 @@ func (tx *Transaction) ProcessResponseBody() (*types.Interruption, error) {
 		return tx.interruption, err
 	}
 
+	// RESPONSE_BODY and its length are set whether or not a processor is selected;
+	// a processor only adds its own collections.
+	buf := new(strings.Builder)
+	length, err := io.Copy(buf, reader)
+	if err != nil {
+		return tx.interruption, err
+	}
+	body := buf.String()
+	tx.variables.responseContentLength.Set(strconv.FormatInt(length, 10))
+	tx.variables.responseBody.Set(body)
+
 	if bp := tx.variables.resBodyProcessor.Get(); bp != "" {
 		b, err := bodyprocessors.GetBodyProcessor(bp)
 		if err != nil {
@@ -1555,21 +1617,13 @@ func (tx *Transaction) ProcessResponseBody() (*types.Interruption, error) {
 		}
 
 		tx.debugLogger.Debug().Str("body_processor", bp).Msg("Attempting to process response body")
-		if err := b.ProcessResponse(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
+		if err := b.ProcessResponse(strings.NewReader(body), tx.Variables(), plugintypes.BodyProcessorOptions{
 			ResponseBodyRecursionLimit: tx.WAF.ResponseBodyJsonDepthLimit,
 			ArgumentLimit:              tx.WAF.ArgumentLimit,
 		}); err != nil {
 			tx.debugLogger.Error().Err(err).Msg("Failed to process response body")
 			tx.generateResponseBodyError(err)
 		}
-	} else {
-		buf := new(strings.Builder)
-		length, err := io.Copy(buf, reader)
-		if err != nil {
-			return tx.interruption, err
-		}
-		tx.variables.responseContentLength.Set(strconv.FormatInt(length, 10))
-		tx.variables.responseBody.Set(buf.String())
 	}
 	tx.WAF.Rules.Eval(types.PhaseResponseBody, tx)
 	return tx.interruption, nil
@@ -1772,7 +1826,12 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				al.Transaction_.Response_ = &auditlog.TransactionResponse{}
 			}
 			status, _ := strconv.Atoi(tx.variables.responseStatus.Get())
+			if tx.IsInterrupted() && tx.interruption.Status != 0 {
+				// Log the status the engine asked for, as ProcessLogging does for relevance.
+				status = tx.interruption.Status
+			}
 			al.Transaction_.Response_.Status_ = status
+			al.Transaction_.Response_.Protocol_ = tx.variables.responseProtocol.Get()
 			al.Transaction_.Response_.Headers_ = tx.variables.responseHeaders.Data()
 		case types.AuditLogPartAuditLogTrailer:
 			auditLogPartAuditLogTrailerSet = true
@@ -1850,13 +1909,26 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 	return al
 }
 
+const (
+	// Longest file name kept in the audit log, and the share of the total for all names.
+	maxAuditLogFileNameLength  = 1024
+	minAuditLogFileNameLength  = 32
+	maxAuditLogFileNamesLength = 64 << 10
+)
+
 // auditLogCollectFiles collects uploaded file metadata from transaction variables
 // for use in audit log parts (Part J).
 func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionRequestFiles {
 	var files []plugintypes.AuditLogTransactionRequestFiles
+	names := tx.variables.files.Get("")
+	// Each name is cut so that all names together stay near maxAuditLogFileNamesLength.
+	limit := maxAuditLogFileNameLength
+	if n := len(names); n > 0 {
+		limit = max(minAuditLogFileNameLength, min(limit, maxAuditLogFileNamesLength/n))
+	}
 	// seen counts earlier uses of a filename: the n-th use takes the n-th size.
 	seen := map[string]int{}
-	for _, file := range tx.variables.files.Get("") {
+	for _, file := range names {
 		var size int64
 		n := seen[strings.ToLower(file)]
 		seen[strings.ToLower(file)]++
@@ -1873,9 +1945,13 @@ func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionR
 			}
 		}
 		ext := filepath.Ext(file)
+		name := file
+		if len(name) > limit {
+			name = name[:limit] + "..."
+		}
 		at := auditlog.TransactionRequestFiles{
 			Size_: size,
-			Name_: file,
+			Name_: name,
 			Mime_: mime.TypeByExtension(ext),
 		}
 		files = append(files, at)
@@ -1887,7 +1963,14 @@ func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionR
 // This method helps the GC to clean up the transaction faster and release resources
 // It also allows caches the transaction back into the sync.Pool
 func (tx *Transaction) Close() error {
+	// newTransaction always sets a context, and Close clears it below, so a nil
+	// context means the transaction is already back in the pool. Returning it a
+	// second time would hand the same object to two requests.
+	if tx.context == nil {
+		return nil
+	}
 	defer tx.WAF.txPool.Put(tx)
+	defer func() { tx.context = nil }()
 
 	var errs []error
 	if environment.HasAccessToFS {

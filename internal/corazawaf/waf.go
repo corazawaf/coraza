@@ -125,6 +125,12 @@ type WAF struct {
 
 	ResponseBodyLimitAction types.BodyLimitAction
 
+	// Values the operator wrote, kept when DetectionOnly forces ProcessPartial
+	// on the two fields above, for transactions switched to On by ctl:ruleEngine.
+	ConfiguredRequestBodyLimitAction  types.BodyLimitAction
+	ConfiguredResponseBodyLimitAction types.BodyLimitAction
+	DetectionOnlyOverrodeBodyLimits   bool
+
 	ArgumentSeparator string
 
 	// ProducerConnector is used by connectors to identify the producer

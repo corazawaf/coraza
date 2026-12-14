@@ -249,9 +249,9 @@ const (
 	//
 	// **Note**: Anti-evasion transformations are not used on REQUEST_URI_RAW. You will have to specify them in the rules that use this variable.
 	RequestURIRaw
-	// Description: Holds the data for the response body. Populated only when no response
-	// body processor is active. When a processor (e.g. XML) is used, the body is parsed
-	// into the processor's own collections instead.
+	// Description: Holds the data for the response body. Populated whether or not a response
+	// body processor is active. When a processor (e.g. JSON) is used, the body is also parsed
+	// into the processor's own collections.
 	// By default, buffering only occurs for MIME types listed in SecResponseBodyMimeType.
 	// ```ctl:forceResponseBodyVariable=on``` bypasses this MIME type check, forcing buffering
 	// regardless of the Content-Type.
@@ -263,8 +263,7 @@ const (
 	// **Note**: Requires response body buffering to be enabled.
 	ResponseBody
 	// Description: Response body length in bytes. Available starting from phase 4 only when
-	// response body buffering is enabled and no response body processor is active. If a body
-	// processor (e.g. XML) is used, this variable will not be populated.
+	// response body buffering is enabled, whether or not a response body processor is active.
 	//
 	// **Note**: Requires response body buffering to be enabled.
 	ResponseContentLength
