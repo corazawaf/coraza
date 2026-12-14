@@ -53,6 +53,7 @@ type WAFConfig interface {
 	WithResponseBodyLimit(limit int) WAFConfig
 
 	// WithResponseBodyMimeTypes sets the mime types of responses that will be processed.
+	// Default: text/plain and text/html.
 	WithResponseBodyMimeTypes(mimeTypes []string) WAFConfig
 
 	// WithDebugLogger configures a debug logger.

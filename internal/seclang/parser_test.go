@@ -839,6 +839,21 @@ func TestSelect(t *testing.T) {
 			rule:          `SecRule XML:foo "bar" "id:104"`,
 			expectedError: false,
 		},
+		{
+			name:          "XML xpath unsupported",
+			rule:          `SecRule XML:/order/note "bar" "id:105"`,
+			expectedError: true,
+		},
+		{
+			name:          "XML attributes",
+			rule:          `SecRule XML://@* "bar" "id:106"`,
+			expectedError: false,
+		},
+		{
+			name:          "XML text nodes",
+			rule:          `SecRule XML:/* "bar" "id:107"`,
+			expectedError: false,
+		},
 	}
 
 	waf := coraza.NewWAF()

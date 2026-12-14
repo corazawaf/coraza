@@ -115,6 +115,13 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 			}
 
 			key := string(curKey)
+			// The XML collection holds only /* and //@*; other XPath keys would never match.
+			if curr == 3 && !isNegation && v == variables.XML && strings.HasPrefix(key, "/") &&
+				key != "/*" && key != "//@*" {
+				if isRegex, _ := utils.HasRegex(key); !isRegex {
+					return fmt.Errorf("unsupported XPath %q for XML: only /* and //@* are supported", key)
+				}
+			}
 			if curr == 2 {
 				// we are inside a regex
 				key = fmt.Sprintf("/%s/", key)
@@ -207,16 +214,18 @@ func keepsTrailingBlank(op string) bool {
 // A operator must begin with @ (like @rx), if no operator is specified, rx
 // will be used. Everything after the operator will be used as operator argument
 func (rp *RuleParser) ParseOperator(operator string) error {
-	// default operator @RX
-	operatorLen := len(operator)
-	switch {
-	case operatorLen == 0 || operator[0] != '@' && operator[0] != '!':
-		operator = "@rx " + operator
-	case operatorLen == 1 && operator == "!":
-		operator = "!@rx"
-	case operatorLen > 1 && operator[0] == '!' && operator[1] != '@':
-		operator = "!@rx " + operator[1:]
+	// Blanks after an optional "!" and before the name are not part of a pattern.
+	negation := ""
+	if rest, ok := strings.CutPrefix(operator, "!"); ok {
+		negation = "!"
+		operator = rest
 	}
+	operator = strings.TrimLeftFunc(operator, unicode.IsSpace)
+	if !strings.HasPrefix(operator, "@") {
+		// default operator @RX
+		operator = "@rx " + operator
+	}
+	operator = negation + operator
 
 	// We clone strings to ensure a slice into larger rule definition isn't kept in
 	// memory just to store operator information.
@@ -233,6 +242,11 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 	} else if len(op) > 2 && op[0] == '!' && op[1] == '@' {
 		// we trim !@
 		op = op[2:]
+	}
+
+	if op == "rx" && opRaw[0] == '!' {
+		// A negated @rx describes the whole value: ^ and $ must not match per line.
+		opdata = "(?-m)" + opdata
 	}
 
 	opts := plugintypes.OperatorOptions{
@@ -355,6 +369,13 @@ func (rp *RuleParser) applyParsedActions(act []ruleAction) error {
 
 	// if the rule is missing the phase, the default phase assigned is phase 2 (See NewRule())
 	phase := rp.rule.Phase_
+	// A chain member has no phase of its own and runs in the phase of its starter,
+	// so it inherits that phase's default actions.
+	if rp.options.WAF != nil {
+		if parent := getLastRuleExpectingChain(rp.options.WAF); parent != nil {
+			phase = parent.Phase_
+		}
+	}
 
 	defaults := rp.defaultActions[phase]
 	if defaults != nil {
@@ -518,14 +539,15 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 }
 
 func parseActionOperator(data string) (vars string, op string, actions string, err error) {
-	// So only need to TrimLeft below
-	data = strings.Trim(data, " ")
-	vars, rest, ok := strings.Cut(data, " ")
-	if !ok {
+	// Space and tab both separate the parts of a rule.
+	data = strings.Trim(data, " \t")
+	varsEnd := strings.IndexAny(data, " \t")
+	if varsEnd == -1 {
 		return "", "", "", fmt.Errorf("invalid format for rule with operator: %q", data)
 	}
+	vars = data[:varsEnd]
 
-	rest = strings.TrimLeft(rest, " ")
+	rest := strings.TrimLeft(data[varsEnd:], " \t")
 
 	if len(rest) == 0 || rest[0] != '"' {
 		return "", "", "", fmt.Errorf("invalid operator for rule with operator: %q", data)
@@ -538,7 +560,7 @@ func parseActionOperator(data string) (vars string, op string, actions string, e
 	op = utils.MaybeRemoveQuotes(op)
 	op = utils.UnescapeQuotedString(op)
 
-	rest = strings.TrimLeft(rest, " ")
+	rest = strings.TrimLeft(rest, " \t")
 	if len(rest) == 0 {
 		// No actions
 		return
