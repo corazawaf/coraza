@@ -65,7 +65,7 @@ type Transaction struct {
 	// Deprecated since Coraza 3.0.5: this variable is not used, logdata values are stored in the matched rules
 	Logdata string
 
-	// Rules will be skipped after a rule with this SecMarker is found
+	// Rules are skipped until the SecMarker or the rule with this id is passed
 	SkipAfter string
 
 	// AllowType is used by the allow disruptive action to skip evaluating rules after being allowed
@@ -733,6 +733,10 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 // key for pattern-based matching (e.g. removing all ARGS matching
 // /^json\.\d+\.field$/ from a given rule).
 func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVariable, key string, keyRx *regexp.Regexp) {
+	// ID 0 names no rule: markers and id-less rules share it.
+	if id == noID {
+		return
+	}
 	c := ruleVariableParams{
 		Variable: variable,
 		KeyStr:   key,
