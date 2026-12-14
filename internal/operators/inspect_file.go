@@ -7,6 +7,7 @@ package operators
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"time"
 
@@ -51,11 +52,23 @@ func (o *inspectFile) Evaluate(tx plugintypes.TransactionState, value string) bo
 	defer cancel()
 	// Add /bin/bash to context?
 	cmd := exec.CommandContext(ctx, o.path, value)
+	cmd.Env = withTransactionEnv(os.Environ(), tx)
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded || err != nil {
 		return false
 	}
 	return len(output) > 0 && output[0] != '1'
+}
+
+// withTransactionEnv adds the transaction's ENV entries (set by setenv) to env.
+func withTransactionEnv(env []string, tx plugintypes.TransactionState) []string {
+	if tx == nil || tx.Variables() == nil || tx.Variables().Env() == nil {
+		return env
+	}
+	for _, m := range tx.Variables().Env().FindAll() {
+		env = append(env, m.Key()+"="+m.Value())
+	}
+	return env
 }
 
 func init() {

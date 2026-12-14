@@ -658,6 +658,9 @@ func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 	if isRegex, rx := hasRegex(key); isRegex {
 		if !caseSensitiveVariable(v) {
 			rx = strings.ToLower(rx)
+		} else {
+			// Exceptions are matched against the lowercased key.
+			rx = "(?i)" + rx
 		}
 		if vare, err := r.memoizeDo("regexp:"+rx, func() (any, error) { return regexp.Compile(rx) }); err != nil {
 			return err

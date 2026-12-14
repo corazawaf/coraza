@@ -6,6 +6,7 @@ package collections
 import (
 	"regexp"
 	"strings"
+	"unsafe"
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/internal/corazarules"
@@ -22,6 +23,14 @@ type Map struct {
 	// summing len(values) across every key on each call made checkArgumentLimit
 	// (called once per Add) quadratic in the number of distinct keys.
 	totalValues int
+	// appends holds the buffers of values extended by Append, by key.
+	appends map[string]*appendBuf
+}
+
+// appendBuf is a value being extended; last is the string it last stored.
+type appendBuf struct {
+	b    strings.Builder
+	last string
 }
 
 var _ collection.Map = &Map{}
@@ -177,6 +186,32 @@ func (c *Map) Set(key string, values []string) {
 	c.totalValues += len(values) - oldLen
 }
 
+// Append stores the first value of key followed by rest, as Set would, but extends
+// a buffer kept from the previous Append instead of copying the whole value.
+func (c *Map) Append(key, rest string) {
+	k := key
+	if !c.isCaseSensitive {
+		k = strings.ToLower(key)
+	}
+	cur := ""
+	if v := c.data[k]; len(v) > 0 {
+		cur = v[0].value
+	}
+	st := c.appends[k]
+	// The buffer is only reused if the stored value is still the string it produced.
+	if st == nil || len(st.last) != len(cur) || unsafe.StringData(st.last) != unsafe.StringData(cur) {
+		st = &appendBuf{}
+		st.b.WriteString(cur)
+		if c.appends == nil {
+			c.appends = map[string]*appendBuf{}
+		}
+		c.appends[k] = st
+	}
+	st.b.WriteString(rest)
+	st.last = st.b.String()
+	c.Set(key, []string{st.last})
+}
+
 // SetIndex sets the value of a key at the specified index. If the key already exists, it will be overwritten.
 func (c *Map) SetIndex(key string, index int, value string) {
 	originalKey := key
@@ -221,6 +256,7 @@ func (c *Map) Reset() {
 		delete(c.data, k)
 	}
 	c.totalValues = 0
+	clear(c.appends)
 }
 
 // Format updates the passed strings.Builder with the formatted map key/values.
