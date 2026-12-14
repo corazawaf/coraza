@@ -172,14 +172,20 @@ func (rg *RuleGroup) Eval(phase types.RulePhase, tx *Transaction) bool {
 			Msg("Evaluating logging phase despite allow action")
 		tx.AllowType = corazatypes.AllowTypeUnset
 	}
+	// stoppedAt is the index of the first rule a break below leaves unvisited.
+	stoppedAt := len(rg.rules)
 RulesLoop:
 	for i := range rg.rules {
 		r := &rg.rules[i]
 		// if there is already an interruption and the phase isn't logging
 		// we break the loop
 		if tx.IsInterrupted() && phase != types.PhaseLogging {
+			stoppedAt = i
 			break RulesLoop
 		}
+		// With multiphase evaluation, r may be a later phase rule that runs early
+		// here, for the variables that are ready (see runsEarly).
+		early := r.runsEarly(phase)
 		// The target is a SecMarker or a rule id; check it before the phase and removal filters
 		if tx.SkipAfter != "" {
 			if r.SecMark_ == tx.SkipAfter || (r.ID_ != noID && r.LogID_ == tx.SkipAfter) {
@@ -191,26 +197,19 @@ RulesLoop:
 					Str("secmarker", r.SecMark_).
 					Msg("Skipping rule because of SkipAfter")
 			}
+			// The target is skipped too.
+			if early {
+				tx.markMissed(r, phase)
+			}
 			continue
 		}
 		// Rules with phase 0 will always run
-		if r.Phase_ != 0 && r.Phase_ != phase {
-			// Execute the rule in inferred phases too if multiphase evaluation is enabled
-			// For chained rules, inferredPhases is not relevant, we rather have to run from minimal potentially
-			// matchable phase up to the rule's defined phase (chainMinPhase <= phase <= Phase_)
-			// If it is not reached, we skip the whole chain, there is no chance to match it.
-			if !multiphaseEvaluation ||
-				r.phaseBound ||
-				r.startsChainWithoutID() ||
-				(!r.HasChain && !r.has(phase)) ||
-				(r.HasChain && phase < r.chainMinPhase) ||
-				(r.HasChain && !r.hasOrMinor(phase) && !r.withPhaseUnknownVariable) ||
-				(r.HasChain && phase > r.Phase_) {
-				continue
-			}
+		if r.Phase_ != 0 && r.Phase_ != phase && !early {
+			continue
 		}
 
-		if tx.Skip > 0 {
+		// A skip counts the rules of this phase; a rule running early is not one of them.
+		if tx.Skip > 0 && !early {
 			// A SecMarker is not a rule: it is passed over without using up the skip count
 			if r.SecMark_ == "" {
 				tx.Skip--
@@ -227,6 +226,7 @@ RulesLoop:
 			tx.DebugLogger().Debug().
 				Int("phase", int(phase)).
 				Msg("Skipping phase because of allow phase action")
+			stoppedAt = i
 			break RulesLoop
 		case corazatypes.AllowTypeRequest:
 			// Allow request requires skipping all rules of any request phase.
@@ -237,11 +237,13 @@ RulesLoop:
 				Msg("Skipping phase because of allow request action")
 			if phase == types.PhaseRequestHeaders {
 				// tx.AllowType is not resetted because another request phase might be called
+				stoppedAt = i
 				break RulesLoop
 			}
 			if phase == types.PhaseRequestBody {
 				// // tx.AllowType is resetted, currently PhaseRequestBody is the last request phase
 				tx.AllowType = corazatypes.AllowTypeUnset
+				stoppedAt = i
 				break RulesLoop
 			}
 		case corazatypes.AllowTypeAll:
@@ -253,6 +255,9 @@ RulesLoop:
 				break RulesLoop
 			}
 			if r.Phase_ != types.PhaseLogging {
+				if early {
+					tx.markMissed(r, phase)
+				}
 				continue RulesLoop
 			}
 		}
@@ -312,6 +317,14 @@ RulesLoop:
 			break RulesLoop
 		}
 	}
+	// Rules left unvisited by an allow or an interruption did not run early either.
+	if multiphaseEvaluation {
+		for i := stoppedAt; i < len(rg.rules); i++ {
+			if r := &rg.rules[i]; r.runsEarly(phase) {
+				tx.markMissed(r, phase)
+			}
+		}
+	}
 	tx.DebugLogger().Debug().
 		Int("phase", int(phase)).
 		Msg("Finished phase")
@@ -324,6 +337,8 @@ RulesLoop:
 	}
 	// Reset Skip counter at the end of each phase. Skip actions work only within the current processing phase
 	tx.Skip = 0
+	// Same for skipAfter: a marker not reached in this phase must not skip later phases
+	tx.SkipAfter = ""
 
 	// The cache is only valid within a phase, and its entries keep every transformed
 	// value alive. Empty it now rather than when the next phase starts: a connector

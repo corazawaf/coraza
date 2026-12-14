@@ -25,10 +25,10 @@ func TestRuleFilledVariablesAreReadInTheDefinedPhase(t *testing.T) {
 		if err := rule.AddVariable(v, "x", false); err != nil {
 			t.Fatal(err)
 		}
-		if multiphaseSkipVariable(rule, v, types.PhaseRequestBody, false) {
+		if multiphaseSkipVariable(&Transaction{}, rule, v, types.PhaseRequestBody, false) {
 			t.Errorf("%s skipped in the phase the rule is defined for", v.Name())
 		}
-		if !multiphaseSkipVariable(rule, v, types.PhaseRequestHeaders, false) {
+		if !multiphaseSkipVariable(&Transaction{}, rule, v, types.PhaseRequestHeaders, false) {
 			t.Errorf("%s read before the phase the rule is defined for", v.Name())
 		}
 	}

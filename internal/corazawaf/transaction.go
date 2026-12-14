@@ -105,6 +105,12 @@ type Transaction struct {
 	// Ranges avoid expanding all IDs into the ruleRemoveByID map.
 	ruleRemoveByIDRanges [][2]int
 
+	// multiphaseMissed records, per rule, the earlier phases in which multiphase
+	// evaluation should have run the rule but a skip, skipAfter, allow or an
+	// interruption passed over it. The rule then reads those phases' variables
+	// in its own phase.
+	multiphaseMissed map[*Rule]uint8
+
 	// ruleRemoveTargetByID is used by ctl to remove rule targets by id during the
 	// transaction. All other "target removers" like "ByTag" are an abstraction of "ById"
 	// For example, if you want to remove REQUEST_HEADERS:User-Agent from rule 85:

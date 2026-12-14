@@ -271,7 +271,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		}
 		ecol := tx.ruleRemoveTargetByID[rid]
 		for _, v := range r.variables {
-			if multiphaseEvaluation && multiphaseSkipVariable(r, v.Variable, phase, chainLevel != chainLevelZero) {
+			if multiphaseEvaluation && multiphaseSkipVariable(tx, r, v.Variable, phase, chainLevel != chainLevelZero) {
 				continue
 			}
 			var values []types.MatchData
