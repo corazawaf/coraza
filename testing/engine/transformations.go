@@ -100,6 +100,28 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// a stream suffix on a middle path part is removed
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?f=.ssh%3A%3A%24INDEX_ALLOCATION/id_rsa",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{783},
+						},
+					},
+				},
+				{
+					// a drive letter followed by ".." keeps the ".."
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=C%3A..%5Csecret.txt",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{802},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -119,6 +141,10 @@ SecRule TX:got "@streq /xmlrpc.php" "id:808,phase:1,pass,log"
 SecRule ARGS:q "!@validateNid cl ^[0-9kK.-]{8,12}$" "id:804, phase:1, pass, log"
 
 SecRule ARGS:q "@rx \xbc$" "id:791, phase:1, log, t:none, t:lowercase"
+
+SecRule ARGS:f "@contains .ssh/" "id:783, phase:1, log, t:none, t:normalizePathWin"
+
+SecRule ARGS:q "@contains ../" "id:802, phase:1, pass, log, t:none, t:normalizePathWin"
 `,
 })
 
