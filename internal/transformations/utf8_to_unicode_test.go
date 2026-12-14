@@ -51,12 +51,15 @@ func TestUTF8ToUnicode(t *testing.T) {
 			want:  "%u0000",
 		},
 		{
+			// not valid UTF-8 and not an overlong two-byte form: the byte
+			// passes through unchanged rather than becoming %ufffd, which
+			// would decode to a different byte.
 			input: "\xc0",
-			want:  "%ufffd",
+			want:  "\xc0",
 		},
 		{
 			input: "\xc0a",
-			want:  "%ufffda",
+			want:  "\xc0a",
 		},
 		{
 			input: "\xe0\x80\xaf",

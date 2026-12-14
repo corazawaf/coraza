@@ -188,6 +188,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// a byte that is not valid UTF-8 passes through utf8toUnicode unchanged
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=x%A0y",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{800},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -223,6 +234,8 @@ SecRule ARGS:q "@rx (?i)union\s*select" "id:810, phase:1, pass, log, t:none, t:r
 SecRule ARGS:q "@rx ^eval\(" "id:780, phase:1, log, t:none, t:removeWhitespace"
 
 SecRule ARGS:q "@contains ../" "id:790, phase:1, log, t:none, t:utf8toUnicode, t:urlDecodeUni"
+
+SecRule ARGS:q "@streq 78a079" "id:800, phase:1, pass, log, t:none, t:utf8toUnicode, t:urlDecodeUni, t:hexEncode"
 `,
 })
 
