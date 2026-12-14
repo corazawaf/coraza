@@ -56,10 +56,12 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 	var in *types.Interruption
 	tx.ProcessConnection(client, cport, server, sport)
 	tx.ProcessURI(requestURI(req.URL), req.Method, req.Proto)
+	sawHostHeader := false
 	for k, vr := range req.Header {
+		isHost := strings.EqualFold(k, "Host")
 		// Over HTTP/2 a host field can stay in the map next to req.Host, which is added below.
 		// The handler still sees the map, so values that differ from req.Host are inspected too.
-		if req.Host != "" && strings.EqualFold(k, "Host") {
+		if isHost && req.Host != "" {
 			for _, v := range vr {
 				if v != req.Host {
 					tx.AddRequestHeader(k, v)
@@ -67,14 +69,21 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 			}
 			continue
 		}
+		if isHost {
+			sawHostHeader = true
+		}
 		for _, v := range vr {
 			tx.AddRequestHeader(k, v)
 		}
 	}
 
 	// Over HTTP/1.x Host is removed from req.Header and promoted to the
-	// Request.Host field, so we manually add it
-	if req.Host != "" {
+	// Request.Host field, so we manually add it, unless the map already carried
+	// one (e.g. an HTTP/2 host field with an empty req.Host).
+	// net/http only accepts an HTTP/1.x request without Host when it is HTTP/1.0, so an
+	// empty Host on HTTP/1.1 means the client sent an empty header, which is still a
+	// header. HTTP/2 and HTTP/3 carry no Host header: an empty Host there means none.
+	if !sawHostHeader && (req.Host != "" || (req.ProtoMajor == 1 && req.ProtoAtLeast(1, 1))) {
 		tx.AddRequestHeader("Host", req.Host)
 		// This connector relies on the host header (now host field) to populate ServerName
 		tx.SetServerName(req.Host)

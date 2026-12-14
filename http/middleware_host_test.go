@@ -20,6 +20,7 @@ func TestProcessRequestHostHeaderValues(t *testing.T) {
 	tests := map[string]struct {
 		host     string
 		header   http.Header
+		http2    bool
 		expected []string
 	}{
 		"extra host field next to the authority": {
@@ -42,6 +43,12 @@ func TestProcessRequestHostHeaderValues(t *testing.T) {
 			header:   http.Header{"Host": {"www.coraza.io"}},
 			expected: []string{"www.coraza.io"},
 		},
+		"http2 without authority has no host header": {
+			host:     "",
+			header:   http.Header{},
+			http2:    true,
+			expected: nil,
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -51,6 +58,9 @@ func TestProcessRequestHostHeaderValues(t *testing.T) {
 			}
 			req.Host = tc.host
 			req.Header = tc.header
+			if tc.http2 {
+				req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
+			}
 			waf, err := coraza.NewWAF(coraza.NewWAFConfig())
 			if err != nil {
 				t.Fatal(err)
