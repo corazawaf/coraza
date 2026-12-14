@@ -186,8 +186,12 @@ func (m *macro) String() string {
 	return m.original
 }
 
-// IsExpandable return true if there are macro expanadable tokens
-// TODO(jcchavezs): this is used only in a commented out section
+// IsExpandable returns true if the macro has at least one variable token.
 func (m *macro) IsExpandable() bool {
-	return len(m.tokens) > 1
+	for _, t := range m.tokens {
+		if t.variable != variables.Unknown {
+			return true
+		}
+	}
+	return false
 }

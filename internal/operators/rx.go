@@ -11,10 +11,12 @@ import (
 	"regexp/syntax"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"rsc.io/binaryregexp"
 
+	"github.com/corazawaf/coraza/v3/experimental/plugins/macro"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
 
@@ -62,8 +64,57 @@ type rxCompiled struct {
 
 var _ plugintypes.Operator = (*rx)(nil)
 
+// maxRxMacroCache bounds the expanded patterns kept by a rule with a macro.
+const maxRxMacroCache = 64
+
+// rxMacro is an @rx whose pattern holds a macro. The pattern is expanded on each
+// evaluation and the compiled result is cached per expanded text.
+type rxMacro struct {
+	macro   macro.Macro
+	options plugintypes.OperatorOptions
+	mu      sync.Mutex
+	cache   map[string]plugintypes.Operator // nil value: the expanded text does not compile
+}
+
+var _ plugintypes.Operator = (*rxMacro)(nil)
+
+func (o *rxMacro) Evaluate(tx plugintypes.TransactionState, value string) bool {
+	expanded := o.macro.Expand(tx)
+	o.mu.Lock()
+	op, ok := o.cache[expanded]
+	o.mu.Unlock()
+	if !ok {
+		opts := o.options
+		opts.Arguments = expanded
+		opts.Memoizer = nil // expanded text can be client controlled, do not keep it forever
+		op, _ = newStaticRX(opts)
+		o.mu.Lock()
+		if len(o.cache) >= maxRxMacroCache {
+			o.cache = map[string]plugintypes.Operator{}
+		}
+		o.cache[expanded] = op
+		o.mu.Unlock()
+	}
+	if op == nil {
+		return false
+	}
+	return op.Evaluate(tx, value)
+}
+
 func newRX(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
+	if strings.Contains(options.Arguments, "%{") {
+		// A pattern that is not a valid macro (such as a%{2}) stays a plain expression.
+		// An invalid expression such as "(%{" compiles as a macro with no variable.
+		if m, err := macro.NewMacro(options.Arguments); err == nil && m.(interface{ IsExpandable() bool }).IsExpandable() {
+			return &rxMacro{macro: m, options: options, cache: map[string]plugintypes.Operator{}}, nil
+		}
+	}
+	return newStaticRX(options)
+}
+
+func newStaticRX(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 	options.Arguments = pcreSpaceClasses(options.Arguments)
+	options.Arguments = asciiFold(options.Arguments)
 
 	var data string
 	if shouldNotUseMultilineRegexesOperatorByDefault {
