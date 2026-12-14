@@ -1745,9 +1745,15 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		case types.AuditLogPartRequestBody:
 			reader, err := tx.requestBodyBuffer.Reader()
 			if err == nil {
-				content, err := io.ReadAll(reader)
+				// A body kept in memory is at most MemoryLimit bytes, so only a spooled body is cut.
+				limit := tx.requestBodyBuffer.options.MemoryLimit
+				content, err := io.ReadAll(io.LimitReader(reader, limit))
 				if err == nil {
-					al.Transaction_.Request_.Body_ = string(content)
+					body := string(content)
+					if omitted := tx.requestBodyBuffer.Size() - int64(len(content)); omitted > 0 {
+						body += "... (" + strconv.FormatInt(omitted, 10) + " bytes omitted)"
+					}
+					al.Transaction_.Request_.Body_ = body
 				}
 			}
 
@@ -2089,7 +2095,7 @@ type TransactionVariables struct {
 	urlencodedError              *collections.Single
 	uriParseError                *collections.Single
 	argumentsLimitReached        *collections.Single
-	xml                          *collections.Map
+	xml                          *collections.ConcatKeyed
 	resBodyError                 *collections.Single
 	resBodyErrorMsg              *collections.Single
 	resBodyProcessorError        *collections.Single
@@ -2195,8 +2201,8 @@ func NewTransactionVariables() *TransactionVariables {
 	v.timeWday = collections.NewSingle(variables.TimeWday)
 	v.timeYear = collections.NewSingle(variables.TimeYear)
 
-	// XML is a pointer to RequestXML
-	v.xml = v.requestXML
+	// XML is a view over RequestXML that reports matches as XML, not REQUEST_XML.
+	v.xml = collections.NewConcatKeyed(variables.XML, v.requestXML)
 
 	if shouldUseCaseSensitiveNamedCollection {
 		v.argsGet = collections.NewCaseSensitiveNamedCollection(variables.ArgsGet)
@@ -2500,7 +2506,8 @@ func (v *TransactionVariables) RequestCookiesNames() collection.Keyed {
 }
 
 func (v *TransactionVariables) XML() collection.Map {
-	return v.xml
+	// The writable map holding the data; v.xml is the read-only view.
+	return v.requestXML
 }
 
 func (v *TransactionVariables) RequestXML() collection.Map {
