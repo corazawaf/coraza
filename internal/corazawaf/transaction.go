@@ -446,6 +446,8 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 		return
 	}
 	keyl := strings.ToLower(key)
+	// Edge SP/HTAB is not part of a field value (RFC 9110, 5.5); the next hop drops it.
+	value = strings.Trim(value, " \t")
 	tx.variables.requestHeaders.Add(key, value)
 
 	switch keyl {
@@ -509,6 +511,8 @@ func (tx *Transaction) AddResponseHeader(key string, value string) {
 		return
 	}
 	keyl := strings.ToLower(key)
+	// Edge SP/HTAB is not part of a field value (RFC 9110, 5.5).
+	value = strings.Trim(value, " \t")
 	tx.variables.responseHeaders.Add(key, value)
 
 	// Most headers can be managed like that
