@@ -1441,6 +1441,23 @@ func TestDuplicateContentTypeHeaderUsesFirstForBodyProcessorSelection(t *testing
 	}
 }
 
+// Not a profile: the regression is an allocation per repeated header, which a
+// profile cannot observe. Adding one more Authorization header must cost no
+// more than adding one more of any other header, however many came before.
+func TestRepeatedAuthorizationHeaderDoesNotCopyEarlierValues(t *testing.T) {
+	tx := NewWAF().NewTransaction()
+	defer func() { _ = tx.Close() }()
+	for i := 0; i < 1000; i++ {
+		tx.AddRequestHeader("Authorization", "Basic a")
+		tx.AddRequestHeader("X-Other", "a")
+	}
+	auth := testing.AllocsPerRun(100, func() { tx.AddRequestHeader("Authorization", "Basic a") })
+	other := testing.AllocsPerRun(100, func() { tx.AddRequestHeader("X-Other", "a") })
+	if auth > other {
+		t.Errorf("allocations per Authorization header = %v, per other header = %v", auth, other)
+	}
+}
+
 func TestProcessBodiesSkippedIfHeadersPhasesNotReached(t *testing.T) {
 	logBuffer := &bytes.Buffer{}
 	waf := NewWAF()

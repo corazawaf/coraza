@@ -699,15 +699,22 @@ const (
 	// SecRule TIME_YEAR "^2006$" "id:81"
 	// ```
 	TimeYear
+	// Description: Holds the authentication scheme of the first Authorization request
+	// header, such as Basic or Bearer.
+	AuthType
+	// Description: Contains the full request: the request line and a newline, each
+	// request header as "name: value" and a newline, a blank line, and the request body
+	// when SecRequestBodyAccess is On. Header names keep the case they were received
+	// in. Available starting with phase 2. FULL_REQUEST_LENGTH holds its length.
+	FullRequest
+	// Description: Holds the decoded request path, the same value as REQUEST_FILENAME.
+	// Coraza does not split extra path information from the script name, so in the
+	// URI /index.php/123 PATH_INFO is /index.php/123, not /123.
+	PathInfo
 
 	// Unsupported variables. Variables comments are not starting with "Description" so that they are not
 	// included in the documentation.
 
-	// Holds the authentication method used to validate a user
-	AuthType
-	// Contains the full request including the request line, headers, and body.
-	// The maximum size is determined by FULL_REQUEST_LENGTH.
-	FullRequest
 	// MultipartBoundaryQuoted kept for compatibility
 	MultipartBoundaryQuoted
 	// MultipartBoundaryWhitespace kept for compatibility
@@ -734,10 +741,6 @@ const (
 	MultipartStrictError
 	// MultipartUnmatchedBoundary kept for compatibility
 	MultipartUnmatchedBoundary
-	// Contains the extra request URI information, also known as path info. (For
-	// example, in the URI /index.php/123, /123 is the path info.) Available only in embedded
-	// deployments.
-	PathInfo
 	// Contains the value set with setsid. See SESSION for a
 	// complete example.
 	Sessionid

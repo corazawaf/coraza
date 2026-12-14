@@ -216,3 +216,56 @@ SecRule &ARGS "@eq 4" "id:24,phase:2,pass,log,setvar:tx.hits=+1"
 SecRule TX:hits "@gt 1" "id:25,phase:3,pass,log"
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "jptosso",
+		Description: "REQUEST_BODY_LENGTH is the buffered body size for any body format",
+		Enabled:     true,
+		Name:        "request_body_length.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "request_body_length",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/index.php",
+							Method: "POST",
+							Headers: map[string]string{
+								"content-type": "application/json",
+							},
+							Data: `{"a":"bcd"}`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{10},
+							LogContains:    `REQUEST_BODY_LENGTH=11`,
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/index.php",
+							Method: "POST",
+							Headers: map[string]string{
+								"content-type": "text/plain",
+							},
+							Data: `plain text`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{10},
+							LogContains:    `REQUEST_BODY_LENGTH=10`,
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:content-type "@beginsWith application/json" "id:1,phase:1,pass,ctl:requestBodyProcessor=JSON"
+SecRule REQUEST_BODY_LENGTH "@gt 0" "id:10,phase:2,pass,log,logdata:'REQUEST_BODY_LENGTH=%{REQUEST_BODY_LENGTH}'"
+`,
+})

@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -301,6 +300,14 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 		return tx.variables.argsPostNames
 	case variables.ResBodyProcessor:
 		return tx.variables.resBodyProcessor
+	case variables.ResBodyError:
+		return tx.variables.resBodyError
+	case variables.ResBodyErrorMsg:
+		return tx.variables.resBodyErrorMsg
+	case variables.ResBodyProcessorError:
+		return tx.variables.resBodyProcessorError
+	case variables.ResBodyProcessorErrorMsg:
+		return tx.variables.resBodyProcessorErrorMsg
 	case variables.TX:
 		return tx.variables.tx
 	case variables.Rule:
@@ -405,25 +412,20 @@ func (tx *Transaction) RequestBodyReader() (io.Reader, error) {
 }
 
 // setFullRequest builds FULL_REQUEST once, from the request body phase on:
-// header lines "name: value\n", then "\n\n", then the buffered body.
+// the request line and "\n", header lines "name: value\n" with names as
+// received, then "\n\n", then the buffered body.
 func (tx *Transaction) setFullRequest() {
 	if tx.lastPhase < types.PhaseRequestBody || tx.variables.fullRequest.Get() != "" {
 		return
 	}
-	headers := tx.variables.requestHeaders.Data()
-	names := make([]string, 0, len(headers))
-	for name := range headers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	var sb strings.Builder
-	for _, name := range names {
-		for _, value := range headers[name] {
-			sb.WriteString(name)
-			sb.WriteString(": ")
-			sb.WriteString(value)
-			sb.WriteByte('\n')
-		}
+	sb.WriteString(tx.variables.requestLine.Get())
+	sb.WriteByte('\n')
+	for _, h := range tx.variables.requestHeaders.FindAll() {
+		sb.WriteString(h.Key())
+		sb.WriteString(": ")
+		sb.WriteString(h.Value())
+		sb.WriteByte('\n')
 	}
 	sb.WriteString("\n\n")
 	if tx.RequestBodyAccess {
@@ -449,7 +451,7 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 	switch keyl {
 	case "authorization":
 		// Like Content-Type, the first Authorization header decides.
-		if len(tx.variables.requestHeaders.Get("authorization")) == 1 {
+		if tx.variables.requestHeaders.CountValues("authorization") == 1 {
 			scheme, _, _ := strings.Cut(strings.TrimSpace(value), " ")
 			tx.variables.authType.Set(scheme)
 		}
@@ -1238,8 +1240,9 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, nil
 	}
 
-	// Header lines ("name: value\n"), the blank separator and the buffered body.
-	fullRequestLength := int64(len("\n\n")) + tx.requestBodyBuffer.length
+	// The request line and "\n", header lines ("name: value\n"), the blank
+	// separator and the buffered body, as setFullRequest builds them.
+	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n")+len("\n\n")) + tx.requestBodyBuffer.length
 	for _, h := range tx.variables.requestHeaders.FindAll() {
 		fullRequestLength += int64(len(h.Key()) + len(": ") + len(h.Value()) + len("\n"))
 	}
@@ -1250,6 +1253,8 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
 		return tx.interruption, nil
 	}
+	// REQUEST_BODY_LENGTH is the buffered size for every body format, set before any processor runs.
+	tx.variables.requestBodyLength.Set(strconv.FormatInt(tx.requestBodyBuffer.length, 10))
 	mimeType := ""
 	if m := tx.variables.requestHeaders.Get("content-type"); len(m) > 0 {
 		mimeType = m[0]
@@ -1353,12 +1358,18 @@ func (tx *Transaction) IsResponseBodyProcessable() bool {
 		// we force the response body to be processed because of the ctl:forceResponseBodyVariable
 		return true
 	}
-	ct := tx.variables.responseContentType.Get()
+	// Compared as a media type: case-insensitive, whitespace before ';' ignored.
+	ct := strings.TrimSpace(tx.variables.responseContentType.Get())
 	mimeTypes := tx.WAF.ResponseBodyMimeTypes
 	if mimeTypes == nil {
 		mimeTypes = defaultResponseBodyMimeTypes
 	}
-	return stringsutil.InSlice(ct, mimeTypes)
+	for _, mimeType := range mimeTypes {
+		if strings.EqualFold(ct, mimeType) {
+			return true
+		}
+	}
+	return false
 }
 
 // WriteResponseBody writes bytes from a slice of bytes into the response body,
@@ -2747,6 +2758,18 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 		return
 	}
 	if !f(variables.ResBodyProcessor, v.resBodyProcessor) {
+		return
+	}
+	if !f(variables.ResBodyError, v.resBodyError) {
+		return
+	}
+	if !f(variables.ResBodyErrorMsg, v.resBodyErrorMsg) {
+		return
+	}
+	if !f(variables.ResBodyProcessorError, v.resBodyProcessorError) {
+		return
+	}
+	if !f(variables.ResBodyProcessorErrorMsg, v.resBodyProcessorErrorMsg) {
 		return
 	}
 	if !f(variables.Rule, v.rule) {
