@@ -398,20 +398,23 @@ func isMultiphaseDoubleEvaluation(tx *Transaction, phase types.RulePhase, r *Rul
 		}
 		// A chain is one value per level, and every combination exists, so a new chain
 		// already matched when, at each level, some value of this evaluation matched before.
+		// Variable, key and value all have to be equal: the same value under a different
+		// key (e.g. two different TX entries both set to "1") is not the same match.
 		type levelValue struct {
 			level    int
 			variable variables.RuleVariable
+			key      string
 			value    string
 		}
 		matched := make(map[levelValue]struct{}, len(matchedRule.MatchedDatas()))
 		for _, md := range matchedRule.MatchedDatas() {
-			matched[levelValue{md.ChainLevel(), md.Variable(), md.Value()}] = struct{}{}
+			matched[levelValue{md.ChainLevel(), md.Variable(), md.Key(), md.Value()}] = struct{}{}
 		}
 		// First shared value per level, in evaluation order.
 		shared := make([]types.MatchData, depth+1)
 		for _, md := range *collectiveMatchedValues {
 			if l := md.ChainLevel(); l >= 0 && l <= depth && shared[l] == nil {
-				if _, ok := matched[levelValue{l, md.Variable(), md.Value()}]; ok {
+				if _, ok := matched[levelValue{l, md.Variable(), md.Key(), md.Value()}]; ok {
 					shared[l] = md
 				}
 			}
