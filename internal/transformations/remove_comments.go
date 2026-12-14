@@ -10,16 +10,20 @@ func removeComments(value string) (string, bool, error) {
 	var i, j int
 	changed := false
 	incomment := false
+	// an HTML comment ends only at -->, a C-style comment only at */
+	htmlComment := false
 
 	for i < inputLen {
 		if !incomment {
 			switch {
 			case (input[i] == '/') && (i+1 < inputLen) && (input[i+1] == '*'):
 				incomment = true
+				htmlComment = false
 				changed = true
 				i += 2
 			case (input[i] == '<') && (i+3 < inputLen) && (input[i+1] == '!') && (input[i+2] == '-') && (input[i+3] == '-'):
 				incomment = true
+				htmlComment = true
 				changed = true
 				i += 4
 			case (input[i] == '-') && (i+1 < inputLen) && (input[i+1] == '-'), input[i] == '#':
@@ -35,10 +39,10 @@ func removeComments(value string) (string, bool, error) {
 			}
 		} else {
 			switch {
-			case (input[i] == '*') && (i+1 < inputLen) && (input[i+1] == '/'):
+			case !htmlComment && (input[i] == '*') && (i+1 < inputLen) && (input[i+1] == '/'):
 				incomment = false
 				i += 2
-			case (input[i] == '-') && (i+2 < inputLen) && (input[i+1] == '-') && (input[i+2] == '>'):
+			case htmlComment && (input[i] == '-') && (i+2 < inputLen) && (input[i+1] == '-') && (input[i+2] == '>'):
 				incomment = false
 				i += 3
 			default:

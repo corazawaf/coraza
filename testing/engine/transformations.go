@@ -155,6 +155,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// a /* comment ends only at */, not at -->
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=1%20UNION/*--%3E*/SELECT%20p",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{810},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -184,6 +195,8 @@ SecRule ARGS:q "@beginsWith /tmp/" "id:803, phase:1, pass, log, t:none, t:normal
 SecRule ARGS:q "@rx (?i)union\s*select" "id:809, phase:1, pass, log, t:none, t:removeComments"
 
 SecRule ARGS:q "@rx (?i)union\s*select" "id:786, phase:1, log, t:none, t:removeComments"
+
+SecRule ARGS:q "@rx (?i)union\s*select" "id:810, phase:1, pass, log, t:none, t:removeComments"
 `,
 })
 
