@@ -211,3 +211,18 @@ func TestErrorLogMessageIsSingleLine(t *testing.T) {
 		})
 	}
 }
+
+// Not a profile: LogContains reads ErrorLog, which does not name the matched
+// variable. Under multiphase evaluation ARGS is split into ARGS_GET and
+// ARGS_POST, and the audit log line names the variable the rule used.
+func TestAuditLogNamesSplitVariableAsUsed(t *testing.T) {
+	matchedRule := &MatchedRule{
+		Rule_: &RuleMetadata{ID_: 1234, Operator_: "@rx"},
+		MatchedDatas_: []types.MatchData{
+			&MatchData{Variable_: variables.ArgsGet, NameAs_: variables.Args, Key_: "id", Value_: "1"},
+		},
+	}
+	if logLine := matchedRule.AuditLog(); !strings.Contains(logLine, " at ARGS:id.") {
+		t.Errorf("Expected the match at ARGS:id, got %q", logLine)
+	}
+}

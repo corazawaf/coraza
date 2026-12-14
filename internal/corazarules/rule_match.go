@@ -18,6 +18,9 @@ import (
 type MatchData struct {
 	// Variable
 	Variable_ variables.RuleVariable
+	// NameAs_, when set, names the match in MATCHED_VAR_NAME and MATCHED_VARS
+	// instead of Variable_ (multiphase build: ARGS split into _GET and _POST).
+	NameAs_ variables.RuleVariable
 	// Key of the variable, blank if no key is required
 	Key_ string
 	// Value of the current VARIABLE:KEY
@@ -193,6 +196,15 @@ func writeMatchesOmitted(log *strings.Builder, omitted int) {
 	fmt.Fprintf(log, "[matches_omitted %q]", strconv.Itoa(omitted))
 }
 
+// BoundLogText cuts s to the length the log writers print. A copy is made so the
+// cut does not keep the whole expanded string alive.
+func BoundLogText(s string) string {
+	if len(s) > maxSizeLogMessage {
+		return strings.Clone(s[:maxSizeLogMessage])
+	}
+	return s
+}
+
 func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchData) {
 	msg := matchData.Message()
 	data := matchData.Data()
@@ -242,7 +254,12 @@ func (mr MatchedRule) matchData(log *strings.Builder, matchData types.MatchData)
 	log.WriteString(" matched ")
 	log.WriteString(value)
 	log.WriteString(" at ")
-	log.WriteString(matchData.Variable().Name())
+	name := matchData.Variable()
+	// A split ARGS half is logged under the variable the rule uses, as in MATCHED_VAR_NAME.
+	if md, ok := matchData.(*MatchData); ok && md.NameAs_ != variables.Unknown {
+		name = md.NameAs_
+	}
+	log.WriteString(name.Name())
 	if matchData.Key() != "" {
 		log.WriteString(":")
 		log.WriteString(matchData.Key())

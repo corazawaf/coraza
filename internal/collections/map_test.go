@@ -15,6 +15,7 @@ package collections
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"testing"
 
@@ -339,4 +340,39 @@ func BenchmarkTxSetGet(b *testing.B) {
 		}
 	})
 	b.ReportAllocs()
+}
+
+func TestMapResetKeepsOrDropsTable(t *testing.T) {
+	tests := []struct {
+		name       string
+		keys       int
+		removeThen bool
+		wantNew    bool
+	}{
+		{"few keys keep the table", 10, false, false},
+		{"many keys drop the table", 5000, false, true},
+		{"many keys removed one by one drop the table", 5000, true, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewMap(variables.RequestCookies)
+			for i := 0; i < tc.keys; i++ {
+				c.Add(fmt.Sprint("k", i), "v")
+			}
+			if tc.removeThen {
+				for i := 0; i < tc.keys; i++ {
+					c.Remove(fmt.Sprint("k", i))
+				}
+			}
+			before := reflect.ValueOf(c.data).Pointer()
+			c.Reset()
+			if changed := reflect.ValueOf(c.data).Pointer() != before; changed != tc.wantNew {
+				t.Errorf("table replaced = %v, want %v", changed, tc.wantNew)
+			}
+			c.Add("a", "b")
+			if c.Len() != 1 || c.TotalValues() != 1 {
+				t.Errorf("map not usable after Reset: len=%d total=%d", c.Len(), c.TotalValues())
+			}
+		})
+	}
 }

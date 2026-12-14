@@ -195,6 +195,7 @@ RulesLoop:
 			// matchable phase up to the rule's defined phase (chainMinPhase <= phase <= Phase_)
 			// If it is not reached, we skip the whole chain, there is no chance to match it.
 			if !multiphaseEvaluation ||
+				r.phaseBound ||
 				(!r.HasChain && !r.has(phase)) ||
 				(r.HasChain && phase < r.chainMinPhase) ||
 				(r.HasChain && !r.hasOrMinor(phase) && !r.withPhaseUnknownVariable) ||

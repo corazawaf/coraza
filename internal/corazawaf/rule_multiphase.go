@@ -267,6 +267,10 @@ func (r *Rule) ComputeChainMinPhase() {
 }
 
 func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase types.RulePhase) bool {
+	if r.phaseBound {
+		// Never evaluated in an earlier phase, so every variable is read in the rule's own phase.
+		return false
+	}
 	if r.ParentID_ == 0 && (!r.HasChain || phase >= r.chainMinPhase) {
 		min := minPhase(variable)
 		// When multiphase evaluation is enabled, any variable is evaluated at its
