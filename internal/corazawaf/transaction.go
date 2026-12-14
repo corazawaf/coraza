@@ -971,6 +971,42 @@ func (tx *Transaction) AddResponseArgument(key string, value string) {
 	tx.variables.responseArgs.Add(key, value)
 }
 
+// originFormTarget returns an absolute-form target ("scheme://authority/path?query")
+// in origin form ("/path?query"), and any other target unchanged. It works on the
+// text, so a target that url.ParseRequestURI rejects is cut the same way.
+func originFormTarget(uri string) string {
+	scheme, rest, ok := strings.Cut(uri, "://")
+	if !ok || !isURIScheme(scheme) {
+		return uri
+	}
+	i := strings.IndexAny(rest, "/?")
+	if i < 0 {
+		return "/"
+	}
+	if rest[i] != '/' {
+		// No path before the query: origin form has at least "/" (RFC 9112, 3.2.1).
+		return "/" + rest[i:]
+	}
+	return rest[i:]
+}
+
+// isURIScheme reports whether s is a URI scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func isURIScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // ProcessURI Performs the analysis on the URI and all the query string variables.
 // This method should be called at very beginning of a request process, it is
 // expected to be executed prior to the virtual host resolution, when the
@@ -1011,18 +1047,22 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		// GHSA-x26q-wvhg-fh4m. REQUEST_URI_RAW (set above, before the parse) always
 		// has the untouched URI regardless of this fallback.
 		tx.variables.uriParseError.Set("1")
-		tx.variables.requestURI.Set(uri)
-		if before, after, ok := strings.Cut(uri, "?"); ok {
+		// As below, an absolute-form target loses its scheme and host here.
+		target := originFormTarget(uri)
+		tx.variables.requestURI.Set(target)
+		if before, after, ok := strings.Cut(target, "?"); ok {
 			path = before
 			query = after
 			tx.ExtractGetArguments(query)
 		} else {
-			path = uri
+			path = target
 		}
 	} else {
 		tx.ExtractGetArguments(parsedURL.RawQuery)
-		// Keep the target as received: String() re-encodes the path when one byte needs escaping.
-		tx.variables.requestURI.Set(uri)
+		// REQUEST_URI is the path and query as received; an absolute-form target keeps
+		// its scheme and host only in REQUEST_URI_RAW and REQUEST_LINE. The text is not
+		// re-encoded: String() would escape the path when one byte needs it.
+		tx.variables.requestURI.Set(originFormTarget(uri))
 		path = parsedURL.Path
 		query = parsedURL.RawQuery
 		switch {

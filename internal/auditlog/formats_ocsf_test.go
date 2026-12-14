@@ -44,8 +44,9 @@ func TestOCSFFormatter(t *testing.T) {
 		}
 
 		// validate Unix Timestamp
-		if wra.Time != al.Transaction().UnixTimestamp() {
-			t.Errorf("failed to match audit log Unix Timestamp, \ngot: %s\nexpected: %s", fmt.Sprint(wra.Time), fmt.Sprint(al.Transaction().UnixTimestamp()))
+		// the transaction holds nanoseconds, the OCSF time is milliseconds
+		if wantTime := al.Transaction().UnixTimestamp() / 1e6; wra.Time != wantTime {
+			t.Errorf("failed to match audit log Unix Timestamp, \ngot: %s\nexpected: %s", fmt.Sprint(wra.Time), fmt.Sprint(wantTime))
 		}
 
 		// validate transaction interruption
