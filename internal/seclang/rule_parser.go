@@ -213,6 +213,7 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 		return err
 	}
 	rp.rule.SetOperator(opfn, opRaw, opdata)
+	rp.rule.AddMacroVariables(opdata, true)
 	return nil
 }
 
@@ -326,6 +327,7 @@ func (rp *RuleParser) applyParsedActions(act []ruleAction) error {
 		if err := rp.rule.AddAction(action.Key, action.F); err != nil {
 			return err
 		}
+		rp.rule.AddMacroVariables(action.Value, false)
 	}
 	return nil
 }

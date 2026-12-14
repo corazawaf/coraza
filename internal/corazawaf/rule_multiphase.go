@@ -249,6 +249,49 @@ func minPhaseForRule(v variables.RuleVariable, rulePhase types.RulePhase) types.
 	return min
 }
 
+// AddMacroVariables records the phase in which the variables read by the macros in data
+// are ready, so a rule is not anticipated before them. TX in an action is ignored (CRS relies
+// on anticipation there); TX in an operator argument has no known phase.
+func (r *Rule) AddMacroVariables(data string, operatorArg bool) {
+	if !multiphaseEvaluation {
+		return
+	}
+	for {
+		_, rest, ok := strings.Cut(data, "%{")
+		if !ok {
+			return
+		}
+		name, rest, ok := strings.Cut(rest, "}")
+		if !ok {
+			return
+		}
+		data = rest
+		name, _, _ = strings.Cut(name, ".")
+		v, err := variables.Parse(strings.TrimSpace(name))
+		if err != nil {
+			continue
+		}
+		phase := types.PhaseLogging
+		switch v {
+		case variables.Rule, variables.MatchedVar, variables.MatchedVarName, variables.MatchedVars, variables.MatchedVarsNames:
+			continue
+		case variables.TX:
+			if !operatorArg {
+				continue
+			}
+		case variables.ArgsCombinedSize:
+			phase = types.PhaseRequestBody
+		default:
+			if mp := minPhase(v); mp != types.PhaseUnknown {
+				phase = mp
+			}
+		}
+		if phase > r.macroMinPhase {
+			r.macroMinPhase = phase
+		}
+	}
+}
+
 // ComputeChainMinPhase sets chainMinPhase, the minimum phase among all the rules in which the
 // chained rule may match. We evaluate the min possible phase for each rule in the chain and we take
 // the minimum in common.
@@ -273,6 +316,13 @@ func (r *Rule) ComputeChainMinPhase() {
 				r.chainMinPhase = singleChainedRuleMinPhase
 			}
 		}
+		// The chain can not match before the macros of its rules can be expanded,
+		// but never later than the phase of the rule.
+		for c := r; c != nil; c = c.Chain {
+			if macroMinPhase := min(c.macroMinPhase, r.Phase_); macroMinPhase > r.chainMinPhase {
+				r.chainMinPhase = macroMinPhase
+			}
+		}
 	}
 }
 
@@ -283,6 +333,10 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 	}
 	if r.ParentID_ == 0 && (!r.HasChain || phase >= r.chainMinPhase) {
 		min := minPhaseForRule(variable, r.Phase_)
+		// A target is not evaluated before the variables its macros read are ready.
+		if min < r.macroMinPhase && min < r.Phase_ {
+			min = r.Phase_
+		}
 		// When multiphase evaluation is enabled, any variable is evaluated at its
 		// earliest possible phase, so we make sure to skip in other phases.
 		if min != types.PhaseUnknown {
