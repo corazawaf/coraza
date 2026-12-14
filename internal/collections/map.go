@@ -121,13 +121,13 @@ func (c *Map) FindRegex(key *regexp.Regexp) []types.MatchData {
 	var matched [][]keyValue
 	for _, k := range c.keys {
 		data := c.data[k]
-		if key.MatchString(k) {
+		if utils.MatchKeyRegex(key, k) {
 			n += len(data)
 			matched = append(matched, data)
 		}
 	}
 	for k, data := range c.aliases {
-		if key.MatchString(k) {
+		if utils.MatchKeyRegex(key, k) {
 			n += len(data)
 			matched = append(matched, data)
 		}

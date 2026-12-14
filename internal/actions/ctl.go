@@ -429,6 +429,7 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 		// "ARGS:" names the empty-named variable only; "ARGS" alone is the whole collection.
 		keyRx = emptyKeyRx
 	} else if isRegex, rxPattern := utils.HasRegex(colkey); isRegex {
+		rxPattern = utils.KeyRegexExpr(rxPattern)
 		if len(rxPattern) == 0 {
 			return ctlUnknown, "", 0, "", nil, errors.New("empty regex pattern in ctl collection key")
 		}

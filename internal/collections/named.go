@@ -112,13 +112,13 @@ func (c *NamedCollectionNames) FindRegex(key *regexp.Regexp) []types.MatchData {
 	var matched [][]keyValue
 	for _, k := range c.collection.keys {
 		data := c.collection.data[k]
-		if key.MatchString(k) {
+		if utils.MatchKeyRegex(key, k) {
 			n += len(data)
 			matched = append(matched, data)
 		}
 	}
 	for k, data := range c.collection.aliases {
-		if key.MatchString(k) {
+		if utils.MatchKeyRegex(key, k) {
 			n += len(data)
 			matched = append(matched, data)
 		}
