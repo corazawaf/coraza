@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/kaptinlin/jsonschema"
 
@@ -44,12 +45,26 @@ import (
 // SecRule RESPONSE_BODY "@validateSchema /schemas/api-response.json" "id:198,log,phase:4"
 // ```
 type validateSchema struct {
-	jsonSchema *jsonschema.Schema
+	jsonSchema *lockedSchema
 	// maxValues bounds the values in a validated document.
 	maxValues int
 }
 
 var _ plugintypes.Operator = (*validateSchema)(nil)
+
+// lockedSchema serializes validations: Schema.Validate writes into the schema
+// (it rebuilds the patternProperties regex map), so it is not safe for concurrent use.
+// The lock lives with the memoized schema, as every rule sharing it gets the same pointer.
+type lockedSchema struct {
+	mu     sync.Mutex
+	schema *jsonschema.Schema
+}
+
+func (s *lockedSchema) validate(instance any) *jsonschema.EvaluationResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.schema.Validate(instance)
+}
 
 // NewValidateSchema creates a new validateSchema operator
 func NewValidateSchema(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
@@ -88,7 +103,11 @@ func NewValidateSchema(options plugintypes.OperatorOptions) (plugintypes.Operato
 		if err != nil {
 			return nil, fmt.Errorf("compiling JSON schema: %v", err)
 		}
-		return schema, nil
+		// Compile does not report a $ref without a target, which would then be skipped silently
+		if unresolved := schema.GetUnresolvedReferenceURIs(); len(unresolved) > 0 {
+			return nil, fmt.Errorf("JSON schema has unresolved references: %v", unresolved)
+		}
+		return &lockedSchema{schema: schema}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -102,7 +121,7 @@ func NewValidateSchema(options plugintypes.OperatorOptions) (plugintypes.Operato
 	}
 
 	return &validateSchema{
-		jsonSchema: schema.(*jsonschema.Schema),
+		jsonSchema: schema.(*lockedSchema),
 		maxValues:  maxValues,
 	}, nil
 }
@@ -199,9 +218,47 @@ func (o *validateSchema) isValidJSON(tx plugintypes.TransactionState, data strin
 		return false
 	}
 
+	// js keeps only the last member of a repeated name; the application may read another one.
+	if hasDuplicateNames(data) {
+		return false
+	}
+
 	// Use the compiled schema validator
-	result := o.jsonSchema.Validate(js)
+	result := o.jsonSchema.validate(js)
 	return result == nil || result.IsValid()
+}
+
+// hasDuplicateNames reports whether any object in the valid JSON text repeats a member name.
+// Names are compared decoded, as json.Unmarshal does.
+func hasDuplicateNames(data string) bool {
+	dec := json.NewDecoder(strings.NewReader(data))
+	// one set of names per open object, nil for an array
+	var open []map[string]struct{}
+	nameNext := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if name, ok := tok.(string); ok && nameNext {
+			names := open[len(open)-1]
+			if _, seen := names[name]; seen {
+				return true
+			}
+			names[name] = struct{}{}
+			nameNext = false
+			continue
+		}
+		switch tok {
+		case json.Delim('{'):
+			open = append(open, map[string]struct{}{})
+		case json.Delim('['):
+			open = append(open, nil)
+		case json.Delim('}'), json.Delim(']'):
+			open = open[:len(open)-1]
+		}
+		nameNext = len(open) > 0 && open[len(open)-1] != nil
+	}
 }
 
 func init() {

@@ -741,11 +741,16 @@ func (r *Rule) ClearTransformations() {
 // functionName and params are used for logging
 func (r *Rule) SetOperator(operator plugintypes.Operator, functionName string, params string) {
 	vo, _ := operator.(variableOperator)
+	negation := len(functionName) > 0 && functionName[0] == '!'
+	if c, ok := operator.(interface{ CharMatchOnly() }); ok && negation {
+		// !@rx negates the character match, not the bytewise retry of @rx.
+		c.CharMatchOnly()
+	}
 	r.operator = &ruleOperatorParams{
 		Operator:         operator,
 		Function:         functionName,
 		Data:             params,
-		Negation:         len(functionName) > 0 && functionName[0] == '!',
+		Negation:         negation,
 		variableOperator: vo,
 	}
 }
