@@ -684,6 +684,21 @@ func caseSensitiveVariable(v variables.RuleVariable) bool {
 	return res
 }
 
+// caseSensitiveKeys returns true when the variable's collection compares keys
+// case-sensitively, so exclusions must do the same.
+func caseSensitiveKeys(v variables.RuleVariable) bool {
+	return shouldUseCaseSensitiveNamedCollection && caseSensitiveVariable(v)
+}
+
+// FoldKeyRegex returns a key regex for v that compares case as v's collection
+// does: as written when its keys keep case, lowercased otherwise.
+func FoldKeyRegex(v variables.RuleVariable, rx string) string {
+	if caseSensitiveKeys(v) {
+		return rx
+	}
+	return utils.ToLower(rx)
+}
+
 // newRuleVariableParams creates a new ruleVariableParams
 // knows if a key needs to be lowercased. This probably should not be here,
 // but the knowledge of the type of the Map it not here also, so let's start with this.
@@ -778,12 +793,7 @@ func dotAllSelector(rx string) string {
 func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 	var re *regexp.Regexp
 	if isRegex, rx := hasRegex(key); isRegex {
-		if !caseSensitiveVariable(v) {
-			rx = utils.ToLower(rx)
-		} else {
-			// Exceptions are matched against the lowercased key.
-			rx = "(?i)" + rx
-		}
+		rx = FoldKeyRegex(v, rx)
 		rx = utils.KeyRegexExpr(rx)
 		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
 			return err

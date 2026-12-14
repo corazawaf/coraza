@@ -424,6 +424,16 @@ func TestParseCtl(t *testing.T) {
 		}
 	})
 
+	t.Run("ctl key keeps its case", func(t *testing.T) {
+		_, _, _, key, _, err := parseCtl("ruleRemoveTargetById=1;ARGS:User", nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %s", err.Error())
+		}
+		if key != "User" {
+			t.Errorf("expected key User, got %q", key)
+		}
+	})
+
 	t.Run("empty regex pattern in colKey", func(t *testing.T) {
 		_, _, _, _, _, err := parseCtl("ruleRemoveTargetById=1;ARGS://", nil)
 		if err == nil {

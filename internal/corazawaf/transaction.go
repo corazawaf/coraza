@@ -701,13 +701,17 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	// the same as matches length, so we avoid allocating per result.
 	// We reuse the matches slice to store filtered results avoiding extra allocation.
 	filteredCount := 0
+	foldCase := !caseSensitiveKeys(rv.Variable)
 	for _, c := range matches {
 		isException := false
-		lkey := stringsutil.ToLower(c.Key())
+		lkey := c.Key()
+		if foldCase {
+			lkey = stringsutil.ToLower(lkey)
+		}
 		for _, ex := range rv.Exceptions {
 			// KeyStr is only meaningful without KeyRx: a regex exception from ctl
 			// carries an empty KeyStr, which would otherwise match a key named "".
-			if (ex.KeyRx != nil && stringsutil.MatchKeyRegex(ex.KeyRx, lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || stringsutil.ToLower(ex.KeyStr) == lkey)) {
+			if (ex.KeyRx != nil && stringsutil.MatchKeyRegex(ex.KeyRx, lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || exceptionKey(ex.KeyStr, foldCase) == lkey)) {
 				isException = true
 				break
 			}
@@ -730,6 +734,14 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 		}
 	}
 	return matches
+}
+
+// exceptionKey lower-cases an exception key when the collection folds case.
+func exceptionKey(key string, foldCase bool) string {
+	if foldCase {
+		return stringsutil.ToLower(key)
+	}
+	return key
 }
 
 // RemoveRuleTargetByID removes the VARIABLE:KEY from the rule ID.
