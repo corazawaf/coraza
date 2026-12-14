@@ -186,6 +186,13 @@ func (mr *MatchedRule) Context() context.Context {
 
 const maxSizeLogMessage = 280
 
+// maxExtraRuleDetails bounds how many matched values after the first are written to a log record.
+const maxExtraRuleDetails = 16
+
+func writeMatchesOmitted(log *strings.Builder, omitted int) {
+	fmt.Fprintf(log, "[matches_omitted %q]", strconv.Itoa(omitted))
+}
+
 func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchData) {
 	msg := matchData.Message()
 	data := matchData.Data()
@@ -201,7 +208,11 @@ func (mr MatchedRule) writeDetails(log *strings.Builder, matchData types.MatchDa
 	for _, t := range mr.Rule_.Tags() {
 		fmt.Fprintf(log, " [tag %q]", t)
 	}
-	fmt.Fprintf(log, " [hostname %q] [uri %q] [unique_id %q]", mr.ServerIPAddress_, mr.URI_, mr.TransactionID_)
+	uri := mr.URI_
+	if len(uri) > maxSizeLogMessage {
+		uri = uri[:maxSizeLogMessage]
+	}
+	fmt.Fprintf(log, " [hostname %q] [uri %q] [unique_id %q]", mr.ServerIPAddress_, uri, mr.TransactionID_)
 }
 
 func (mr MatchedRule) writeExtraRuleDetails(log *strings.Builder, matchData types.MatchData, n int) {
@@ -243,7 +254,11 @@ func (mr MatchedRule) matchData(log *strings.Builder, matchData types.MatchData)
 // using the legacy Modsecurity syntax
 func (mr MatchedRule) AuditLog() string {
 	log := &strings.Builder{}
-	for _, matchData := range mr.MatchedDatas_ {
+	for n, matchData := range mr.MatchedDatas_ {
+		if n > maxExtraRuleDetails {
+			writeMatchesOmitted(log, len(mr.MatchedDatas_)-n)
+			break
+		}
 		fmt.Fprintf(log, "[client %q] ", mr.ClientIPAddress_)
 		if mr.Disruptive_ {
 			writeDisruptiveActionSpecificLog(log, mr)
@@ -279,17 +294,25 @@ func (mr MatchedRule) ErrorLog() string {
 	} else {
 		log.WriteString("Coraza: Warning. ")
 	}
-	log.WriteString(msg)
+	// Escape like the quoted fields so request data cannot end the line or forge a field.
+	quoted := strconv.Quote(msg)
+	log.WriteString(quoted[1 : len(quoted)-1])
 	log.WriteString(" ")
 	mr.writeDetails(log, matchData)
 
+	extraDetails := 0
 	for n, matchData := range mr.MatchedDatas_ {
 		if n == 0 {
 			// Skipping first matchData, it has been just added to the log
 			continue
 		}
 		if matchData.Message() != "" || matchData.Data() != "" {
+			if extraDetails == maxExtraRuleDetails {
+				writeMatchesOmitted(log, len(mr.MatchedDatas_)-n)
+				break
+			}
 			mr.writeExtraRuleDetails(log, matchData, n)
+			extraDetails++
 		}
 	}
 
