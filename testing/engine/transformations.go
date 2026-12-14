@@ -166,6 +166,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// a stray 0xA0 byte is whitespace
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=eval%A0(1)",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{780},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -197,6 +208,8 @@ SecRule ARGS:q "@rx (?i)union\s*select" "id:809, phase:1, pass, log, t:none, t:r
 SecRule ARGS:q "@rx (?i)union\s*select" "id:786, phase:1, log, t:none, t:removeComments"
 
 SecRule ARGS:q "@rx (?i)union\s*select" "id:810, phase:1, pass, log, t:none, t:removeComments"
+
+SecRule ARGS:q "@rx ^eval\(" "id:780, phase:1, log, t:none, t:removeWhitespace"
 `,
 })
 
