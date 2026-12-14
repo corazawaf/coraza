@@ -28,6 +28,10 @@ import (
 // Path to JSON Schema file (relative to configured root filesystem).
 // Only JSON Schema format (.json) is currently supported.
 //
+// A document with more values (members and items, at any depth) than SecArgumentsLimit
+// is a violation. The limit is read when the rule is parsed, so SecArgumentsLimit must
+// come before the rule.
+//
 // Returns:
 // true if JSON validation fails (violation), false if JSON is valid or no data to validate
 //
@@ -41,6 +45,8 @@ import (
 // ```
 type validateSchema struct {
 	jsonSchema *jsonschema.Schema
+	// maxValues bounds the values in a validated document.
+	maxValues int
 }
 
 var _ plugintypes.Operator = (*validateSchema)(nil)
@@ -88,8 +94,16 @@ func NewValidateSchema(options plugintypes.OperatorOptions) (plugintypes.Operato
 		return nil, err
 	}
 
+	// The schema library is super-linear in the width of a document, so the
+	// values are bounded by SecArgumentsLimit when the parser provides it.
+	maxValues := maxSchemaValues
+	if options.ArgumentLimit > 0 {
+		maxValues = options.ArgumentLimit
+	}
+
 	return &validateSchema{
 		jsonSchema: schema.(*jsonschema.Schema),
+		maxValues:  maxValues,
 	}, nil
 }
 
@@ -124,7 +138,7 @@ func (o *validateSchema) Evaluate(tx plugintypes.TransactionState, data string) 
 		// If we found data in TX, validate it
 		if bodyData != "" {
 			// Return true if validation fails (violation)
-			return !o.isValidJSON(bodyData)
+			return !o.isValidJSON(tx, bodyData)
 		}
 	}
 
@@ -133,11 +147,11 @@ func (o *validateSchema) Evaluate(tx plugintypes.TransactionState, data string) 
 		return false
 	}
 
-	return !o.isValidJSON(data)
+	return !o.isValidJSON(tx, data)
 }
 
-// isValidJSON performs comprehensive JSON Schema validation
-func (o *validateSchema) isValidJSON(data string) bool {
+// isValidJSON performs comprehensive JSON Schema validation. tx may be nil.
+func (o *validateSchema) isValidJSON(tx plugintypes.TransactionState, data string) bool {
 	// Return true for basic validity if no schema validator is available
 	if o.jsonSchema == nil {
 		return true
@@ -146,6 +160,15 @@ func (o *validateSchema) isValidJSON(data string) bool {
 	// Check basic JSON syntax
 	var js any
 	if err := json.Unmarshal([]byte(data), &js); err != nil {
+		return false
+	}
+
+	// Refuse documents too wide to validate in bounded time and memory.
+	if tooManyValues(js, o.maxValues) {
+		if tx != nil {
+			tx.DebugLogger().Debug().Int("limit", o.maxValues).
+				Msg("@validateSchema refused a document with more values than the limit")
+		}
 		return false
 	}
 

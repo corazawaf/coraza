@@ -201,6 +201,7 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 	if rp.options.WAF != nil {
 		opts.Memoizer = rp.options.WAF.Memoizer()
 		opts.RxPreFilterEnabled = rp.options.WAF.RxPreFilterEnabled
+		opts.ArgumentLimit = rp.options.WAF.ArgumentLimit
 	}
 
 	if wd := rp.options.ParserConfig.WorkingDir; wd != "" {
