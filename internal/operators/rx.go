@@ -22,7 +22,7 @@ import (
 
 // Description:
 // Performs regular expression pattern matching using RE2 syntax. This is the default operator
-// if no @ prefix is specified. Supports capturing groups (up to 9) for use in rule actions.
+// if no @ prefix is specified. Supports capturing groups (up to 9, stored in TX:1 to TX:9) for use in rule actions.
 // By default enables dotall mode (?s) where . matches newlines for compatibility with ModSecurity.
 //
 // Arguments:
@@ -218,7 +218,7 @@ func (o *rx) Evaluate(tx plugintypes.TransactionState, value string) bool {
 		// match[2*i+1] is the end index for capture group i. Group 0 is
 		// the full match, groups 1..N are the parenthesized sub-expressions.
 		for i := 0; i < len(match)/2; i++ {
-			if i == 9 {
+			if i == 10 {
 				return true
 			}
 			// A negative start index means the group did not participate in the match
@@ -258,7 +258,7 @@ func (o *binaryRX) Evaluate(tx plugintypes.TransactionState, value string) bool 
 			return false
 		}
 		for i, c := range match {
-			if i == 9 {
+			if i == 10 {
 				return true
 			}
 			tx.CaptureField(i, c)
