@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-14 (expected)
 - **Version:** unreleased (post-v3.9.0)
-- **PR:** [#NNNN](https://github.com/corazawaf/coraza/pull/NNNN)
+- **PR:** [#1899](https://github.com/corazawaf/coraza/pull/1899)
 - **Issue(s):** [#1895](https://github.com/corazawaf/coraza/issues/1895)
 - **Deciders:** @GeunYeongii
 - **Category:** Feature
