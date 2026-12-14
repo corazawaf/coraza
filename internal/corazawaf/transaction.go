@@ -573,11 +573,11 @@ func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
 	if match.NameAs_ != variables.Unknown {
 		named = match.NameAs_
 	}
-	var varName string
-	if match.Key_ != "" {
-		varName = named.Name() + ":" + match.Key_
-	} else {
-		varName = named.Name()
+	varName := named.Name()
+	// An element of a collection is COLLECTION:key even when its key is empty.
+	// Only a keyless variable and the count of a collection have no colon.
+	if match.Key_ != "" || (named.CanBeSelected() && !match.Count_) {
+		varName += ":" + match.Key_
 	}
 	// Array of values
 	matchedVars := tx.variables.matchedVars
@@ -682,6 +682,9 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	case rv.KeyRx != nil:
 		if m, ok := col.(collection.Keyed); ok {
 			matches = m.FindRegex(rv.KeyRx)
+			if rv.Variable == variables.RequestHeaders && !rv.Count {
+				matches = append(matches, tx.variables.requestHeadersJoined.FindRegex(rv.KeyRx)...)
+			}
 		} else {
 			// This should probably never happen, selectability is checked at parsing time
 			tx.debugLogger.Error().Str("collection", rv.Variable.Name()).Msg("attempted to use regex with non-selectable collection")
@@ -689,12 +692,18 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	case rv.KeyStr != "":
 		if m, ok := col.(collection.Keyed); ok {
 			matches = m.FindString(rv.KeyStr)
+			if rv.Variable == variables.RequestHeaders && !rv.Count {
+				matches = append(matches, tx.variables.requestHeadersJoined.FindString(rv.KeyStr)...)
+			}
 		} else {
 			// This should probably never happen, selectability is checked at parsing time
 			tx.debugLogger.Error().Str("collection", rv.Variable.Name()).Msg("attempted to use string with non-selectable collection")
 		}
 	default:
 		matches = col.FindAll()
+		if rv.Variable == variables.RequestHeaders && !rv.Count {
+			matches = append(matches, tx.variables.requestHeadersJoined.FindAll()...)
+		}
 	}
 
 	// in the most common scenario filteredMatches length will be
@@ -979,6 +988,11 @@ func (tx *Transaction) ProcessRequestHeaders() *types.Interruption {
 		return tx.interruption
 	}
 
+	// A backend may join repeated lines with a comma; rules also see that value.
+	tx.variables.requestHeaders.EachRepeated(func(key string, values []string) {
+		tx.variables.requestHeadersJoined.Add(key, strings.Join(values, ", "))
+	})
+
 	tx.WAF.Rules.Eval(types.PhaseRequestHeaders, tx)
 	return tx.interruption
 }
@@ -1161,6 +1175,13 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		}
 		return nil, nil
 	}
+
+	// Header lines ("name: value\n"), the blank separator and the buffered body.
+	fullRequestLength := int64(len("\n\n")) + tx.requestBodyBuffer.length
+	for _, h := range tx.variables.requestHeaders.FindAll() {
+		fullRequestLength += int64(len(h.Key()) + len(": ") + len(h.Value()) + len("\n"))
+	}
+	tx.variables.fullRequestLength.Set(strconv.FormatInt(fullRequestLength, 10))
 
 	// we won't process empty request bodies or disabled RequestBodyAccess
 	if !tx.RequestBodyAccess || tx.requestBodyBuffer.length == 0 {
@@ -1951,6 +1972,7 @@ type TransactionVariables struct {
 	requestFilename              *collections.Single
 	requestHeaders               *collections.NamedCollection
 	requestHeadersNames          collection.Keyed
+	requestHeadersJoined         *collections.Map
 	requestLine                  *collections.Single
 	requestMethod                *collections.Single
 	requestProtocol              *collections.Single
@@ -2053,6 +2075,7 @@ func NewTransactionVariables() *TransactionVariables {
 	v.requestCookiesNames = v.requestCookies.Names(variables.RequestCookiesNames)
 	v.requestHeaders = collections.NewNamedCollection(variables.RequestHeaders)
 	v.requestHeadersNames = v.requestHeaders.Names(variables.RequestHeadersNames)
+	v.requestHeadersJoined = collections.NewMap(variables.RequestHeaders)
 	v.responseHeaders = collections.NewNamedCollection(variables.ResponseHeaders)
 	v.responseHeadersNames = v.responseHeaders.Names(variables.ResponseHeadersNames)
 	v.resBodyProcessor = collections.NewSingle(variables.ResBodyProcessor)
@@ -2729,6 +2752,7 @@ type resettable interface {
 func (v *TransactionVariables) reset() {
 	v.operatorCache = nil
 	v.transformationCacheBytes = 0
+	v.requestHeadersJoined.Reset()
 	v.All(func(_ variables.RuleVariable, col collection.Collection) bool {
 		if r, ok := col.(resettable); ok {
 			r.Reset()

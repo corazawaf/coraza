@@ -59,7 +59,6 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 	case variables.FilesCombinedSize:
 		return types.PhaseRequestBody
 	case variables.FullRequestLength:
-		// Not populated by Coraza
 		return types.PhaseRequestBody
 	case variables.InboundDataError:
 		// Not populated by Coraza

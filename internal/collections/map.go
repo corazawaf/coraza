@@ -263,6 +263,21 @@ func (c *Map) AddAlias(key string, value string) {
 	c.aliases[key] = append(c.aliases[key], aVal)
 }
 
+// EachRepeated calls f for every key that holds more than one value, with the
+// key as first stored and the values in order. Nothing is allocated otherwise.
+func (c *Map) EachRepeated(f func(key string, values []string)) {
+	for _, data := range c.data {
+		if len(data) < 2 {
+			continue
+		}
+		values := make([]string, len(data))
+		for i, d := range data {
+			values[i] = d.value
+		}
+		f(data[0].key, values)
+	}
+}
+
 // Sets the value of a key with the array of strings passed. If the key already exists, it will be overwritten.
 func (c *Map) Set(key string, values []string) {
 	originalKey := key
