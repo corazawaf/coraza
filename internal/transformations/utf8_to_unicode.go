@@ -36,8 +36,16 @@ func doUTF8ToUnicode(input string, pos int) string {
 	res := make([]byte, pos, len(input))
 	copy(res, input[0:pos])
 
-	for _, c := range input[pos:] {
-		if c < utf8.RuneSelf {
+	for i := pos; i < len(input); {
+		c, size := utf8.DecodeRuneInString(input[i:])
+		if c == utf8.RuneError && size == 1 {
+			// Overlong form: use the value it encodes.
+			if oc, osize := decodeOverlong(input[i:]); osize > 0 {
+				c, size = oc, osize
+			}
+		}
+		i += size
+		if c < utf8.RuneSelf && size == 1 {
 			res = append(res, byte(c))
 			continue
 		}
@@ -51,6 +59,32 @@ func doUTF8ToUnicode(input string, pos int) string {
 	}
 
 	return strings.WrapUnsafe(res)
+}
+
+// decodeOverlong decodes an overlong two-, three- or four-byte sequence at
+// the start of s, one that encodes a value a shorter form could hold. It
+// returns a size of 0 when s does not start with one.
+func decodeOverlong(s string) (rune, int) {
+	cont := func(n int) bool {
+		if len(s) < n {
+			return false
+		}
+		for k := 1; k < n; k++ {
+			if s[k]&0xc0 != 0x80 {
+				return false
+			}
+		}
+		return true
+	}
+	switch {
+	case (s[0] == 0xc0 || s[0] == 0xc1) && cont(2):
+		return rune(s[0]&0x1f)<<6 | rune(s[1]&0x3f), 2
+	case s[0] == 0xe0 && len(s) > 1 && s[1] < 0xa0 && cont(3):
+		return rune(s[1]&0x3f)<<6 | rune(s[2]&0x3f), 3
+	case s[0] == 0xf0 && len(s) > 1 && s[1] < 0x90 && cont(4):
+		return rune(s[1]&0x3f)<<12 | rune(s[2]&0x3f)<<6 | rune(s[3]&0x3f), 4
+	}
+	return 0, 0
 }
 
 func numHexDigits(c rune) int {

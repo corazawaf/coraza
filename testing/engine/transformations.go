@@ -177,6 +177,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// overlong slash (C0 AF) still reaches the path rule
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=..%c0%af",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{790},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -210,6 +221,8 @@ SecRule ARGS:q "@rx (?i)union\s*select" "id:786, phase:1, log, t:none, t:removeC
 SecRule ARGS:q "@rx (?i)union\s*select" "id:810, phase:1, pass, log, t:none, t:removeComments"
 
 SecRule ARGS:q "@rx ^eval\(" "id:780, phase:1, log, t:none, t:removeWhitespace"
+
+SecRule ARGS:q "@contains ../" "id:790, phase:1, log, t:none, t:utf8toUnicode, t:urlDecodeUni"
 `,
 })
 
