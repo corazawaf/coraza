@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -38,7 +39,7 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 	var in *types.Interruption
 	// There is no socket access in the request object, so we neither know the server client nor port.
 	tx.ProcessConnection(client, cport, "", 0)
-	tx.ProcessURI(req.URL.String(), req.Method, req.Proto)
+	tx.ProcessURI(requestURI(req.URL), req.Method, req.Proto)
 	for k, vr := range req.Header {
 		for _, v := range vr {
 			tx.AddRequestHeader(k, v)
@@ -170,4 +171,31 @@ func obtainStatusCodeFromInterruptionOrDefault(it *types.Interruption, defaultSt
 		return statusCode
 	}
 	return defaultStatusCode
+}
+
+// requestURI returns the URL as String() writes it, but with the path as received
+// (RawPath) when it is a valid encoding of Path, so client escapes are not rewritten.
+func requestURI(u *url.URL) string {
+	if u.Opaque != "" || u.RawPath == "" || u.RawPath == u.EscapedPath() || unescapedPath(u.RawPath) != u.Path {
+		return u.String()
+	}
+	c := *u
+	c.RawPath = ""
+	c.Path = ""
+	// A raw '#' stays escaped as in String(), because ProcessURI cuts at '#'.
+	rest := strings.ReplaceAll(u.RawPath, "#", "%23")
+	s := c.String()
+	// c.String() holds the URL without its path: insert the path before the query.
+	if i := strings.IndexByte(s, '?'); i != -1 {
+		return s[:i] + rest + s[i:]
+	}
+	return s + rest
+}
+
+func unescapedPath(raw string) string {
+	p, err := url.PathUnescape(raw)
+	if err != nil {
+		return ""
+	}
+	return p
 }

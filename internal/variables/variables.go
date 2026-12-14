@@ -223,9 +223,9 @@ const (
 	// SecRule REQUEST_PROTOCOL "!^HTTP/(0\.9|1\.0|1\.1)$" "id:51,t:none,deny,log,msg:'Suspicious HTTP protocol version used'"
 	// ```
 	RequestProtocol
-	// Description: Holds the full request URL including the query string data. It is the
-	// parsed and normalized form of REQUEST_URI_RAW: fragments are stripped and the URL is
-	// reconstructed from the parsed components. If parsing fails, the raw URI is used as-is.
+	// Description: Holds the full request URL including the query string data. It is
+	// REQUEST_URI_RAW with the fragment stripped: path and query are kept as received,
+	// neither URL-decoded nor re-encoded.
 	// ---
 	// ```seclang
 	// SecRule REQUEST_URI "attack" "phase:1,id:52,t:none,t:urlDecode,t:lowercase,t:normalizePath,deny"

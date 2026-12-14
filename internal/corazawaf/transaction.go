@@ -893,7 +893,8 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		}
 	} else {
 		tx.ExtractGetArguments(parsedURL.RawQuery)
-		tx.variables.requestURI.Set(parsedURL.String())
+		// Keep the target as received: String() re-encodes the path when one byte needs escaping.
+		tx.variables.requestURI.Set(uri)
 		path = parsedURL.Path
 		query = parsedURL.RawQuery
 	}
