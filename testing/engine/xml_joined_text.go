@@ -38,10 +38,46 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "words cut by a comment or CDATA at a space",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/",
+							Method: "POST",
+							Headers: map[string]string{
+								"content-type": "application/xml",
+							},
+							Data: `<post><comment>union <!--x-->select</comment></post>`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{810},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/",
+							Method: "POST",
+							Headers: map[string]string{
+								"content-type": "application/xml",
+							},
+							Data: `<post><comment>union <![CDATA[select]]></comment></post>`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{810},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRequestBodyAccess On
 SecRule REQUEST_HEADERS:content-type "application/xml" "id:808,phase:1,pass,nolog,ctl:requestBodyProcessor=XML"
 SecRule XML:/* "<script>alert" "id:809,phase:2,pass,log"
+SecRule XML:/* "union select" "id:810,phase:2,pass,log"
 `,
 })

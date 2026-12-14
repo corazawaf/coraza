@@ -115,6 +115,24 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 	var subsetErr error
 	// Token does not check the document shape: track the root and text outside it.
 	var sawRoot, textOutside bool
+	// text and tokens hold the text node being read; the decoder splits it at
+	// CDATA sections, comments and processing instructions.
+	var text strings.Builder
+	var tokens int
+	flushText := func() {
+		// A node cut by comments, CDATA or processing instructions is also stored
+		// joined, and TrimSpace drops a leading line break that can be a command
+		// separator, so such a node is also stored as the application receives it.
+		j := strings.TrimRightFunc(text.String(), unicode.IsSpace)
+		lead := j[:len(j)-len(strings.TrimLeftFunc(j, unicode.IsSpace))]
+		if j != "" && strings.TrimSpace(j) != "" &&
+			(tokens > 1 || strings.ContainsAny(lead, "\r\n")) &&
+			(len(content) == 0 || content[len(content)-1] != j) {
+			content = append(content, j)
+		}
+		text.Reset()
+		tokens = 0
+	}
 	for {
 		token, err := dec.Token()
 		if err != nil && err != io.EOF && (!cutByLimit || !isUnexpectedEOFXMLSyntaxError(err)) {
@@ -131,6 +149,7 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 				}
 			}
 		case xml.StartElement:
+			flushText()
 			sawRoot = true
 			open = append(open, &ownText{})
 			depth++
@@ -141,14 +160,19 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 				attrs = append(attrs, attr.Value)
 			}
 		case xml.EndElement:
+			flushText()
 			if n := len(open); n > 0 {
 				if o := open[n-1]; o.pieces > 1 && o.tight {
-					content = append(content, strings.TrimSpace(o.sb.String()))
+					if s := strings.TrimSpace(o.sb.String()); content[len(content)-1] != s {
+						content = append(content, s)
+					}
 				}
 				open = open[:n-1]
 			}
 			depth--
 		case xml.CharData:
+			text.Write(tok)
+			tokens++
 			c := strings.TrimSpace(string(tok))
 			if c != "" {
 				content = append(content, c)
@@ -179,6 +203,7 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 			}
 		}
 	}
+	flushText()
 	if subsetErr != nil {
 		return attrs, content, subsetErr
 	}
