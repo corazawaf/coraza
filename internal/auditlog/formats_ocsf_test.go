@@ -20,6 +20,8 @@ import (
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
+func init() { sensorFormatters["ocsf"] = &ocsfFormatter{} }
+
 func TestOCSFFormatter(t *testing.T) {
 	for _, al := range createAuditLogs() {
 		f := &ocsfFormatter{}
