@@ -617,16 +617,27 @@ func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
 	if match.NameAs_ != variables.Unknown {
 		named = match.NameAs_
 	}
-	varName := named.Name()
+	name := named.Name()
 	// An element of a collection is COLLECTION:key even when its key is empty.
 	// Only a keyless variable and the count of a collection have no colon.
-	if match.Key_ != "" || (named.CanBeSelected() && !match.Count_) {
-		varName += ":" + match.Key_
-	}
+	hasColon := match.Key_ != "" || (named.CanBeSelected() && !match.Count_)
+
 	// Array of values
 	matchedVars := tx.variables.matchedVars
 	// Last key
 	matchedVarName := tx.variables.matchedVarName
+
+	varName := name
+	if hasColon {
+		// Reuse the previous name when it is the same variable and key, so
+		// many matches of one long key do not each keep their own copy.
+		if prev := matchedVarName.Get(); len(prev) == len(name)+1+len(match.Key_) &&
+			prev[:len(name)] == name && prev[len(name)] == ':' && prev[len(name)+1:] == match.Key_ {
+			varName = prev
+		} else {
+			varName = name + ":" + match.Key_
+		}
+	}
 	matchedVarName.Reset()
 
 	matchedVars.Add(varName, match.Value_)
