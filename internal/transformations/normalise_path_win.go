@@ -130,6 +130,7 @@ func stripWindowsTrailingDotsAndSpaces(data string) string {
 	buf.Grow(len(data))
 	start := 0
 	wroteAny := false
+	lead := false
 	for i := 0; i <= len(data); i++ {
 		if i != len(data) && data[i] != '/' {
 			continue
@@ -144,12 +145,18 @@ func stripWindowsTrailingDotsAndSpaces(data string) string {
 				// uniformly dots that isAllDots caught it, e.g. " "):
 				// Windows drops it rather than resolving to an empty
 				// component, which would otherwise surface as "//".
+				// A blank first or last part still leaves its slash.
+				if i != len(data) && !wroteAny {
+					lead = true
+				} else if i == len(data) && (wroteAny || lead) {
+					buf.WriteByte('/')
+				}
 				continue
 			}
 			seg = trimmed
 		}
 
-		if wroteAny {
+		if wroteAny || lead {
 			buf.WriteByte('/')
 		}
 		buf.WriteString(seg)

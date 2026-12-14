@@ -122,6 +122,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// a blank first part keeps its slash
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=%20/tmp/x",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{803},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -145,6 +156,8 @@ SecRule ARGS:q "@rx \xbc$" "id:791, phase:1, log, t:none, t:lowercase"
 SecRule ARGS:f "@contains .ssh/" "id:783, phase:1, log, t:none, t:normalizePathWin"
 
 SecRule ARGS:q "@contains ../" "id:802, phase:1, pass, log, t:none, t:normalizePathWin"
+
+SecRule ARGS:q "@beginsWith /tmp/" "id:803, phase:1, pass, log, t:none, t:normalizePathWin"
 `,
 })
 
