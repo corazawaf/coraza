@@ -110,6 +110,12 @@ func (c *NamedCollectionNames) FindRegex(key *regexp.Regexp) []types.MatchData {
 			matched = append(matched, data)
 		}
 	}
+	for k, data := range c.collection.aliases {
+		if key.MatchString(k) {
+			n += len(data)
+			matched = append(matched, data)
+		}
+	}
 	if n == 0 {
 		return nil
 	}
@@ -131,8 +137,11 @@ func (c *NamedCollectionNames) FindRegex(key *regexp.Regexp) []types.MatchData {
 }
 
 func (c *NamedCollectionNames) FindString(key string) []types.MatchData {
-	data, ok := c.collection.data[key]
-	if !ok || len(data) == 0 {
+	data := c.collection.data[key]
+	if al := c.collection.aliases[key]; len(al) > 0 {
+		data = append(data[:len(data):len(data)], al...)
+	}
+	if len(data) == 0 {
 		return nil
 	}
 	buf := make([]corazarules.MatchData, len(data))
@@ -161,21 +170,26 @@ func (c *NamedCollectionNames) FindAll() []types.MatchData {
 	for _, data := range c.collection.data {
 		n += len(data)
 	}
+	for _, data := range c.collection.aliases {
+		n += len(data)
+	}
 	if n == 0 {
 		return nil
 	}
 	buf := make([]corazarules.MatchData, n)
 	res := make([]types.MatchData, n)
 	i := 0
-	for _, data := range c.collection.data {
-		for _, d := range data {
-			buf[i] = corazarules.MatchData{
-				Variable_: c.variable,
-				Key_:      d.key,
-				Value_:    d.key,
+	for _, m := range []map[string][]keyValue{c.collection.data, c.collection.aliases} {
+		for _, data := range m {
+			for _, d := range data {
+				buf[i] = corazarules.MatchData{
+					Variable_: c.variable,
+					Key_:      d.key,
+					Value_:    d.key,
+				}
+				res[i] = &buf[i]
+				i++
 			}
-			res[i] = &buf[i]
-			i++
 		}
 	}
 	return res

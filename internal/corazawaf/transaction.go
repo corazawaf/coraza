@@ -807,6 +807,7 @@ func (tx *Transaction) AddGetRequestArgument(key string, value string) {
 		return
 	}
 	tx.variables.argsGet.Add(key, value)
+	addPHPAlias(tx.variables.argsGet, key, value)
 }
 
 // AddPostRequestArgument
@@ -817,6 +818,14 @@ func (tx *Transaction) AddPostRequestArgument(key string, value string) {
 		return
 	}
 	tx.variables.argsPost.Add(key, value)
+	addPHPAlias(tx.variables.argsPost, key, value)
+}
+
+// addPHPAlias also files the pair under the name a PHP backend would use.
+func addPHPAlias(c *collections.NamedCollection, key, value string) {
+	if alias := urlutil.PHPName(key); alias != "" && alias != key {
+		c.AddAlias(alias, value)
+	}
 }
 
 // AddPathRequestArgument
