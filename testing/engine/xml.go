@@ -87,7 +87,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 							Headers: map[string]string{
 								"content-type": "application/xml",
 							},
-							Data: strings.Repeat("<a>", 1024),
+							Data: strings.Repeat("<a>", 1024) + strings.Repeat("</a>", 1024),
 						},
 						Output: profile.ExpectedOutput{
 							NonTriggeredRules: []int{200002},

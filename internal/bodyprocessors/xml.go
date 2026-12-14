@@ -23,7 +23,9 @@ type xmlBodyProcessor struct {
 var errNotXMLDocument = errors.New("body is not an XML document")
 
 func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
-	values, contents, err := readXMLDepth(reader, options.RequestBodyRecursionLimit)
+	// Only a body cut by SecRequestBodyLimit under ProcessPartial
+	// (INBOUND_DATA_ERROR=1) may end before the document does.
+	values, contents, err := readXMLCut(reader, options.RequestBodyRecursionLimit, v.InboundDataError().Get() == "1")
 	if err != nil && !errors.Is(err, errNotXMLDocument) {
 		return err
 	}
@@ -41,18 +43,19 @@ func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Transac
 // readXML returns the attribute values as encoding/xml reads them and, when a value holds
 // tab, CR or LF, the values as XML 1.0 3.3.3 reads them (white space becomes one space).
 func readXML(reader io.Reader) ([]string, []string, error) {
-	return readXMLDepth(reader, 0)
+	return readXMLCut(reader, 0, true)
 }
 
-// readXMLDepth fails once more than maxDepth elements are open at once.
-// A maxDepth of zero or less means no limit.
-func readXMLDepth(reader io.Reader, maxDepth int) ([]string, []string, error) {
+// readXMLCut fails once more than maxDepth elements are open at once (a maxDepth
+// of zero or less means no limit). An early end of input is accepted only when
+// cutByLimit is set, as the decoder drops the token it was reading at that point.
+func readXMLCut(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []string, error) {
 	var raw bytes.Buffer
-	attrs, content, err := decodeXML(io.TeeReader(reader, &raw), maxDepth)
+	attrs, content, err := decodeXML(io.TeeReader(reader, &raw), maxDepth, cutByLimit)
 	if err != nil || !slices.ContainsFunc(attrs, func(v string) bool { return strings.ContainsAny(v, "\t\r\n") }) {
 		return attrs, content, err
 	}
-	normalized, _, err := decodeXML(&normalizeSpaceReader{r: &raw}, maxDepth)
+	normalized, _, err := decodeXML(&normalizeSpaceReader{r: &raw}, maxDepth, cutByLimit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -92,7 +95,7 @@ func (n *normalizeSpaceReader) Read(p []byte) (int, error) {
 	}
 }
 
-func decodeXML(reader io.Reader, maxDepth int) ([]string, []string, error) {
+func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []string, error) {
 	depth := 0
 	var attrs []string
 	var content []string
@@ -109,14 +112,12 @@ func decodeXML(reader io.Reader, maxDepth int) ([]string, []string, error) {
 	dec.Strict = false
 	dec.AutoClose = xml.HTMLAutoClose
 	dec.Entity = xml.HTMLEntity
-	sawElement := false
 	var subsetErr error
 	// Token does not check the document shape: track the root and text outside it.
 	var sawRoot, textOutside bool
 	for {
 		token, err := dec.Token()
-		// Before the root element a cut body is a prolog the decoder could not delimit.
-		if err != nil && err != io.EOF && (!sawElement || !isUnexpectedEOFXMLSyntaxError(err)) {
+		if err != nil && err != io.EOF && (!cutByLimit || !isUnexpectedEOFXMLSyntaxError(err)) {
 			return nil, nil, err
 		}
 		if token == nil {
@@ -130,7 +131,6 @@ func decodeXML(reader io.Reader, maxDepth int) ([]string, []string, error) {
 				}
 			}
 		case xml.StartElement:
-			sawElement = true
 			sawRoot = true
 			open = append(open, &ownText{})
 			depth++
