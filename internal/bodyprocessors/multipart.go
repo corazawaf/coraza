@@ -4,6 +4,7 @@
 package bodyprocessors
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -46,7 +47,14 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	counter := &boundaryCounter{r: reader, marker: []byte("--" + boundary)}
 	lines := newPartHeaderLineChecker(counter, boundary)
 	endings := newLineEndings(lines, boundary)
-	mr := multipart.NewReader(endings, boundary)
+	scanner := newHeaderFoldingScanner(endings, boundary)
+	// A folded part header is read differently by other parsers: flag it.
+	defer func() {
+		if scanner.folded {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+		}
+	}()
+	mr := multipart.NewReader(scanner, boundary)
 	parts := 0
 	totalSize := int64(0)
 	filesCol := v.Files()
@@ -61,6 +69,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	multipartFilenameLanguageCol := v.MultipartFilenameLanguage()
 	multipartNameCol := v.MultipartName()
 	argsStored := 0
+	tempWriter := bufio.NewWriterSize(nil, 4096)
 	for {
 		// NextRawPart keeps the transfer-encoding header and the bytes as sent.
 		p, err := mr.NextRawPart()
@@ -173,7 +182,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 					v.MultipartStrictError().(*collections.Single).Set("1")
 					return err
 				}
-				sz, err := io.Copy(temp, p)
+				sz, err := copyBuffered(tempWriter, temp, p)
 				if cerr := temp.Close(); cerr != nil && err == nil {
 					err = cerr
 				}
@@ -968,4 +977,15 @@ func substringBoundary(contentType string) string {
 	}
 	// White space before the next parameter is not part of the value for any parser.
 	return strings.TrimRight(value, " \t")
+}
+
+// copyBuffered copies src to dst through bw so that many tiny reads become few
+// writes. The wrapper hides dst's ReadFrom, which would bypass the buffer.
+func copyBuffered(bw *bufio.Writer, dst io.Writer, src io.Reader) (int64, error) {
+	bw.Reset(struct{ io.Writer }{dst})
+	n, err := io.Copy(bw, src)
+	if ferr := bw.Flush(); ferr != nil && err == nil {
+		err = ferr
+	}
+	return n, err
 }
