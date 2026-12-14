@@ -701,19 +701,30 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 	if multiphaseEvaluation && !iscount {
 		// Splitting Args variable into ArgsGet and ArgsPost
 		if v == variables.Args {
-			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsGet, variables.Args, key, re, iscount))
-			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsPost, variables.Args, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsGet, variables.Args, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsPost, variables.Args, key, re, iscount))
 			return nil
 		}
 		// Splitting ArgsNames variable into ArgsGetNames and ArgsPostNames
 		if v == variables.ArgsNames {
-			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsGetNames, variables.ArgsNames, key, re, iscount))
-			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsPostNames, variables.ArgsNames, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsGetNames, variables.ArgsNames, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsPostNames, variables.ArgsNames, key, re, iscount))
 			return nil
 		}
 	}
-	r.variables = append(r.variables, newRuleVariableParams(v, key, re, iscount))
+	r.appendVariable(newRuleVariableParams(v, key, re, iscount))
 	return nil
+}
+
+// appendVariable adds the variable and infers the earliest phase it may be evaluated in,
+// so targets added to stored rules (SecRuleUpdateTarget*) are covered too.
+func (r *Rule) appendVariable(rv ruleVariableParams) {
+	r.variables = append(r.variables, rv)
+	if min := minPhase(rv.Variable); min != types.PhaseUnknown {
+		r.set(min)
+	} else {
+		r.withPhaseUnknownVariable = true
+	}
 }
 
 // needToSplitConcatenatedVariable returns true if the variable v is Args or ArgsNames and the
