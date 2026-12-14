@@ -141,6 +141,7 @@ func WrapHandler(waf coraza.WAF, h http.Handler) http.Handler {
 			tx.DebugLogger().Error().Err(err).Msg("Failed to process request")
 			return
 		} else if it != nil {
+			setInterruptionHeaders(w.Header(), it)
 			w.WriteHeader(obtainStatusCodeFromInterruptionOrDefault(it, http.StatusOK))
 			return
 		}
@@ -160,17 +161,36 @@ func WrapHandler(waf coraza.WAF, h http.Handler) http.Handler {
 }
 
 // obtainStatusCodeFromInterruptionOrDefault returns the desired status code derived from the interruption
-// on a "deny" action or a default value.
+// on a "deny", "drop" or "redirect" action or a default value.
 func obtainStatusCodeFromInterruptionOrDefault(it *types.Interruption, defaultStatusCode int) int {
-	if it.Action == "deny" {
+	switch it.Action {
+	case "deny", "drop":
 		statusCode := it.Status
 		if statusCode == 0 {
 			statusCode = 403
 		}
 
 		return statusCode
+	case "redirect":
+		statusCode := it.Status
+		if statusCode == 0 {
+			statusCode = 302
+		}
+
+		return statusCode
 	}
 	return defaultStatusCode
+}
+
+// setInterruptionHeaders sets Location for a redirect and asks for the connection
+// to be closed for a drop.
+func setInterruptionHeaders(h http.Header, it *types.Interruption) {
+	switch it.Action {
+	case "redirect":
+		h.Set("Location", it.Data)
+	case "drop":
+		h.Set("Connection", "close")
+	}
 }
 
 // requestURI returns the URL as String() writes it, but with the path as received

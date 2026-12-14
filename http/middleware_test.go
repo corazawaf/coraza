@@ -612,6 +612,22 @@ func TestObtainStatusCodeFromInterruptionOrDefault(t *testing.T) {
 			defaultCode:  204,
 			expectedCode: 204,
 		},
+		"action drop with no code": {
+			interruptionAction: "drop",
+			defaultCode:        200,
+			expectedCode:       403,
+		},
+		"action redirect with no code": {
+			interruptionAction: "redirect",
+			defaultCode:        200,
+			expectedCode:       302,
+		},
+		"action redirect with code": {
+			interruptionAction: "redirect",
+			interruptionCode:   301,
+			defaultCode:        200,
+			expectedCode:       301,
+		},
 	}
 
 	for name, tCase := range tCases {
@@ -722,6 +738,54 @@ func TestHandlerAPI(t *testing.T) {
 			_, err = io.ReadAll(res.Body)
 			if err != nil {
 				t.Fatalf("unexpected error while reading the body: %s", err.Error())
+			}
+		})
+	}
+}
+
+func TestInterruptionRedirectDrop(t *testing.T) {
+	const loc = "http://www.example.com/failed.html"
+	tCases := map[string]struct {
+		directives string
+		status     int
+		location   string
+		closeConn  bool
+	}{
+		"redirect phase 1":     {"SecRule REQUEST_URI \"@contains /\" \"id:1,phase:1,redirect:" + loc + "\"", 302, loc, false},
+		"redirect 301 phase 1": {"SecRule REQUEST_URI \"@contains /\" \"id:1,phase:1,status:301,redirect:" + loc + "\"", 301, loc, false},
+		"redirect phase 3":     {"SecRule RESPONSE_STATUS \"@eq 201\" \"id:1,phase:3,redirect:" + loc + "\"", 302, loc, false},
+		"drop phase 1":         {"SecRule REQUEST_URI \"@contains /\" \"id:1,phase:1,drop\"", 403, "", true},
+		"drop phase 4":         {"SecRule RESPONSE_BODY \"@contains hi\" \"id:1,phase:4,drop\"", 403, "", true},
+		"redirect phase 4 without body access": {"SecAction \"id:2,phase:1,pass,nolog,ctl:responseBodyAccess=Off\"\n" +
+			"SecRule RESPONSE_STATUS \"@eq 201\" \"id:1,phase:4,redirect:" + loc + "\"", 302, loc, false},
+	}
+	for name, tCase := range tCases {
+		t.Run(name, func(t *testing.T) {
+			waf, err := coraza.NewWAF(coraza.NewWAFConfig().
+				WithDirectives("SecRuleEngine On\nSecResponseBodyAccess On\nSecResponseBodyMimeType text/plain\n" + tCase.directives))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ts := httptest.NewServer(WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(201)
+				_, _ = w.Write([]byte("hi"))
+			})))
+			defer ts.Close()
+			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			res, err := client.Get(ts.URL + "/x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != tCase.status {
+				t.Errorf("status: want %d, have %d", tCase.status, res.StatusCode)
+			}
+			if have := res.Header.Get("Location"); have != tCase.location {
+				t.Errorf("location: want %q, have %q", tCase.location, have)
+			}
+			if res.Close != tCase.closeConn {
+				t.Errorf("connection close: want %v, have %v", tCase.closeConn, res.Close)
 			}
 		})
 	}
