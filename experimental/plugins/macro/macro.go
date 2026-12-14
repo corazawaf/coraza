@@ -10,6 +10,7 @@ import (
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
@@ -90,9 +91,17 @@ func lookupToken(tx plugintypes.TransactionState, token macroToken) (string, boo
 		if v, ok := col.GetFirst(token.key); ok {
 			return v, true
 		}
+		// No key given and no first value: fall back to the first member, if any.
+		if token.key == "" {
+			return firstMember(col)
+		}
 	case collection.Keyed:
 		if c := col.Get(token.key); len(c) > 0 {
 			return c[0], true
+		}
+		// No key given: use the first member of the collection.
+		if token.key == "" {
+			return firstMember(col)
 		}
 	case collection.Single:
 		return col.Get(), true
@@ -101,6 +110,20 @@ func lookupToken(tx plugintypes.TransactionState, token macroToken) (string, boo
 	default:
 		if c := col.FindAll(); len(c) > 0 {
 			return c[0].Value(), true
+		}
+	}
+	return "", false
+}
+
+// firstMember returns the first value of col. It avoids FindAll, which copies
+// every member, when the collection can give its first value directly.
+func firstMember(col any) (string, bool) {
+	switch c := col.(type) {
+	case interface{ First() (string, bool) }:
+		return c.First()
+	case interface{ FindAll() []types.MatchData }:
+		if all := c.FindAll(); len(all) > 0 {
+			return all[0].Value(), true
 		}
 	}
 	return "", false
@@ -137,7 +160,8 @@ func (m *macro) compile(input string) error {
 	for i := 0; i < l; i++ {
 		c := input[i]
 
-		if c == '%' && i+1 < l && input[i+1] == '{' {
+		// A macro starts at "%{" followed by more input; a trailing "%{" is text.
+		if !isMacro && c == '%' && i+2 < l && input[i+1] == '{' {
 			if currentToken.Len() > 0 {
 				m.tokens = append(m.tokens, macroToken{
 					text:     currentToken.String(),

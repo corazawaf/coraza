@@ -10,6 +10,7 @@ import (
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/internal/corazarules"
+	utils "github.com/corazawaf/coraza/v3/internal/strings"
 	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
@@ -67,7 +68,7 @@ func (c *Map) Get(key string) []string {
 		return nil
 	}
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	values := c.data[key]
 	if len(values) == 0 {
@@ -86,7 +87,7 @@ func (c *Map) GetFirst(key string) (string, bool) {
 		return "", false
 	}
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	values := c.data[key]
 	if len(values) == 0 {
@@ -95,10 +96,20 @@ func (c *Map) GetFirst(key string) (string, bool) {
 	return values[0].value, true
 }
 
+// First returns the first value in insertion order, without copying the others.
+func (c *Map) First() (string, bool) {
+	for _, k := range c.keys {
+		if values := c.data[k]; len(values) > 0 {
+			return values[0].value, true
+		}
+	}
+	return "", false
+}
+
 // CountValues returns how many values are stored under key, without copying them.
 func (c *Map) CountValues(key string) int {
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	return len(c.data[key])
 }
@@ -150,7 +161,7 @@ func (c *Map) FindString(key string) []types.MatchData {
 		return nil
 	}
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	e := c.data[key]
 	if al := c.aliases[key]; len(al) > 0 {
@@ -219,7 +230,7 @@ func (c *Map) Copy() *Map {
 func (c *Map) Add(key string, value string) {
 	aVal := keyValue{key: key, value: value}
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	c.addKey(key)
 	c.data[key] = append(c.data[key], aVal)
@@ -232,7 +243,7 @@ func (c *Map) Add(key string, value string) {
 func (c *Map) AddAlias(key string, value string) {
 	aVal := keyValue{key: key, value: value}
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	if c.aliases == nil {
 		c.aliases = map[string][]keyValue{}
@@ -244,7 +255,7 @@ func (c *Map) AddAlias(key string, value string) {
 func (c *Map) Set(key string, values []string) {
 	originalKey := key
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	dataSlice, exists := c.data[key]
 	if !exists {
@@ -274,7 +285,7 @@ func (c *Map) Set(key string, values []string) {
 func (c *Map) Append(key, rest string) {
 	k := key
 	if !c.isCaseSensitive {
-		k = strings.ToLower(key)
+		k = utils.ToLower(key)
 	}
 	cur := ""
 	if v := c.data[k]; len(v) > 0 {
@@ -299,7 +310,7 @@ func (c *Map) Append(key, rest string) {
 func (c *Map) SetIndex(key string, index int, value string) {
 	originalKey := key
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	values := c.data[key]
 	av := keyValue{key: originalKey, value: value}
@@ -324,7 +335,7 @@ func (c *Map) SetIndex(key string, index int, value string) {
 // Remove removes a key/value from the map.
 func (c *Map) Remove(key string) {
 	if !c.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	if len(c.data) == 0 {
 		return

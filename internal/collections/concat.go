@@ -81,6 +81,23 @@ func (c *ConcatKeyed) GetFirst(key string) (string, bool) {
 	return "", false
 }
 
+// First returns the first value of the first collection that has one, without
+// copying the others.
+func (c *ConcatKeyed) First() (string, bool) {
+	for _, m := range c.data {
+		if f, ok := m.(interface{ First() (string, bool) }); ok {
+			if v, found := f.First(); found {
+				return v, true
+			}
+			continue
+		}
+		if all := m.FindAll(); len(all) > 0 {
+			return all[0].Value(), true
+		}
+	}
+	return "", false
+}
+
 // FindRegex returns a slice of MatchData for the regex
 func (c *ConcatKeyed) FindRegex(key *regexp.Regexp) []types.MatchData {
 	var res []types.MatchData

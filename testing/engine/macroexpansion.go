@@ -45,6 +45,33 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "trailing opener stays text",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{306},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "keyless collection macro expands to a member",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?only=value",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{401},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecAction "id:1,pass,setvar:'tx.inbound_anomaly_score_threshold=5',setvar:'tx.blocking_paranoia_level=1'"
@@ -64,5 +91,11 @@ SecAction "id:302,phase:1,pass,log,msg:'json=%{JSON.a}'"
 SecRule ARGS_GET_NAMES "@streq %{ARGS_GET_NAMES.action}" "id:303,phase:1,log,pass"
 
 SecRule ARGS_GET "@streq %{ARGS_NAMES.action}" "id:304,phase:1,log,pass"
+
+SecAction "id:305,pass,nolog,setvar:'tx.openers=${ %{'"
+
+SecRule TX:openers "@rx ^\$\{ %\{$" "id:306,log,pass"
+
+SecRule ARGS:only "@streq %{ARGS}" "id:401,phase:1,log,pass"
 `,
 })

@@ -5,6 +5,7 @@ package operators
 
 import (
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,5 +71,25 @@ func TestStringOperatorsAnswersUnchanged(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A macro without a key reads the collection's first member; copying every
+// member for each value made @streq %{ARGS} on ARGS quadratic. Not a profile:
+// profiles cannot assert allocation counts.
+func TestKeylessMacroDoesNotCopyCollection(t *testing.T) {
+	tx := corazawaf.NewWAF().NewTransaction()
+	for i := 0; i < 1000; i++ {
+		tx.AddGetRequestArgument("a"+strconv.Itoa(i), "v")
+	}
+	op, err := newStrEq(plugintypes.OperatorOptions{Arguments: "%{ARGS}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !op.Evaluate(tx, "v") {
+		t.Fatal("want the first argument's value")
+	}
+	if n := testing.AllocsPerRun(10, func() { op.Evaluate(tx, "v") }); n != 0 {
+		t.Errorf("allocated %v times per value, want 0", n)
 	}
 }

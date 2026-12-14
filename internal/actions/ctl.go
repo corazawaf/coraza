@@ -451,7 +451,7 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 		}
 		colkey = ""
 	} else {
-		colkey = strings.ToLower(colkey)
+		colkey = utils.ToLower(colkey)
 	}
 	var act ctlFunctionType
 	switch action {
