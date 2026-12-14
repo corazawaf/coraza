@@ -177,3 +177,42 @@ SecRule ARGS:key2[] "@contains newValue" "id:11,phase:2,pass,setvar:'tx.macro_ex
 SecRule ARGS_POST:key2[name] "@contains PaYlOaD" "id:12,phase:2,pass,log,logdata:'Message from rule 12: %{MATCHED_VAR_NAME}, macro expansion: %{ARGS_POST.key2[name]}'"
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "coraza",
+		Description: "Test that counting ARGS and ARGS_NAMES covers query string and body together",
+		Enabled:     true,
+		Name:        "variables_args_count.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "args_count",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:     "/index.php?id=1&a=1",
+							Method:  "POST",
+							Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+							Data:    "id=2&b=1",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{20, 21, 22, 24},
+							NonTriggeredRules: []int{23, 25},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRequestBodyAccess On
+SecRule &ARGS "@gt 3" "id:20,phase:2,pass,log"
+SecRule &ARGS:id "@gt 1" "id:21,phase:2,pass,log"
+SecRule &ARGS_NAMES "@gt 3" "id:22,phase:2,pass,log"
+SecRule &ARGS:b "@eq 0" "id:23,phase:2,pass,log"
+SecRule &ARGS "@eq 4" "id:24,phase:2,pass,log,setvar:tx.hits=+1"
+SecRule TX:hits "@gt 1" "id:25,phase:3,pass,log"
+`,
+})

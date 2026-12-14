@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"sync"
 	"unsafe"
 
@@ -224,7 +225,16 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		// Same expansion for logdata, matching ModSecurity behavior for %{rule.logdata}.
 		ruleCol.SetIndex("logdata", 0, r.LogData.Expand(tx))
 	}
-	ruleCol.SetIndex("severity", 0, r.Severity_.String())
+	// RULE:severity is the number, absent without a severity action; a chain keeps its starter's value.
+	// The chain level tells the starter from its chained rules; ParentID_ is noID for the
+	// chained rules of a starter without an id too.
+	if chainLevel == chainLevelZero {
+		if r.Severity_ != types.RuleSeverityUnset {
+			ruleCol.SetIndex("severity", 0, strconv.Itoa(r.Severity_.Int()))
+		} else {
+			ruleCol.Remove("severity")
+		}
+	}
 	// SecMark and SecAction uses nil operator
 	if r.operator == nil {
 		logger.Debug().Msg("Forcing rule to match")
@@ -687,7 +697,8 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 		}
 	}
 
-	if multiphaseEvaluation {
+	// A count is one number over the whole collection, so it is not split.
+	if multiphaseEvaluation && !iscount {
 		// Splitting Args variable into ArgsGet and ArgsPost
 		if v == variables.Args {
 			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsGet, variables.Args, key, re, iscount))
