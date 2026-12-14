@@ -62,7 +62,7 @@ SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
      "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enforces strict validation for requests whose URI could not be parsed
-# (for example, because it contains raw control bytes). This mainly affects
+# (for example, because it contains raw control bytes, or a raw "#"). This mainly affects
 # non-net/http integrations, as net/http servers already reject such URIs
 # with a 400 response before Coraza ever sees them.
 # Even when URI_PARSE_ERROR is flagged, QUERY_STRING/ARGS_GET are still

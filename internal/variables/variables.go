@@ -230,8 +230,8 @@ const (
 	// ```
 	RequestProtocol
 	// Description: Holds the full request URL including the query string data. It is
-	// REQUEST_URI_RAW with the fragment stripped: path and query are kept as received,
-	// neither URL-decoded nor re-encoded.
+	// REQUEST_URI_RAW with a raw "#" stripped from the path only (the query, if any, is kept):
+	// path and query are otherwise kept as received, neither URL-decoded nor re-encoded.
 	// ---
 	// ```seclang
 	// SecRule REQUEST_URI "attack" "phase:1,id:52,t:none,t:urlDecode,t:lowercase,t:normalizePath,deny"
@@ -757,8 +757,9 @@ const (
 	// IP is kept for compatibility
 	IP
 	// URIParseError is set to 1 when the request URI could not be parsed by
-	// url.ParseRequestURI (e.g. it contains raw control bytes). QUERY_STRING
-	// and ARGS_GET are populated from a best-effort split on "?" in that case.
+	// url.ParseRequestURI (e.g. it contains raw control bytes) or contains a raw "#".
+	// QUERY_STRING and ARGS_GET are populated from a best-effort split on "?" in
+	// the first case, and keep everything after "?" in the second.
 	URIParseError
 	// ArgumentsLimitReached is set to 1 when the number of arguments
 	// exceeds the configured SecArgumentsLimit and arguments were dropped.
