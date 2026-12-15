@@ -112,6 +112,7 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 	// 1 = key
 	// 2 = inside regex
 	// 3 = inside xpath
+	// 4 = inside a key that starts with / and is not a regex
 	curr := 0
 	isNegation := false
 	isCount := false
@@ -121,6 +122,11 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 	isquoted := false
 	// index of the opening / of the current regex key
 	regexStart := 0
+	// set once an unquoted key ran to the end of the list without a closing slash. A scan from a
+	// later key reads the same bytes with the same escape state, because a key's opening / ends
+	// any run of backslashes, so it finds no closing slash either: later unquoted keys that start
+	// with / are literals and are not scanned again
+	noClosingSlash := false
 	for i := 0; i < len(vars); i++ {
 		c := vars[i]
 		if (c == '|' && curr != 2) || i+1 >= len(vars) || (curr == 2 && c == '/' && !isEscaped) {
@@ -136,7 +142,7 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				// we don't want to miss the last character
 				if curr == 0 {
 					curVar = append(curVar, c)
-				} else if curr == 1 || (curr == 3 && c != '/') {
+				} else if curr == 1 || curr == 4 || (curr == 3 && c != '/') {
 					// a last slash outside a regex is part of the key (ARGS:/, ARGS:a/).
 					// an XPath key drops a trailing slash (XML:/a/b/ is /a/b).
 					curKey = append(curKey, c)
@@ -158,8 +164,9 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				curr = 1
 				// the abandoned scan may have ended on a backslash
 				isEscaped = false
+				noClosingSlash = true
 			}
-			if curr == 1 && !v.CanBeSelected() {
+			if (curr == 1 || curr == 4) && !v.CanBeSelected() {
 				return fmt.Errorf("attempting to select a value inside a non-selectable collection: %s", string(curVar))
 			}
 			if curr == 2 && !isquoted && pipeAndRawSlash(curKey) {
@@ -232,6 +239,11 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 			case c == '/' && len(curKey) == 0:
 				// A key that starts with / is a regex. A / later in a key
 				// is part of the key (ARGS:a/b).
+				if noClosingSlash && !isquoted {
+					curr = 4
+					curKey = append(curKey, c)
+					break
+				}
 				curr = 2
 				regexStart = i
 			case c == '\'':
@@ -256,8 +268,8 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 					isEscaped = false
 				}
 			}
-		case 3:
-			// XPATH
+		case 3, 4:
+			// XPATH, or a literal key that starts with /
 			curKey = append(curKey, c)
 		}
 	}

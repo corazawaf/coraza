@@ -524,6 +524,7 @@ func TestParseRule(t *testing.T) {
 		{"A key without a closing slash runs to the next pipe or to the end of the list", `ARGS_GET:/a|b`, nil, `unknown variable "b"`},
 		{"A key without a closing slash on a non-selectable variable", `REQUEST_URI:/abc`, nil, "non-selectable collection: REQUEST_URI"},
 		{"A key without a closing slash that ends in a backslash does not change a later quoted regex", `ARGS_GET:/a|ARGS_GET:'//'|ARGS_GET:\x`, []parsedKey{{key: "/a"}, {key: "", regex: true}, {key: `\x`}}, ""},
+		{"A later key without a closing slash on a non-selectable variable", `ARGS_GET:/a|REQUEST_URI:/b`, nil, "non-selectable collection: REQUEST_URI"},
 	}
 
 	for _, tc := range tests {
