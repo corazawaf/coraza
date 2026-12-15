@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -419,13 +420,16 @@ func TestAuditLogErrorMessage(t *testing.T) {
 		name         string
 		parts        string
 		args         []string
+		rules        int
 		wantMessages int
-		wantErrMsgs  int
+		// Indexes of the messages that carry an error message.
+		wantErrMsgs []int
 	}{
-		{name: "H without K", parts: "AHZ", args: []string{"a"}, wantMessages: 1, wantErrMsgs: 1},
-		{name: "K without H", parts: "ABCKZ", args: []string{"a"}, wantMessages: 1, wantErrMsgs: 0},
+		{name: "H without K", parts: "AHZ", args: []string{"a"}, rules: 1, wantMessages: 1, wantErrMsgs: []int{0}},
+		{name: "K without H", parts: "ABCKZ", args: []string{"a"}, rules: 1, wantMessages: 1},
 		// The error log already lists every match, so it is not repeated per match.
-		{name: "H and K, three matches", parts: "AHKZ", args: []string{"a", "b", "c"}, wantMessages: 3, wantErrMsgs: 1},
+		{name: "H and K, three matches", parts: "AHKZ", args: []string{"a", "b", "c"}, rules: 1, wantMessages: 3, wantErrMsgs: []int{0}},
+		{name: "H and K, two rules with three matches", parts: "AHKZ", args: []string{"a", "b", "c"}, rules: 2, wantMessages: 6, wantErrMsgs: []int{0, 3}},
 	}
 	type auditLogWithErrMesg interface{ ErrorMessage() string }
 
@@ -440,9 +444,13 @@ func TestAuditLogErrorMessage(t *testing.T) {
 				SecAuditLogType serial
 				SecAuditLogParts %s
 				SecAuditLogRelevantStatus ".*"
-				SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'expected rule message'"
 			`, tt.parts)); err != nil {
 				t.Fatal(err)
+			}
+			for id := 1; id <= tt.rules; id++ {
+				if err := parser.FromString(fmt.Sprintf(`SecRule ARGS "@unconditionalMatch" "id:%d,phase:1,log,auditlog,msg:'expected rule message'"`, id)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			file, err := os.CreateTemp(t.TempDir(), "tmp.log")
 			if err != nil {
@@ -465,20 +473,17 @@ func TestAuditLogErrorMessage(t *testing.T) {
 			if len(al.Messages()) != tt.wantMessages {
 				t.Fatalf("Expected %d messages, got %d", tt.wantMessages, len(al.Messages()))
 			}
-			errMsgs := 0
-			for _, m := range al.Messages() {
+			var errMsgs []int
+			for i, m := range al.Messages() {
 				if msg := m.(auditLogWithErrMesg).ErrorMessage(); msg != "" {
-					errMsgs++
+					errMsgs = append(errMsgs, i)
 					if !strings.Contains(msg, "expected rule message") {
 						t.Errorf("Expected error message to contain the rule message, got %q", msg)
 					}
 				}
 			}
-			if errMsgs != tt.wantErrMsgs {
-				t.Errorf("Expected %d messages with an error message, got %d", tt.wantErrMsgs, errMsgs)
-			}
-			if tt.wantErrMsgs > 0 && al.Messages()[0].(auditLogWithErrMesg).ErrorMessage() == "" {
-				t.Errorf("Expected the first message to carry the error message")
+			if !slices.Equal(errMsgs, tt.wantErrMsgs) {
+				t.Errorf("Expected error messages on messages %v, got %v", tt.wantErrMsgs, errMsgs)
 			}
 		})
 	}
