@@ -156,6 +156,8 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 					i = regexStart + p
 				}
 				curr = 1
+				// the abandoned scan may have ended on a backslash
+				isEscaped = false
 			}
 			if curr == 1 && !v.CanBeSelected() {
 				return fmt.Errorf("attempting to select a value inside a non-selectable collection: %s", string(curVar))
