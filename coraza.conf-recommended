@@ -123,7 +123,9 @@ SecRule REQBODY_ERROR "!@eq 0" \
 # Content-Disposition (two "filename" parameters). Backends disagree about
 # which copy wins, so the duplicate itself is the signal.
 # MULTIPART_INVALID_QUOTING is set when a part's "filename*" parameter was
-# wrapped in a quoted-string, which RFC 5987 does not permit.
+# wrapped in a quoted-string, which RFC 5987 does not permit, or when a quoted
+# parameter value is closed right after an escaped backslash (x="\\"), which
+# parsers read differently.
 #
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400, \

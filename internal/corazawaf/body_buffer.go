@@ -69,25 +69,22 @@ func (br *BodyBuffer) Write(data []byte) (n int, err error) {
 	// Local tests show these buffer limits:
 	// 32-bit machine: 1073741824 (2^30, 1GiB)
 	// 64-bit machine: 34359738368 (2^35, 32GiB) (Not reached the ErrTooLarge panic, the OS triggered an OOM)
-	if targetLen > br.options.MemoryLimit {
-		if !environment.HasAccessToFS {
-			// TinyGo MemoryLimit should be equal to Limit. Therefore, Write function has been called without Limit check.
-			return 0, errors.New("memoryLimit reached while writing")
-		} else {
-			if br.writer == nil {
-				br.writer, err = os.CreateTemp(br.options.TmpPath, "body*")
-				if err != nil {
-					return 0, err
-				}
-				// we dump the previous buffer
-				if _, err := br.writer.Write(br.buffer.Bytes()); err != nil {
-					return 0, err
-				}
-				br.buffer.Reset()
+	// Without filesystem access there is nowhere to spool, so the body stays in memory up to Limit,
+	// which was checked above.
+	if targetLen > br.options.MemoryLimit && environment.HasAccessToFS {
+		if br.writer == nil {
+			br.writer, err = os.CreateTemp(br.options.TmpPath, "body*")
+			if err != nil {
+				return 0, err
 			}
-			br.length = targetLen
-			return br.writer.Write(data)
+			// we dump the previous buffer
+			if _, err := br.writer.Write(br.buffer.Bytes()); err != nil {
+				return 0, err
+			}
+			br.buffer.Reset()
 		}
+		br.length = targetLen
+		return br.writer.Write(data)
 	}
 
 	br.length = targetLen

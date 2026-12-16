@@ -211,7 +211,8 @@ const (
 	// header, or repeats a parameter inside its Content-Disposition header
 	MultipartDuplicatePartHeader = variables.MultipartDuplicatePartHeader
 	// MultipartInvalidQuoting will be set to 1 when a multipart part's "filename*"
-	// Content-Disposition parameter was quoted, which RFC 5987 does not permit
+	// Content-Disposition parameter was quoted, which RFC 5987 does not permit, or a
+	// quoted value was closed right after an escaped backslash
 	MultipartInvalidQuoting = variables.MultipartInvalidQuoting
 	// Time holds a formatted string representing the time (hour:minute:second).
 	Time = variables.Time
