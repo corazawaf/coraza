@@ -76,6 +76,45 @@ func TestNormalisePathWin(t *testing.T) {
 			input: `C:\ \file.txt`,
 			want:  "C:/file.txt",
 		},
+		// A stream suffix on a middle component resolves to that component.
+		{
+			input: `.ssh::$INDEX_ALLOCATION\id_rsa`,
+			want:  ".ssh/id_rsa",
+		},
+		{
+			input: `.ssh::$index_allocation/id_rsa`,
+			want:  ".ssh/id_rsa",
+		},
+		{
+			input: `C:\windows::$INDEX_ALLOCATION\repair\setup.log`,
+			want:  "C:/windows/repair/setup.log",
+		},
+		{
+			input: `ab:s1\b:$I30:$INDEX_ALLOCATION\c:s2`,
+			want:  "ab:s1/b/c",
+		},
+		// A colon in a middle segment that is not a directory stream stays.
+		{
+			input: `file:etc/passwd`,
+			want:  "file:etc/passwd",
+		},
+		{
+			input: `/C:/boot.ini`,
+			want:  "/C:/boot.ini",
+		},
+		// Trailing dots and spaces hide neither a stream nor the last segment.
+		{
+			input: `a/file.txt::$DATA/ `,
+			want:  "a/file.txt/",
+		},
+		{
+			input: `dir::$INDEX_ALLOCATION./x`,
+			want:  "dir/x",
+		},
+		{
+			input: `file.txt. :s`,
+			want:  "file.txt",
+		},
 	}
 
 	for _, tc := range tests {

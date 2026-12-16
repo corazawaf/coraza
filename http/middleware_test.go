@@ -260,11 +260,14 @@ type httpTest struct {
 	reqBodyLimit            int
 	shouldRejectOnBodyLimit bool
 	respHeaders             map[string]string
+	respTrailers            map[string]string
+	respRawHeaders          map[string]string
 	respBody                string
 	expectedProto           string
 	expectedStatus          int
 	expectedRespHeadersKeys []string
 	expectedRespBody        string
+	expectedRespTrailers    map[string]string
 }
 
 var expectedNoBlockingHeaders = []string{"Content-Type", "Content-Length", "Coraza-Middleware", "Date"}
@@ -329,6 +332,13 @@ func TestHttpServer(t *testing.T) {
 			expectedStatus:          401,
 			expectedRespHeadersKeys: expectedBlockingHeaders,
 		},
+		"response headers blocking with non-canonical key": {
+			reqURI:                  "/hello",
+			respRawHeaders:          map[string]string{"foo": "bar"},
+			expectedProto:           "HTTP/1.1",
+			expectedStatus:          401,
+			expectedRespHeadersKeys: expectedBlockingHeaders,
+		},
 		"response body not blocking": {
 			reqURI:                  "/hello",
 			respBody:                "true negative response body",
@@ -344,6 +354,24 @@ func TestHttpServer(t *testing.T) {
 			expectedStatus:          403,
 			expectedRespBody:        "", // blocking at response body phase means returning it empty
 			expectedRespHeadersKeys: expectedBlockingHeaders,
+		},
+		"response headers blocking drops trailers HTTP/2": {
+			http2:                   true,
+			reqURI:                  "/hello",
+			respHeaders:             map[string]string{"foo": "bar"},
+			respTrailers:            map[string]string{"X-Debug": "secret"},
+			expectedProto:           "HTTP/2.0",
+			expectedStatus:          401,
+			expectedRespHeadersKeys: expectedBlockingHeaders,
+		},
+		"trailers pass when not blocking HTTP/2": {
+			http2:                   true,
+			reqURI:                  "/hello",
+			respTrailers:            map[string]string{"X-Debug": "kept"},
+			expectedProto:           "HTTP/2.0",
+			expectedStatus:          201,
+			expectedRespHeadersKeys: expectedNoBlockingHeaders,
+			expectedRespTrailers:    map[string]string{"X-Debug": "kept"},
 		},
 		"allow": {
 			reqURI:                  "/allow_me",
@@ -469,6 +497,9 @@ func runAgainstWAF(t *testing.T, tCase httpTest, waf coraza.WAF) {
 		for k, v := range tCase.respHeaders {
 			w.Header().Set(k, v)
 		}
+		for k, v := range tCase.respRawHeaders {
+			w.Header()[k] = []string{v}
+		}
 		w.WriteHeader(201)
 		if tCase.echoReqBody {
 			buf, err := io.ReadAll(req.Body)
@@ -482,6 +513,9 @@ func runAgainstWAF(t *testing.T, tCase httpTest, waf coraza.WAF) {
 			if _, err := w.Write([]byte(tCase.respBody)); err != nil {
 				serverErrC <- err
 			}
+		}
+		for k, v := range tCase.respTrailers {
+			w.Header().Set(http.TrailerPrefix+k, v)
 		}
 	})))
 	if tCase.http2 {
@@ -521,6 +555,15 @@ func runAgainstWAF(t *testing.T, tCase httpTest, waf coraza.WAF) {
 
 	if want, have := tCase.expectedRespBody, string(resBody); want != have {
 		t.Errorf("unexpected response body, want: %q, have %q", want, have)
+	}
+
+	if want, have := len(tCase.expectedRespTrailers), len(res.Trailer); want != have {
+		t.Errorf("unexpected response trailers, want: %v, have: %v", tCase.expectedRespTrailers, res.Trailer)
+	}
+	for k, v := range tCase.expectedRespTrailers {
+		if have := res.Trailer.Get(k); have != v {
+			t.Errorf("unexpected trailer %q, want: %q, have: %q", k, v, have)
+		}
 	}
 
 	err = res.Body.Close()
@@ -568,6 +611,22 @@ func TestObtainStatusCodeFromInterruptionOrDefault(t *testing.T) {
 		"default code": {
 			defaultCode:  204,
 			expectedCode: 204,
+		},
+		"action drop with no code": {
+			interruptionAction: "drop",
+			defaultCode:        200,
+			expectedCode:       403,
+		},
+		"action redirect with no code": {
+			interruptionAction: "redirect",
+			defaultCode:        200,
+			expectedCode:       302,
+		},
+		"action redirect with code": {
+			interruptionAction: "redirect",
+			interruptionCode:   301,
+			defaultCode:        200,
+			expectedCode:       301,
 		},
 	}
 
@@ -625,6 +684,14 @@ func TestHandlerAPI(t *testing.T) {
 			},
 			expectedStatusCode: 201,
 		},
+		"informational status code before the final one": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusEarlyHints)
+				w.WriteHeader(201)
+				_, _ = w.Write([]byte{1, 2, 3})
+			},
+			expectedStatusCode: 201,
+		},
 		"no status code and body": {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write([]byte{1, 2, 3})
@@ -671,6 +738,54 @@ func TestHandlerAPI(t *testing.T) {
 			_, err = io.ReadAll(res.Body)
 			if err != nil {
 				t.Fatalf("unexpected error while reading the body: %s", err.Error())
+			}
+		})
+	}
+}
+
+func TestInterruptionRedirectDrop(t *testing.T) {
+	const loc = "http://www.example.com/failed.html"
+	tCases := map[string]struct {
+		directives string
+		status     int
+		location   string
+		closeConn  bool
+	}{
+		"redirect phase 1":     {"SecRule REQUEST_URI \"@contains /\" \"id:1,phase:1,redirect:" + loc + "\"", 302, loc, false},
+		"redirect 301 phase 1": {"SecRule REQUEST_URI \"@contains /\" \"id:1,phase:1,status:301,redirect:" + loc + "\"", 301, loc, false},
+		"redirect phase 3":     {"SecRule RESPONSE_STATUS \"@eq 201\" \"id:1,phase:3,redirect:" + loc + "\"", 302, loc, false},
+		"drop phase 1":         {"SecRule REQUEST_URI \"@contains /\" \"id:1,phase:1,drop\"", 403, "", true},
+		"drop phase 4":         {"SecRule RESPONSE_BODY \"@contains hi\" \"id:1,phase:4,drop\"", 403, "", true},
+		"redirect phase 4 without body access": {"SecAction \"id:2,phase:1,pass,nolog,ctl:responseBodyAccess=Off\"\n" +
+			"SecRule RESPONSE_STATUS \"@eq 201\" \"id:1,phase:4,redirect:" + loc + "\"", 302, loc, false},
+	}
+	for name, tCase := range tCases {
+		t.Run(name, func(t *testing.T) {
+			waf, err := coraza.NewWAF(coraza.NewWAFConfig().
+				WithDirectives("SecRuleEngine On\nSecResponseBodyAccess On\nSecResponseBodyMimeType text/plain\n" + tCase.directives))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ts := httptest.NewServer(WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(201)
+				_, _ = w.Write([]byte("hi"))
+			})))
+			defer ts.Close()
+			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			res, err := client.Get(ts.URL + "/x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if res.StatusCode != tCase.status {
+				t.Errorf("status: want %d, have %d", tCase.status, res.StatusCode)
+			}
+			if have := res.Header.Get("Location"); have != tCase.location {
+				t.Errorf("location: want %q, have %q", tCase.location, have)
+			}
+			if res.Close != tCase.closeConn {
+				t.Errorf("connection close: want %v, have %v", tCase.closeConn, res.Close)
 			}
 		})
 	}

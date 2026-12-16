@@ -5,6 +5,8 @@ package bodyprocessors
 
 import (
 	"bytes"
+	"runtime"
+	gostrings "strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/internal/strings"
@@ -118,5 +120,25 @@ func TestXMLUnexpectedEOF(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Not a profile: the claim is about memory growth, which no profile assertion sees.
+// Text cut into many pieces must cost memory linear in its size: doubling the
+// pieces must not quadruple the bytes allocated.
+func TestXMLManyTextPiecesAllocLinear(t *testing.T) {
+	allocated := func(n int) uint64 {
+		body := "<a>" + gostrings.Repeat("x<!---->", n) + "</a>"
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if _, _, err := readXML(gostrings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(4000), allocated(8000)
+	if large > 3*small {
+		t.Errorf("bytes allocated grow faster than the input: %d for 4000 pieces, %d for 8000", small, large)
 	}
 }

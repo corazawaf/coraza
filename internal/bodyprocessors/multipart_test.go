@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -153,6 +154,37 @@ func TestMultipartTempFileRecordedOnCopyError(t *testing.T) {
 	t.Cleanup(func() { os.Remove(names[0]) })
 }
 
+// Not a profile: no variable holds the content of an uploaded file, only its temp file.
+func TestMultipartQuotedPrintableFileStoredDecoded(t *testing.T) {
+	if !environment.HasAccessToFS {
+		t.Skip("skipping test as it requires access to filesystem")
+	}
+	payload := "--a\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n" +
+		"Content-Transfer-Encoding: quoted-printable\r\n" +
+		"\r\n" +
+		"=3Cscript=3E\r\n" +
+		"--a--\r\n"
+	v := corazawaf.NewTransactionVariables()
+	if err := multipartProcessor(t).ProcessRequest(strings.NewReader(payload), v, plugintypes.BodyProcessorOptions{
+		Mime:        "multipart/form-data; boundary=a",
+		StoragePath: t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var contents []string
+	for _, name := range v.FilesTmpNames().(*collections.Map).Get("") {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents = append(contents, string(b))
+	}
+	if want := []string{"=3Cscript=3E", "<script>"}; !reflect.DeepEqual(contents, want) {
+		t.Errorf("stored files = %q, want %q", contents, want)
+	}
+}
+
 func TestMultipartErrorSetsMultipartStrictError(t *testing.T) {
 	payload := "--a\n" +
 		"\x0eContent-Disposition\x0e: form-data; name=\"file\";filename=\"1.jsp\"\n" +
@@ -294,7 +326,7 @@ Content of a.txt.
 		},
 		{
 			name:              "inMiddleOfHeader",
-			expectStrictError: false, // NextPart() returns io.EOF, not io.ErrUnexpectedEOF
+			expectStrictError: true, // NextPart() returns a bare io.EOF here, but the closing delimiter was never seen
 			input: `
 -----------------------------9051914041544843365972754266
 Content-Disposition: form-data; name="text"
@@ -592,6 +624,28 @@ func TestMultipartFilenameStar(t *testing.T) {
 			fields:          `filename*=UTF-8''sh"ell.php`,
 			wantIsFile:      false,
 			wantStrictError: true,
+		},
+		{
+			name:               "single quotes hiding a filename parameter are flagged",
+			fields:             `x='; filename="a.txt"; y='`,
+			wantFilename:       "a.txt",
+			wantIsFile:         true,
+			wantStrictError:    true,
+			wantInvalidQuoting: true,
+		},
+		{
+			name:               "a single quote in a parameter name is flagged",
+			fields:             `x'="a"; filename="a.txt"; y'="b"`,
+			wantFilename:       "a.txt",
+			wantIsFile:         true,
+			wantStrictError:    true,
+			wantInvalidQuoting: true,
+		},
+		{
+			name:         "an apostrophe inside a quoted filename is not flagged",
+			fields:       `filename="it's.jpg"`,
+			wantFilename: "it's.jpg",
+			wantIsFile:   true,
 		},
 		{
 			name:            "a repeated filename parameter is flagged as a duplicate",

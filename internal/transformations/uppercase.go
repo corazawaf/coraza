@@ -3,13 +3,20 @@
 
 package transformations
 
-import (
-	"strings"
-)
+import "github.com/corazawaf/coraza/v3/internal/strings"
 
 func upperCase(data string) (string, bool, error) {
-	// TODO: Explicit implementation of ToUpper would allow optimizing away the byte by byte comparison for returning the changed boolean
-	// See https://github.com/corazawaf/coraza/pull/778#discussion_r1186963422
-	transformedData := strings.ToUpper(data)
-	return transformedData, data != transformedData, nil
+	// Only ASCII letters change; every other byte is kept as it is.
+	for i := 0; i < len(data); i++ {
+		if data[i] >= 'a' && data[i] <= 'z' {
+			res := []byte(data)
+			for j := i; j < len(res); j++ {
+				if b := res[j]; b >= 'a' && b <= 'z' {
+					res[j] = b - 32
+				}
+			}
+			return strings.WrapUnsafe(res), true, nil
+		}
+	}
+	return data, false, nil
 }

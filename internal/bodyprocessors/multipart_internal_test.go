@@ -3,7 +3,15 @@
 
 package bodyprocessors
 
-import "testing"
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"io"
+	"mime/multipart"
+	"strings"
+	"testing"
+)
 
 func TestFindFilenameStar(t *testing.T) {
 	tests := []struct {
@@ -277,5 +285,123 @@ func BenchmarkPercentDecodeLenient(b *testing.B) {
 				_, _ = percentDecodeLenient(tc)
 			}
 		})
+	}
+}
+
+type countingWriter struct {
+	buf      bytes.Buffer
+	writes   int
+	failFrom int // fail every write once this many have happened; 0 = never
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	c.writes++
+	if c.failFrom > 0 && c.writes >= c.failFrom {
+		return 0, errors.New("disk full")
+	}
+	return c.buf.Write(p)
+}
+
+type errAfterReader struct {
+	data []byte
+	err  error
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestCopyBuffered(t *testing.T) {
+	lookalikes := strings.Repeat("\r\n--Bx", 20000)
+	body := "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n" + lookalikes + "\r\n--B--\r\n"
+	tests := []struct {
+		name       string
+		src        func(t *testing.T) io.Reader
+		failFrom   int
+		maxWrites  int
+		wantData   string
+		wantErr    string
+		wantErrIs  error
+		wantNoData bool
+	}{
+		{
+			name: "boundary look-alikes make few writes",
+			src: func(t *testing.T) io.Reader {
+				p, err := multipart.NewReader(strings.NewReader(body), "B").NextPart()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			},
+			maxWrites: 100,
+			wantData:  lookalikes,
+		},
+		{
+			name:      "bytes read before a read error are kept",
+			src:       func(*testing.T) io.Reader { return &errAfterReader{data: []byte("abc"), err: io.ErrUnexpectedEOF} },
+			maxWrites: 1,
+			wantData:  "abc",
+			wantErrIs: io.ErrUnexpectedEOF,
+		},
+		{
+			name:       "flush error is reported",
+			src:        func(*testing.T) io.Reader { return strings.NewReader("abc") },
+			failFrom:   1,
+			maxWrites:  1,
+			wantErr:    "disk full",
+			wantNoData: true,
+		},
+		{
+			name:       "read error wins over flush error",
+			src:        func(*testing.T) io.Reader { return &errAfterReader{data: []byte("abc"), err: io.ErrUnexpectedEOF} },
+			failFrom:   1,
+			maxWrites:  1,
+			wantErrIs:  io.ErrUnexpectedEOF,
+			wantNoData: true,
+		},
+	}
+	bw := bufio.NewWriterSize(nil, 4096)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dst := &countingWriter{failFrom: tc.failFrom}
+			n, err := copyBuffered(bw, dst, tc.src(t))
+			if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
+				t.Fatalf("error = %v, want %v", err, tc.wantErrIs)
+			}
+			if tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
+				t.Fatalf("error = %v, want %q", err, tc.wantErr)
+			}
+			if tc.wantErrIs == nil && tc.wantErr == "" && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if dst.writes > tc.maxWrites {
+				t.Fatalf("%d writes, want at most %d", dst.writes, tc.maxWrites)
+			}
+			if !tc.wantNoData && dst.buf.String() != tc.wantData {
+				t.Fatalf("data length %d, want %d", dst.buf.Len(), len(tc.wantData))
+			}
+			if !tc.wantNoData && n != int64(len(tc.wantData)) {
+				t.Fatalf("n = %d, want %d", n, len(tc.wantData))
+			}
+		})
+	}
+}
+
+// Not a profile: the claim is an allocation count, which rules cannot observe.
+func TestDelimiterScannerDoesNotAllocatePerLine(t *testing.T) {
+	body := []byte(strings.Repeat("a\r\n", 1000))
+	buf := make([]byte, len(body))
+	allocs := testing.AllocsPerRun(10, func() {
+		s := newDelimiterScanner(bytes.NewReader(body), "XB")
+		_, _ = io.ReadFull(s, buf)
+	})
+	// The scanner and its line buffer, not one allocation per line.
+	if allocs > 20 {
+		t.Errorf("scanning 1000 lines allocated %v times", allocs)
 	}
 }

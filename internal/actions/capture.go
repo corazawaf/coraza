@@ -16,6 +16,7 @@ import (
 // When used together with the regular expression operator `@rx`,
 // `capture` creates a copy of the regular expression and places them into the transaction variable collection.
 // Up to 10 captures will be copied on a successful pattern match, each with a name consisting of a digit from 0 to 9.
+// Before a successful match the variables do not exist, so `&TX:1` is 0.
 // The `TX.0` variable always contains the entire area that the regular expression matched.
 // All the other variables contain the captured values, in the order in which the capturing parentheses appear in the regular expression.
 //

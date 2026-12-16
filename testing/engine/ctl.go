@@ -117,6 +117,23 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
+			Title: "ruleRemoveTargetById regex key dot matches a line feed",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "GET",
+							URI:    "/api/dotall?k%0Al=attack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{380},
+							NonTriggeredRules: []int{381},
+						},
+					},
+				},
+			},
+		},
+		{
 			Title: "ruleRemoveTargetById regex key (POST JSON body)",
 			Stages: []profile.Stage{
 				{
@@ -379,9 +396,9 @@ var _ = profile.RegisterProfile(profile.Profile{
 							URI:    "/api/bulk?a=attack&b=attack",
 						},
 						Output: profile.ExpectedOutput{
-							// 381 removes ARGS:b itself, 382 does not.
-							TriggeredRules:    []int{380, 382, 384},
-							NonTriggeredRules: []int{381, 383},
+							// 391 removes ARGS:b itself, 392 does not.
+							TriggeredRules:    []int{390, 392, 394},
+							NonTriggeredRules: []int{391, 393},
 						},
 					},
 				},
@@ -392,9 +409,9 @@ var _ = profile.RegisterProfile(profile.Profile{
 							URI:    "/api/bulk?a=attack&c=attack",
 						},
 						Output: profile.ExpectedOutput{
-							// 382 removes ARGS:c itself, 381 does not.
-							TriggeredRules:    []int{380, 381, 384},
-							NonTriggeredRules: []int{382, 383},
+							// 392 removes ARGS:c itself, 391 does not.
+							TriggeredRules:    []int{390, 391, 394},
+							NonTriggeredRules: []int{392, 393},
 						},
 					},
 				},
@@ -407,8 +424,8 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 						Output: profile.ExpectedOutput{
 							// The removals reach ARGS_POST and ARGS_POST_NAMES under multiphase evaluation.
-							TriggeredRules:    []int{380, 382, 384},
-							NonTriggeredRules: []int{381, 383},
+							TriggeredRules:    []int{390, 392, 394},
+							NonTriggeredRules: []int{391, 393},
 						},
 					},
 				},
@@ -461,6 +478,11 @@ SecRule ARGS_GET "@rx attack" "id:301,phase:1,log"
 SecRule REQUEST_URI "@beginsWith /api/cookie-test" "id:370,phase:1,pass,log,ctl:ruleRemoveTargetById=371;REQUEST_COOKIES:/^__utm/"
 SecRule REQUEST_COOKIES "@rx attack" "id:371,phase:1,log"
 
+# ruleRemoveTargetById regex key test (line feed): the dot matches a line feed in
+# the name, as in a rule's own regex selector.
+SecRule REQUEST_URI "@beginsWith /api/dotall" "id:380,phase:1,pass,log,ctl:ruleRemoveTargetById=381;ARGS_GET:/^k.l$/"
+SecRule ARGS_GET "@rx attack" "id:381,phase:1,log"
+
 # ruleRemoveTargetById regex key test (POST JSON body):
 # Rule 310 activates JSON body processor for application/json requests.
 # Rule 311 removes ARGS_POST matching /^json\.\d+\.desc$/ from rule 312 when URI starts with /api/jsonjobs.
@@ -505,19 +527,19 @@ SecRule REQUEST_METHOD "@rx ^GET$" "id:361,phase:1,log,msg:'argument too long',c
     SecRule ARGS_GET "@rx attack" ""
 
 # Shared and per-rule target removals:
-# Rule 380 removes ARGS:a and ARGS_NAMES:a from the rules tagged bulk-test (381, 382
-# and 383), then ARGS:b from 381 only and ARGS:c from 382 only. Each rule must keep
-# its own removals: 381 still inspects c and 382 still inspects b. Rule 384 is not
+# Rule 390 removes ARGS:a and ARGS_NAMES:a from the rules tagged bulk-test (391, 392
+# and 393), then ARGS:b from 391 only and ARGS:c from 392 only. Each rule must keep
+# its own removals: 391 still inspects c and 392 still inspects b. Rule 394 is not
 # tagged and still inspects a.
-SecRule REQUEST_URI "@beginsWith /api/bulk" "id:380,phase:1,pass,log,\
+SecRule REQUEST_URI "@beginsWith /api/bulk" "id:390,phase:1,pass,log,\
 	ctl:ruleRemoveTargetByTag=bulk-test;ARGS:a,\
 	ctl:ruleRemoveTargetByTag=bulk-test;ARGS_NAMES:a,\
-	ctl:ruleRemoveTargetById=381;ARGS:b,\
-	ctl:ruleRemoveTargetById=382;ARGS:c"
-SecRule ARGS "@rx attack" "id:381,phase:2,log,tag:bulk-test"
-SecRule ARGS "@rx attack" "id:382,phase:2,log,tag:bulk-test"
-SecRule ARGS_NAMES "@streq a" "id:383,phase:2,log,tag:bulk-test"
-SecRule ARGS:a "@rx attack" "id:384,phase:2,log"
+	ctl:ruleRemoveTargetById=391;ARGS:b,\
+	ctl:ruleRemoveTargetById=392;ARGS:c"
+SecRule ARGS "@rx attack" "id:391,phase:2,log,tag:bulk-test"
+SecRule ARGS "@rx attack" "id:392,phase:2,log,tag:bulk-test"
+SecRule ARGS_NAMES "@streq a" "id:393,phase:2,log,tag:bulk-test"
+SecRule ARGS:a "@rx attack" "id:394,phase:2,log"
 
 # ruleEngine=Off is final (seclang-spec ADR-0034):
 # Rule 400 turns the engine off. Rules 402 and 403 come later in the same phase and

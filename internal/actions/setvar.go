@@ -5,12 +5,14 @@ package actions
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/macro"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	utils "github.com/corazawaf/coraza/v3/internal/strings"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
@@ -55,10 +57,14 @@ import (
 //
 // ```
 type setvarFn struct {
-	key        macro.Macro
-	value      macro.Macro
+	key   macro.Macro
+	value macro.Macro
+	// rest is what follows a leading %{self} in the value, so the result can be appended in place.
+	rest       macro.Macro
 	collection variables.RuleVariable
 	isRemove   bool
+	// isRelative is decided from the rule text: a sign followed by an integer, a macro or nothing.
+	isRelative bool
 }
 
 func (a *setvarFn) Init(_ plugintypes.RuleMetadata, data string) error {
@@ -107,8 +113,44 @@ func (a *setvarFn) Init(_ plugintypes.RuleMetadata, data string) error {
 		// An empty value sets the variable to the empty string; Evaluate handles a nil macro
 		return nil
 	}
-	a.value, err = macro.NewMacro(val)
-	return err
+	m, err := macro.NewMacro(val)
+	if err != nil {
+		return err
+	}
+	a.value = m
+	a.isRelative = isRelativeChange(val)
+	// A value that starts with the variable's own macro is appended to it.
+	self := "%{" + key + "}"
+	if !a.isRemove && colOk && !strings.Contains(colVal, "%{") && len(val) > len(self) && strings.EqualFold(val[:len(self)], self) {
+		if a.rest, err = macro.NewMacro(val[len(self):]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isRelativeChange reports whether the rule text is a sign followed by an integer, a macro or nothing.
+func isRelativeChange(val string) bool {
+	if val == "" || (val[0] != '+' && val[0] != '-') {
+		return false
+	}
+	operand, _, _ := strings.Cut(val[1:], "%{")
+	if operand == "" {
+		return true
+	}
+	_, err := strconv.Atoi(operand)
+	return err == nil
+}
+
+// saturatingAdd adds without wrapping around the int range.
+func saturatingAdd(a, b int) int {
+	if b > 0 && a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	if b < 0 && a < math.MinInt-b {
+		return math.MinInt
+	}
+	return a + b
 }
 
 func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.TransactionState) {
@@ -116,6 +158,9 @@ func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.Transacti
 	if key == "" {
 		// The key is a macro naming an unset variable
 		tx.DebugLogger().Debug().Int("rule_id", r.ID()).Str("var_key", a.key.String()).Msg("setvar key expanded to the empty string, skipping")
+		return
+	}
+	if a.rest != nil && a.appendInPlace(tx, utils.ToLower(key)) {
 		return
 	}
 	value := ""
@@ -127,7 +172,32 @@ func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.Transacti
 		Str("var_value", value).
 		Int("rule_id", r.ID()).
 		Msg("Action evaluated")
-	a.evaluateTxCollection(r, tx, strings.ToLower(key), value)
+	a.evaluateTxCollection(r, tx, key, value)
+}
+
+// appendInPlace handles tx.x=%{tx.x}rest. When the variable already has a value, it
+// extends it in place without copying the whole string. When the variable does not
+// exist yet, %{self} expands to the empty string, as any unset macro does. It reports false when the general path is
+// needed: a current value that would be read as arithmetic (starts with + or -).
+func (a *setvarFn) appendInPlace(tx plugintypes.TransactionState, key string) bool {
+	col, ok := tx.Collection(a.collection).(collection.Map)
+	if !ok || col == nil {
+		return false
+	}
+	cur := col.Get(key)
+	if len(cur) == 0 {
+		col.Set(key, []string{a.rest.Expand(tx)})
+		return true
+	}
+	if cur[0] == "" || cur[0][0] == '+' || cur[0][0] == '-' {
+		return false
+	}
+	ap, ok := col.(appender)
+	if !ok {
+		return false
+	}
+	ap.Append(key, a.rest.Expand(tx))
+	return true
 }
 
 func (a *setvarFn) Type() plugintypes.ActionType {
@@ -160,13 +230,13 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 	case len(value) == 0:
 		// if nothing to input
 		col.Set(key, []string{""})
-	// Check if this could be an arithemetic operation. If it is followed by a number, it will be treated as an arithmetic operation. Otherwise, it will be treated as a string.
-	case value[0] == '+', value[0] == '-':
+	// The rule text decides whether this is arithmetic; the expanded operand only supplies the number.
+	case a.isRelative:
 		val := 0
 		if len(value) > 1 {
 			val, err = strconv.Atoi(value[1:])
-			if err != nil {
-				// If the variable doesn't exist, we would need to raise an error. Otherwise, it should be the same value.
+			if err != nil && !errors.Is(err, strconv.ErrRange) {
+				// An unset macro stays as text: report it and keep the variable.
 				if strings.HasPrefix(value[1:], "tx.") {
 					tx.DebugLogger().Error().
 						Str("var_value", value).
@@ -175,28 +245,38 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 						Msg(value)
 					return
 				}
-
-				col.Set(key, []string{value})
-				return
+				// A non-integer operand adds 0 and leaves the variable in place.
+				val = 0
+				tx.DebugLogger().Debug().
+					Str("var_value", value).
+					Int("rule_id", r.ID()).
+					Err(err).
+					Msg("setvar operand is not an integer, using 0")
 			}
 		}
 		currentValInt := 0
 		if currentVal != "" {
 			currentValInt, err = strconv.Atoi(currentVal)
 			if err != nil {
-				tx.DebugLogger().Error().
+				// A non numeric current value counts as 0, as it does for the numerical
+				// operators, so the increment is applied instead of being dropped.
+				tx.DebugLogger().Warn().
 					Str("var_key", currentVal).
 					Int("rule_id", r.ID()).
 					Err(err).
-					Msg("Invalid value")
-				return
+					Msg("Current value is not an integer, using 0")
+				currentValInt = 0
 			}
 		}
-		if value[0] == '+' {
-			col.Set(key, []string{strconv.Itoa(currentValInt + val)})
-		} else {
-			col.Set(key, []string{strconv.Itoa(currentValInt - val)})
+		if value[0] == '-' {
+			// -MinInt overflows back to MinInt: saturate to MaxInt instead.
+			if val == math.MinInt {
+				val = math.MaxInt
+			} else {
+				val = -val
+			}
 		}
+		col.Set(key, []string{strconv.Itoa(saturatingAdd(currentValInt, val))})
 	default:
 		col.Set(key, []string{value})
 	}

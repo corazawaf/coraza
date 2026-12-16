@@ -59,13 +59,14 @@ minimal: some of the changes that bump it cannot change what a ctl selects.
 - `RuleGroup.Add`, `DiscardPendingChain`, `DeleteByID`, `DeleteByRange`,
   `DeleteByMsg` and `DeleteByTag` set a new version (`DeleteByID` only when it
   removes a rule), and so do `SecRuleUpdateActionById`,
-  `SecRuleUpdateTargetById` and `SecRuleUpdateTargetByTag` through
-  `RuleGroup.MarkChanged`, which edit rules in place. The update directives mark
-  the group even when they fail partway, since a range update may have edited
-  some rules by then. Versions come from one package-wide atomic counter, so two
-  groups never share a version once either has changed. That matters because a
-  ctl action can sit in two WAFs: a `*Rule` passed through `WAFConfig.WithRules`
-  is added to every WAF the config builds.
+  `SecRuleUpdateTargetById`, `SecRuleUpdateTargetByTag` and
+  `SecRuleUpdateTargetByMsg` through `RuleGroup.MarkChanged`, which edit rules
+  in place. The update directives mark the group even when they fail partway,
+  since a range update may have edited some rules by then. Versions come from
+  one package-wide atomic counter, so two groups never share a version once
+  either has changed. That matters because a ctl action can sit in two WAFs: a
+  `*Rule` passed through `WAFConfig.WithRules` is added to every WAF the config
+  builds.
 - Each selecting ctl keeps an `atomic.Pointer` to the version it walked and the
   IDs it found. Two transactions that miss at the same time both walk and store
   the same result. The walk takes `&rules[i]` instead of copying each rule.

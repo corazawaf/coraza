@@ -82,7 +82,8 @@ type WAF struct {
 	// Defines if rules are going to be evaluated
 	RuleEngine types.RuleEngineStatus
 
-	// Responses will only be loaded if mime is listed here
+	// Responses will only be loaded if mime is listed here.
+	// Nil means the default, text/plain and text/html; an empty list buffers no type.
 	ResponseBodyMimeTypes []string
 
 	// Web Application id, apps sharing the same id will share persistent collections
@@ -123,6 +124,12 @@ type WAF struct {
 	RequestBodyLimitAction types.BodyLimitAction
 
 	ResponseBodyLimitAction types.BodyLimitAction
+
+	// Values the operator wrote, kept when DetectionOnly forces ProcessPartial
+	// on the two fields above, for transactions switched to On by ctl:ruleEngine.
+	ConfiguredRequestBodyLimitAction  types.BodyLimitAction
+	ConfiguredResponseBodyLimitAction types.BodyLimitAction
+	DetectionOnlyOverrodeBodyLimits   bool
 
 	ArgumentSeparator string
 
@@ -243,6 +250,7 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.lastPhase = 0
 	tx.ruleRemoveByID = nil
 	tx.ruleRemoveByIDRanges = nil
+	tx.multiphaseMissed = nil
 	tx.ruleRemoveTargetByID = nil
 	tx.Skip = 0
 	tx.AllowType = 0
@@ -279,12 +287,6 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 		tx.transformationCache = map[transformationKey]transformationValue{}
 	}
 
-	// set capture variables
-	for i := 0; i <= 10; i++ {
-		is := strconv.Itoa(i)
-		tx.variables.tx.Set(is, []string{""})
-	}
-
 	// Some defaults
 	tx.variables.filesCombinedSize.Set("0")
 	tx.variables.urlencodedError.Set("0")
@@ -297,6 +299,8 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.variables.outboundDataError.Set("0")
 	tx.variables.reqbodyError.Set("0")
 	tx.variables.reqbodyProcessorError.Set("0")
+	tx.variables.resBodyError.Set("0")
+	tx.variables.resBodyProcessorError.Set("0")
 	tx.variables.requestBodyLength.Set("0")
 	tx.variables.duration.Set("0")
 	tx.variables.highestSeverity.Set(strconv.Itoa(defaultHighestSeverity))

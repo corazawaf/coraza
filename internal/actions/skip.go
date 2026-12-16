@@ -63,3 +63,8 @@ var (
 	_ plugintypes.Action = &skipFn{}
 	_ ruleActionWrapper  = skip
 )
+
+// PhaseBound reports that the action acts only within the phase of its rule.
+func (a *skipFn) PhaseBound() bool {
+	return true
+}

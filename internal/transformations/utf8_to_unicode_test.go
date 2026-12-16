@@ -38,6 +38,37 @@ func TestUTF8ToUnicode(t *testing.T) {
 			input: "hello 🍺",
 			want:  "hello %u1f37a",
 		},
+		{
+			input: "..\xc0\xaf",
+			want:  "..%u002f",
+		},
+		{
+			input: "\xc1\x81",
+			want:  "%u0041",
+		},
+		{
+			input: "\xc0\x80",
+			want:  "%u0000",
+		},
+		{
+			// not valid UTF-8 and not an overlong two-byte form: the byte
+			// passes through unchanged rather than becoming %ufffd, which
+			// would decode to a different byte.
+			input: "\xc0",
+			want:  "\xc0",
+		},
+		{
+			input: "\xc0a",
+			want:  "\xc0a",
+		},
+		{
+			input: "\xe0\x80\xaf",
+			want:  "%u002f",
+		},
+		{
+			input: "\xf0\x80\x80\xaf",
+			want:  "%u002f",
+		},
 	}
 
 	for _, tc := range tests {

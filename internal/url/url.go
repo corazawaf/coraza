@@ -142,3 +142,22 @@ func hexDigitToByte(digit byte) (byte, bool) {
 		return 0, false
 	}
 }
+
+var phpNameReplacer = strings.NewReplacer(" ", "_", ".", "_", "[", "_")
+
+// PHPName returns the key under which PHP files a parameter sent under the
+// decoded name, or "" when PHP drops it.
+func PHPName(name string) string {
+	if i := strings.IndexByte(name, 0); i >= 0 {
+		name = name[:i]
+	}
+	name = strings.TrimLeft(name, " ")
+	index := strings.IndexByte(name, '[')
+	if index == 0 {
+		return ""
+	}
+	if index < 0 || strings.IndexByte(name[index:], ']') < 0 {
+		return phpNameReplacer.Replace(name)
+	}
+	return phpNameReplacer.Replace(name[:index]) + name[index:]
+}

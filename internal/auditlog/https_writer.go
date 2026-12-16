@@ -7,14 +7,19 @@ package auditlog
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
+
+// httpsTimeout bounds how long a transaction waits for the collector.
+const httpsTimeout = 1 * time.Second
 
 // httpsWriter is used to send audit logs to an HTTP(S) endpoint.
 type httpsWriter struct {
@@ -33,9 +38,33 @@ func (h *httpsWriter) Init(c plugintypes.AuditLogConfig) error {
 		return err
 	}
 	h.client = &http.Client{
-		Timeout: time.Duration(1 * time.Second),
+		Timeout:   httpsTimeout,
+		Transport: newHTTPSTransport(),
 	}
 	return nil
+}
+
+// newHTTPSTransport returns a copy of the default transport that gives up
+// connecting after httpsTimeout. The client timeout alone does not do that:
+// net/http keeps dialing after the request that needed the connection is
+// canceled, so a collector that does not answer would leave one connection
+// attempt behind per record for up to 30 seconds.
+func newHTTPSTransport() http.RoundTripper {
+	def, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	t := def.Clone()
+	// DialContext is nil where net/http does not dial by itself (wasm)
+	if dial := t.DialContext; dial != nil {
+		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, httpsTimeout)
+			defer cancel()
+			return dial(ctx, network, addr)
+		}
+	}
+	t.TLSHandshakeTimeout = httpsTimeout
+	return t
 }
 
 func (h *httpsWriter) Write(al plugintypes.AuditLog) error {

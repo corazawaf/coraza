@@ -103,7 +103,7 @@ SecAction "id: 1, log, chain"
   SecAction "msg:'chain 2',chain"
   SecAction "msg:'chain 3',chain"
   SecAction "msg:'chain 4'"
-      
+
 SecAction "id: 2, log, chain"
   SecAction "chain"
   SecAction "chain"
@@ -314,5 +314,86 @@ SecRule UNKNOWN_VARIABLE "@unconditionalMatch" "id:140,phase:1,pass,nolog,chain"
 SecMarker END_140
 
 SecRule ARGS "@contains attack" "id:200,phase:2,deny,status:403"
+`,
+})
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "coraza",
+		Description: "A chain reading a capture sees the last matching argument in request order",
+		Enabled:     true,
+		Name:        "chains_capture_order.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "capture of the last argument",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?a00=attack&a01=attack&a02=attack&a03=attack&a04=attack&a05=attack&a06=attack&a07=attack&a08=attack&a09=attack&a10=attack&a11=attack&a12=attack&a13=attack&a14=attack&z=atttack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{1},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?a00=attack&a01=attack&a02=attack&a03=attack&a04=attack&a05=attack&a06=attack&a07=attack&a08=attack&a09=attack&a10=attack&a11=attack&a12=attack&a13=attack&a14=attack&z=atttack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{1},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?a00=attack&a01=attack&a02=attack&a03=attack&a04=attack&a05=attack&a06=attack&a07=attack&a08=attack&a09=attack&a10=attack&a11=attack&a12=attack&a13=attack&a14=attack&z=atttack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{1},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?a00=attack&a01=attack&a02=attack&a03=attack&a04=attack&a05=attack&a06=attack&a07=attack&a08=attack&a09=attack&a10=attack&a11=attack&a12=attack&a13=attack&a14=attack&z=atttack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{1},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?a00=attack&a01=attack&a02=attack&a03=attack&a04=attack&a05=attack&a06=attack&a07=attack&a08=attack&a09=attack&a10=attack&a11=attack&a12=attack&a13=attack&a14=attack&z=atttack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{1},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?a00=attack&a01=attack&a02=attack&a03=attack&a04=attack&a05=attack&a06=attack&a07=attack&a08=attack&a09=attack&a10=attack&a11=attack&a12=attack&a13=attack&a14=attack&z=atttack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{1},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRuleEngine On
+SecRule ARGS "@rx a(t+)ack" "id:1, phase:2, t:none, pass, log, capture, chain"
+    SecRule TX:1 "@streq ttt"
 `,
 })

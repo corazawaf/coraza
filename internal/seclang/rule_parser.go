@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/corazawaf/coraza/v3/debuglog"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -18,7 +19,18 @@ import (
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
-var defaultActionsPhase2 = "phase:2,log,auditlog,pass"
+// defaultActions is the built-in action list of every phase without a SecDefaultAction.
+var defaultActions = "log,auditlog,pass"
+
+// hasSkipActions reports whether any parsed action is skip or skipAfter.
+func hasSkipActions(actions []ruleAction) bool {
+	for _, a := range actions {
+		if k := strings.ToLower(a.Key); k == "skip" || k == "skipafter" {
+			return true
+		}
+	}
+	return false
+}
 
 type ruleAction struct {
 	Key   string
@@ -36,7 +48,8 @@ type RuleParser struct {
 
 // ParseVariables parses variables from a string and transforms it into
 // variables, variable negations and variable counters.
-// Multiple separated variables: VARIABLE1|VARIABLE2|VARIABLE3
+// Multiple separated variables: VARIABLE1|VARIABLE2|VARIABLE3 (a comma works like a pipe,
+// except inside a /regex/ key)
 // Variable count: &VARIABLE1
 // Variable key negation: REQUEST_HEADERS|!REQUEST_HEADERS:user-agent
 func (rp *RuleParser) ParseVariables(vars string) error {
@@ -52,13 +65,19 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 	var curKey []byte
 	isEscaped := false
 	isquoted := false
+	// closedPlainQuote: the closing quote of a quoted plain key was seen
+	closedPlainQuote := false
 	for i := 0; i < len(vars); i++ {
 		c := vars[i]
-		if (c == '|' && curr != 2) || i+1 >= len(vars) || (curr == 2 && c == '/' && !isEscaped) {
+		isSeparator := c == '|' || c == ','
+		if (isSeparator && curr != 2) || i+1 >= len(vars) || (curr == 2 && c == '/' && !isEscaped) {
 			// if next variable or end
 			// if regex we ignore |
 			// we wont support pipe for xpath, maybe later
-			if c != '|' {
+			if isquoted && curr == 1 && c == '\'' {
+				// closing quote of a quoted plain key at the end of the string
+				closedPlainQuote = true
+			} else if !isSeparator {
 				// we don't want to miss the last character
 				if curr == 0 {
 					curVar = append(curVar, c)
@@ -75,7 +94,12 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				return fmt.Errorf("attempting to select a value inside a non-selectable collection: %s", string(curVar))
 			}
 			// fmt.Printf("(PREVIOUS %s) %s:%s (%t %t)\n", vars, curvar, curkey, iscount, isnegation)
-			if isquoted {
+			switch {
+			case isquoted && closedPlainQuote:
+				// quoted plain key, the closing quote is not part of the key
+				isquoted = false
+				closedPlainQuote = false
+			case isquoted:
 				// if it is quoted we remove the last quote
 				if len(vars) <= i+1 || vars[i+1] != '\'' {
 					if vars[i] != '\'' {
@@ -86,11 +110,18 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				// we skip one additional character
 				i += 2
 				isquoted = false
-			} else if curr == 2 {
+			case curr == 2:
 				i++
 			}
 
 			key := string(curKey)
+			// The XML collection holds only /* and //@*; other XPath keys would never match.
+			if curr == 3 && !isNegation && v == variables.XML && strings.HasPrefix(key, "/") &&
+				key != "/*" && key != "//@*" {
+				if isRegex, _ := utils.HasRegex(key); !isRegex {
+					return fmt.Errorf("unsupported XPath %q for XML: only /* and //@* are supported", key)
+				}
+			}
 			if curr == 2 {
 				// we are inside a regex
 				key = fmt.Sprintf("/%s/", key)
@@ -128,9 +159,16 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				// We are starting a XPATH
 				curr = 3
 				curKey = append(curKey, c)
-			case c == '/':
-				// We are starting a regex
+			case c == '/' && len(curKey) == 0:
+				// A regex starts only at the first character of a key; elsewhere a slash is literal
 				curr = 2
+			case c == '\'' && isquoted:
+				// closing quote of a quoted plain key (end or next target)
+				if i+1 < len(vars) && (vars[i+1] == '|' || vars[i+1] == ',') {
+					closedPlainQuote = true
+				} else {
+					curKey = append(curKey, c)
+				}
 			case c == '\'':
 				// we start a quoted regex
 				// we go back to the loop to find /
@@ -162,25 +200,41 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 }
 
 // ParseOperator parses a seclang formatted operator string
+// keepsTrailingBlank reports whether the operator compares its argument as text,
+// where a trailing blank is part of the argument (@within .a .b<space>).
+func keepsTrailingBlank(op string) bool {
+	op = strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(op, "!"), "@"))
+	switch op {
+	case "rx", "within", "contains", "strmatch", "streq", "beginswith", "endswith":
+		return true
+	}
+	return false
+}
+
 // A operator must begin with @ (like @rx), if no operator is specified, rx
 // will be used. Everything after the operator will be used as operator argument
 func (rp *RuleParser) ParseOperator(operator string) error {
-	// default operator @RX
-	operatorLen := len(operator)
-	switch {
-	case operatorLen == 0 || operator[0] != '@' && operator[0] != '!':
-		operator = "@rx " + operator
-	case operatorLen == 1 && operator == "!":
-		operator = "!@rx"
-	case operatorLen > 1 && operator[0] == '!' && operator[1] != '@':
-		operator = "!@rx " + operator[1:]
+	// Blanks after an optional "!" and before the name are not part of a pattern.
+	negation := ""
+	if rest, ok := strings.CutPrefix(operator, "!"); ok {
+		negation = "!"
+		operator = rest
 	}
+	operator = strings.TrimLeftFunc(operator, unicode.IsSpace)
+	if !strings.HasPrefix(operator, "@") {
+		// default operator @RX
+		operator = "@rx " + operator
+	}
+	operator = negation + operator
 
 	// We clone strings to ensure a slice into larger rule definition isn't kept in
 	// memory just to store operator information.
 	opRaw, opdataRaw, _ := strings.Cut(operator, " ")
 	op := strings.TrimSpace(opRaw)
-	opdata := strings.TrimSpace(opdataRaw)
+	opdata := strings.TrimLeftFunc(opdataRaw, unicode.IsSpace)
+	if !keepsTrailingBlank(op) {
+		opdata = strings.TrimRightFunc(opdata, unicode.IsSpace)
+	}
 
 	if op[0] == '@' {
 		// we trim @
@@ -188,6 +242,11 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 	} else if len(op) > 2 && op[0] == '!' && op[1] == '@' {
 		// we trim !@
 		op = op[2:]
+	}
+
+	if op == "rx" && opRaw[0] == '!' {
+		// A negated @rx describes the whole value: ^ and $ must not match per line.
+		opdata = "(?-m)" + opdata
 	}
 
 	opts := plugintypes.OperatorOptions{
@@ -201,6 +260,7 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 	if rp.options.WAF != nil {
 		opts.Memoizer = rp.options.WAF.Memoizer()
 		opts.RxPreFilterEnabled = rp.options.WAF.RxPreFilterEnabled
+		opts.ArgumentLimit = rp.options.WAF.ArgumentLimit
 	}
 
 	if wd := rp.options.ParserConfig.WorkingDir; wd != "" {
@@ -212,6 +272,7 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 		return err
 	}
 	rp.rule.SetOperator(opfn, opRaw, opdata)
+	rp.rule.AddMacroVariables(opdata, true)
 	return nil
 }
 
@@ -259,6 +320,9 @@ func (rp *RuleParser) ParseDefaultActions(actions string) error {
 	if defaultDisruptive == "" {
 		return fmt.Errorf("SecDefaultAction must contain a disruptive action: %s", actions)
 	}
+	if defaultDisruptive == "block" {
+		return fmt.Errorf("SecDefaultAction must not use block: %s", actions)
+	}
 	if rp.defaultActions[types.RulePhase(phase)] != nil {
 		return fmt.Errorf("SecDefaultAction already defined for this phase: %s", actions)
 	}
@@ -305,6 +369,13 @@ func (rp *RuleParser) applyParsedActions(act []ruleAction) error {
 
 	// if the rule is missing the phase, the default phase assigned is phase 2 (See NewRule())
 	phase := rp.rule.Phase_
+	// A chain member has no phase of its own and runs in the phase of its starter,
+	// so it inherits that phase's default actions.
+	if rp.options.WAF != nil {
+		if parent := getLastRuleExpectingChain(rp.options.WAF); parent != nil {
+			phase = parent.Phase_
+		}
+	}
 
 	defaults := rp.defaultActions[phase]
 	if defaults != nil {
@@ -325,6 +396,7 @@ func (rp *RuleParser) applyParsedActions(act []ruleAction) error {
 		if err := rp.rule.AddAction(action.Key, action.F); err != nil {
 			return err
 		}
+		rp.rule.AddMacroVariables(action.Value, false)
 	}
 	return nil
 }
@@ -378,11 +450,13 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 			return nil, err
 		}
 	}
-	// If no default actions for phase 2 are defined, defaultActionsPhase2 variable (hardcoded default actions for phase 2) is used.
-	if rp.defaultActions[types.PhaseRequestBody] == nil {
-		err = rp.ParseDefaultActions(defaultActionsPhase2)
-		if err != nil {
-			return nil, err
+	// A phase without SecDefaultAction gets the hardcoded defaultActions, as in ModSecurity.
+	for phase := types.PhaseRequestHeaders; phase <= types.PhaseLogging; phase++ {
+		if rp.defaultActions[phase] == nil {
+			err = rp.ParseDefaultActions(fmt.Sprintf("phase:%d,%s", phase, defaultActions))
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	// rawActions holds the user-specified action string before SecDefaultAction
@@ -409,6 +483,9 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 			if err := rp.ParseActions(acts); err != nil {
 				return nil, err
 			}
+		} else if err := rp.applyParsedActions(nil); err != nil {
+			// A rule with no action list still gets the default actions.
+			return nil, err
 		}
 	} else {
 		// quoted actions separated by comma (,)
@@ -429,6 +506,10 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 			// chain in the rule graph that could absorb the next top-level rule.
 			options.WAF.Rules.DiscardPendingChain()
 			return nil, fmt.Errorf("disruptive actions can only be specified in the chain starter rule (parent id: %d)", parent.ID_)
+		}
+		if hasSkipActions(parsed) {
+			options.WAF.Rules.DiscardPendingChain()
+			return nil, fmt.Errorf("skip and skipAfter can only be specified in the chain starter rule (parent id: %d)", parent.ID_)
 		}
 		rule.ParentID_ = parent.ID_
 		// While the ID_ will be kept to 0 being a chain rule, the LogID_ is meant to be
@@ -458,14 +539,15 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 }
 
 func parseActionOperator(data string) (vars string, op string, actions string, err error) {
-	// So only need to TrimLeft below
-	data = strings.Trim(data, " ")
-	vars, rest, ok := strings.Cut(data, " ")
-	if !ok {
+	// Space and tab both separate the parts of a rule.
+	data = strings.Trim(data, " \t")
+	varsEnd := strings.IndexAny(data, " \t")
+	if varsEnd == -1 {
 		return "", "", "", fmt.Errorf("invalid format for rule with operator: %q", data)
 	}
+	vars = data[:varsEnd]
 
-	rest = strings.TrimLeft(rest, " ")
+	rest := strings.TrimLeft(data[varsEnd:], " \t")
 
 	if len(rest) == 0 || rest[0] != '"' {
 		return "", "", "", fmt.Errorf("invalid operator for rule with operator: %q", data)
@@ -478,7 +560,7 @@ func parseActionOperator(data string) (vars string, op string, actions string, e
 	op = utils.MaybeRemoveQuotes(op)
 	op = utils.UnescapeQuotedString(op)
 
-	rest = strings.TrimLeft(rest, " ")
+	rest = strings.TrimLeft(rest, " \t")
 	if len(rest) == 0 {
 		// No actions
 		return
@@ -487,7 +569,12 @@ func parseActionOperator(data string) (vars string, op string, actions string, e
 	if len(rest) < 2 || rest[0] != '"' || rest[len(rest)-1] != '"' {
 		return "", "", "", fmt.Errorf("invalid actions for rule with operator: %q", data)
 	}
-	actions = utils.MaybeRemoveQuotes(rest)
+	// The action list ends at its first unescaped closing quote; nothing else may follow.
+	list, after, cerr := cutQuotedString(rest)
+	if cerr != nil || strings.TrimLeft(after, " ") != "" {
+		return "", "", "", fmt.Errorf("invalid actions for rule with operator: %q", data)
+	}
+	actions = utils.MaybeRemoveQuotes(list)
 
 	return
 }
@@ -549,7 +636,7 @@ const unset = -1
 func parseActions(logger debuglog.Logger, actions string) ([]ruleAction, error) {
 	var res []ruleAction
 	disruptiveActionIndex := unset
-	unclosedQuotes, err := splitActions(actions, func(key, val string) error {
+	unclosedQuotes, splitAfterQuote, textAfterQuote, err := splitActions(actions, func(key, val string) error {
 		var err error
 		res, disruptiveActionIndex, err = appendRuleAction(res, key, val, disruptiveActionIndex)
 		return err
@@ -560,35 +647,103 @@ func parseActions(logger debuglog.Logger, actions string) ([]ruleAction, error) 
 			logger.Warn().Str("actions", actions).Msg("unclosed quotes in action line")
 		}
 	}
+	if splitAfterQuote {
+		// TODO(4.x): evaluate returning an error. It currently is a warning in order to don't make it a breaking change
+		if logger != nil {
+			logger.Warn().Str("actions", actions).Msg("missing comma after the closing quote of an action value, the next action is parsed on its own")
+		}
+	}
+	if textAfterQuote && !unclosedQuotes {
+		// TODO(4.x): evaluate returning an error. It currently is a warning in order to don't make it a breaking change
+		// The text after the closing quote becomes part of the value, so a missing comma hides the next action.
+		if logger != nil {
+			logger.Warn().Str("actions", actions).Msg("text after closing quote in action line, a comma may be missing")
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
+// startsWithAction reports whether rest, which follows the closing quote of an action
+// value, goes on with the name of a registered action instead of a comma or the end.
+func startsWithAction(rest string) bool {
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" || rest[0] == ',' {
+		return false
+	}
+	if end := strings.IndexAny(rest, ":,"); end != -1 {
+		rest = rest[:end]
+	}
+	_, err := actionsmod.Get(strings.ToLower(strings.TrimSpace(rest)))
+	return err == nil
+}
+
 // splitActions splits an action list on commas, honouring quotes and escapes,
 // and calls fn with the raw key and value of each action. It stops at the first
 // error returned by fn. unclosedQuotes reports a quote left open at the end of
 // the list; it is only set once every action but the last has been handled.
-func splitActions(actions string, fn func(key, val string) error) (unclosedQuotes bool, err error) {
+// splitAfterQuote reports that a quoted value was followed by a known action
+// name without a separating comma, so the action was split off on its own.
+// textAfterQuote reports that something other than a comma or blanks followed
+// the closing quote of a value, whether or not it was split off.
+func splitActions(actions string, fn func(key, val string) error) (unclosedQuotes, splitAfterQuote, textAfterQuote bool, err error) {
 	beforeKey := -1 // index before first char of key
 	afterKey := -1  // index after last char of key and before first char of value
 
 	inQuotes := false
+	// closedQuote: a quoted value was just closed and no comma has followed yet.
+	closedQuote := false
+	escaped := false // inside quotes: the previous character was an unescaped backslash
 
 	for i := 1; i < len(actions); i++ {
 		c := actions[i]
-		if actions[i-1] == '\\' {
-			// Escaped character, no need to process
+		if inQuotes {
+			// A backslash escapes exactly the next character, so \\' closes the value.
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '\'' {
+				// Inside quotes, any unescaped quote closes the value; one found before the
+				// next comma is reported as text after the close below, not reopened.
+				inQuotes = false
+				closedQuote = true
+				if startsWithAction(actions[i+1:]) {
+					// A comma is missing after the quoted value: end the value here, as the next
+					// text is a known action, instead of folding it into the value.
+					if err := fn(actions[beforeKey+1:afterKey], actions[afterKey+1:i+1]); err != nil {
+						return false, false, false, err
+					}
+					beforeKey = i
+					afterKey = -1
+					closedQuote = false
+					splitAfterQuote = true
+				}
+			}
+			continue
+		}
+		if actions[i-1] == '\\' && c != ',' {
+			// Escaped character, no need to process (a comma still separates actions)
 			continue
 		}
 		if c == '\'' {
-			inQuotes = !inQuotes
+			if closedQuote {
+				// A further quote before the next comma is text, not a reopened value.
+				textAfterQuote = true
+			} else if afterKey != -1 && strings.TrimSpace(actions[afterKey+1:i]) == "" {
+				// A quote opens a quoted value only at its start; elsewhere (tag:O'Reilly) it is text.
+				inQuotes = true
+			}
 			continue
 		}
-		if inQuotes {
-			// Inside quotes, no need to process
-			continue
+		if closedQuote && c != ',' && c != ' ' && c != '\t' {
+			textAfterQuote = true
 		}
 		switch c {
 		case ':':
@@ -606,10 +761,11 @@ func splitActions(actions string, fn func(key, val string) error) (unclosedQuote
 				val = actions[afterKey+1 : i]
 			}
 			if err := fn(actions[beforeKey+1:afterKey], val); err != nil {
-				return false, err
+				return false, splitAfterQuote, textAfterQuote, err
 			}
 			beforeKey = i
 			afterKey = -1
+			closedQuote = false
 		}
 	}
 	var val string
@@ -619,7 +775,8 @@ func splitActions(actions string, fn func(key, val string) error) (unclosedQuote
 	} else {
 		val = actions[afterKey+1:]
 	}
-	return inQuotes, fn(actions[beforeKey+1:afterKey], val)
+	err = fn(actions[beforeKey+1:afterKey], val)
+	return inQuotes, splitAfterQuote, textAfterQuote, err
 }
 
 // trailingQuoted returns the content of the double-quoted string that ends
@@ -665,7 +822,7 @@ func declaresChain(data string, withOperator bool) bool {
 		actions = acts
 	}
 	found := false
-	_, _ = splitActions(actions, func(key, _ string) error {
+	_, _, _, _ = splitActions(actions, func(key, _ string) error {
 		if strings.EqualFold(strings.TrimSpace(key), "chain") {
 			found = true
 		}
@@ -677,7 +834,13 @@ func declaresChain(data string, withOperator bool) bool {
 func appendRuleAction(res []ruleAction, key string, val string, disruptiveActionIndex int) ([]ruleAction, int, error) {
 	key = strings.ToLower(strings.TrimSpace(key))
 	val = strings.TrimSpace(val) // We may want to keep case sensitive values (e.g. Messages)
+	singleQuoted := len(val) > 1 && val[0] == '\'' && val[len(val)-1] == '\''
 	val = utils.MaybeRemoveQuotes(val)
+	if singleQuoted {
+		// splitActions stepped over each \' to find the end of the value.
+		val = strings.ReplaceAll(val, `\'`, `'`)
+	}
+	val = utils.UnescapeQuotedString(val)
 	f, err := actionsmod.Get(key)
 	if err != nil {
 		return res, unset, err
