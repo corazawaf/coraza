@@ -16,6 +16,8 @@ import (
 // Description:
 // Creates, removes, and updates environment variables that can be accessed by the implementation.
 // The value is stored in the transaction's ENV collection; the process environment is not modified.
+// A NUL byte in the value is kept as-is in the collection and escaped as the four characters \x00
+// when exported to an external process (see @inspectFile).
 // > In a trained rule, the action will be executed when an individual rule matches (not the entire chain).
 //
 // Example:
@@ -77,7 +79,11 @@ func (a *setenvFn) Evaluate(_ plugintypes.RuleMetadata, tx plugintypes.Transacti
 	k := a.key.Expand(tx)
 	env := tx.Variables().Env()
 	if a.rest != nil {
-		if ap, ok := env.(appender); ok && len(env.Get(k)) > 0 {
+		if len(env.Get(k)) == 0 {
+			env.Set(k, []string{a.rest.Expand(tx)})
+			return
+		}
+		if ap, ok := env.(appender); ok {
 			ap.Append(k, a.rest.Expand(tx))
 			return
 		}

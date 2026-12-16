@@ -9,6 +9,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -66,7 +67,10 @@ func withTransactionEnv(env []string, tx plugintypes.TransactionState) []string 
 		return env
 	}
 	for _, m := range tx.Variables().Env().FindAll() {
-		env = append(env, m.Key()+"="+m.Value())
+		// A process environment entry cannot hold a NUL byte: export it as the
+		// text \x00 so the rest of the value stays visible to the subprocess.
+		v := strings.ReplaceAll(m.Value(), "\x00", `\x00`)
+		env = append(env, m.Key()+"="+v)
 	}
 	return env
 }
