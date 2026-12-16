@@ -425,8 +425,13 @@ func TestVariablesRxAreCaseSensitive(t *testing.T) {
 	if err := rule.AddVariable(variables.ArgsGet, "/Som3ThinG/", false); err != nil {
 		t.Error(err)
 	}
-	if rule.variables[0].KeyRx.String() != "(?s)Som3ThinG" {
-		t.Error("variable key is not case insensitive")
+	// the key is kept as written only when the ARGS collections keep key case
+	want := "(?s)(?i)Som3ThinG"
+	if shouldUseCaseSensitiveNamedCollection {
+		want = "(?s)Som3ThinG"
+	}
+	if rule.variables[0].KeyRx.String() != want {
+		t.Errorf("variable key regex: want %q, got %q", want, rule.variables[0].KeyRx.String())
 	}
 }
 
@@ -438,7 +443,7 @@ func TestVariablesRxAreLowercasedForCaseInsensitiveCollections(t *testing.T) {
 	if rule.variables[0].KeyRx == nil {
 		t.Fatal("expected regex to be set")
 	}
-	if rule.variables[0].KeyRx.String() != "(?s)multipart_headers_content_types_.*" {
+	if rule.variables[0].KeyRx.String() != "(?s)(?i)MULTIPART_HEADERS_CONTENT_TYPES_.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX, got %q", rule.variables[0].KeyRx.String())
 	}
 }
@@ -458,7 +463,7 @@ func TestVariableNegationRxLowercasedForCaseInsensitiveCollections(t *testing.T)
 	if ex.KeyRx == nil {
 		t.Fatal("expected regex exception to be set")
 	}
-	if ex.KeyRx.String() != "(?s)some_pattern.*" {
+	if ex.KeyRx.String() != "(?s)(?i)SOME_PATTERN.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX exception, got %q", ex.KeyRx.String())
 	}
 }

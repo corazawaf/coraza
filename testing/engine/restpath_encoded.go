@@ -52,8 +52,8 @@ var _ = profile.RegisterProfile(profile.Profile{
 		},
 	},
 	Rules: `
-SecRule REQUEST_URI "@restpath /api/users/{userid}" "id:830,phase:1,pass,nolog"
-SecRule ARGS_PATH:userid "!@rx ^[0-9]+$" "id:837,phase:1,deny,status:403,log"
+SecRule REQUEST_URI "@restpath /api/users/{userId}" "id:830,phase:1,pass,nolog"
+SecRule ARGS_PATH:userId "!@rx ^[0-9]+$" "id:837,phase:1,deny,status:403,log"
 SecRule REQUEST_URI "@restpath /files/{name}" "id:831,phase:1,pass,nolog"
 SecRule ARGS_PATH:name "@contains <?php" "id:838,phase:1,deny,status:403,log"
 `,

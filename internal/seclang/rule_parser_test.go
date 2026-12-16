@@ -626,3 +626,43 @@ SecRule ARGS "y"`,
 		})
 	}
 }
+
+func TestIgnoredCompilationErrorDropsWholeChain(t *testing.T) {
+	// With SecIgnoreRuleCompilationErrors On, a faulty rule drops its whole chain:
+	// no leftover link may attach to or replace a neighbouring rule.
+	const before = `SecRule ARGS "a" "id:1,phase:2,deny"` + "\n"
+	const after = "\n" + `SecRule ARGS "z" "id:9,phase:2,deny"`
+	tests := map[string]string{
+		"starter unknown variable": `SecRule NO_SUCH_VAR "a" "id:100,phase:1,pass,chain"
+SecRule REQUEST_URI "b" "ctl:ruleEngine=Off"`,
+		"starter duplicated id": `SecRule ARGS "a" "id:1,phase:2,deny,chain"
+SecRule REQUEST_URI "b" "ctl:ruleEngine=Off"`,
+		"last link unknown operator": `SecRule ARGS "a" "id:100,phase:2,pass,chain"
+SecRule REQUEST_URI "@noSuchOperator b" "t:none"`,
+		"middle link unknown action": `SecRule ARGS "a" "id:100,phase:2,pass,chain"
+SecRule REQUEST_URI "b" "noSuchAction,chain"
+SecRule REQUEST_URI "c" "ctl:ruleEngine=Off"`,
+		"middle link disruptive": `SecRule ARGS "a" "id:100,phase:2,pass,chain"
+SecRule REQUEST_URI "b" "pass,chain"
+SecRule REQUEST_URI "c" "ctl:ruleEngine=Off"`,
+		"unquoted actions": `SecRule NO_SUCH_VAR "a" id:100,phase:2,pass,chain
+SecRule REQUEST_URI "b" "ctl:ruleEngine=Off"`,
+		"action link": `SecRule NO_SUCH_VAR "a" "id:100,phase:2,pass,chain"
+SecAction "chain,ctl:ruleEngine=Off"
+SecRule REQUEST_URI "b" "t:none"`,
+	}
+	for name, chain := range tests {
+		t.Run(name, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			p := NewParser(waf)
+			conf := "SecIgnoreRuleCompilationErrors On\n" + before + chain + after
+			if err := p.FromString(conf); err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			rules := waf.Rules.GetRules()
+			if len(rules) != 2 || rules[0].ID_ != 1 || rules[1].ID_ != 9 || rules[0].Chain != nil || rules[1].Chain != nil {
+				t.Errorf("expected exactly rules 1 and 9 without links, got %d rules", len(rules))
+			}
+		})
+	}
+}

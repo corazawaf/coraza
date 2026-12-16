@@ -269,3 +269,50 @@ SecRule REQUEST_HEADERS:content-type "@beginsWith application/json" "id:1,phase:
 SecRule REQUEST_BODY_LENGTH "@gt 0" "id:10,phase:2,pass,log,logdata:'REQUEST_BODY_LENGTH=%{REQUEST_BODY_LENGTH}'"
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "ours",
+		Description: "Regex and name keys with capitals select the collection entries they spell",
+		Enabled:     true,
+		Name:        "variables_key_case.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "key with capitals or upper-case escapes",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/login?next=https://evil.example/&returnUrl=https://evil.example/",
+							Method: "GET",
+							Headers: map[string]string{
+								"X-Return-Url":      "https://evil.example/",
+								"X-Forwarded-Host":  "<script>",
+								"X-Forwarded-Other": "ok",
+							},
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{
+								1,
+								2,
+								3,
+								4,
+								5,
+								6,
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRule ARGS:/^next$/ "@rx ^https?://" "id:1,phase:2,pass,log"
+SecRule ARGS:returnUrl "@rx ^https?://" "id:2,phase:2,pass,log"
+SecRule ARGS:/^returnUrl$/ "@rx ^https?://" "id:3,phase:2,pass,log"
+SecRule REQUEST_HEADERS:/^X-Return-Url$/ "@rx ^https?://" "id:4,phase:2,pass,log"
+SecRule ARGS_NAMES:returnUrl "@rx ." "id:5,phase:2,pass,log"
+SecRule REQUEST_HEADERS:/^X-Forwarded-\S+$/ "@rx <" "id:6,phase:2,pass,log"
+`,
+})
