@@ -39,6 +39,8 @@ var _ = profile.RegisterProfile(profile.Profile{
 								920204,
 								920205,
 								920206,
+								920207,
+								920208,
 							},
 						},
 					},
@@ -50,11 +52,13 @@ var _ = profile.RegisterProfile(profile.Profile{
 SecRuleEngine On
 SecRequestBodyAccess On
 
-SecRule FULL_REQUEST "@contains x-api-version: ${jndi:" "id:920201,phase:2,pass,log"
+SecRule FULL_REQUEST "@contains X-Api-Version: ${jndi:" "id:920201,phase:2,pass,log"
 SecRule FULL_REQUEST "@endsWith body-marker" "id:920202,phase:2,pass,log"
 SecRule AUTH_TYPE "@streq Basic" "id:920203,phase:2,pass,log"
 SecRule AUTH_TYPE "!@streq Bearer" "id:920204,phase:2,pass,log"
 SecRule PATH_INFO "@endsWith /admin" "id:920205,phase:2,pass,log"
-SecRule FULL_REQUEST "@contains authorization: Basic" "id:920206,phase:2,pass,log"
+SecRule FULL_REQUEST "@contains Authorization: Basic" "id:920206,phase:2,pass,log"
+SecRule FULL_REQUEST "@rx ^POST /index\.php/admin HTTP/1\.1\n" "id:920207,phase:2,pass,log"
+SecRule FULL_REQUEST "@eq %{FULL_REQUEST_LENGTH}" "id:920208,phase:2,pass,log,t:length"
 `,
 })

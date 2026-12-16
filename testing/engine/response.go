@@ -34,6 +34,25 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "response content type is matched as a media type",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test.php?id=12345",
+						},
+						Output: profile.ExpectedOutput{
+							Headers: map[string]string{
+								"content-type": "Secret/MIME ; charset=utf-8",
+							},
+							Data:           `<?php echo "Hello World!\n" ?>`,
+							TriggeredRules: []int{953120},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecResponseBodyAccess On
