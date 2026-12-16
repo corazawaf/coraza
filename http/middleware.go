@@ -57,12 +57,22 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 	tx.ProcessConnection(client, cport, server, sport)
 	tx.ProcessURI(requestURI(req.URL), req.Method, req.Proto)
 	for k, vr := range req.Header {
+		// Over HTTP/2 a host field can stay in the map next to req.Host, which is added below.
+		// The handler still sees the map, so values that differ from req.Host are inspected too.
+		if req.Host != "" && strings.EqualFold(k, "Host") {
+			for _, v := range vr {
+				if v != req.Host {
+					tx.AddRequestHeader(k, v)
+				}
+			}
+			continue
+		}
 		for _, v := range vr {
 			tx.AddRequestHeader(k, v)
 		}
 	}
 
-	// Host will always be removed from req.Headers() and promoted to the
+	// Over HTTP/1.x Host is removed from req.Header and promoted to the
 	// Request.Host field, so we manually add it
 	if req.Host != "" {
 		tx.AddRequestHeader("Host", req.Host)
@@ -107,11 +117,30 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 			bodyReader := io.MultiReader(rbr, req.Body)
 			// req.Body is transparently reinizialied with a new io.ReadCloser.
 			// The http handler will be able to read it.
-			req.Body = io.NopCloser(bodyReader)
+			req.Body = io.NopCloser(trailerDropper{bodyReader, req})
+
+			// Reading the body to its end makes net/http store the trailer fields in req.Trailer.
+			// No rule has inspected them, so they are not passed on, also when the handler
+			// reads the part of the body beyond the limit.
+			req.Trailer = nil
 		}
 	}
 
 	return tx.ProcessRequestBody()
+}
+
+// trailerDropper clears req.Trailer when the body ends, as net/http fills it then.
+type trailerDropper struct {
+	io.Reader
+	req *http.Request
+}
+
+func (r trailerDropper) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err == io.EOF {
+		r.req.Trailer = nil
+	}
+	return n, err
 }
 
 func WrapHandler(waf coraza.WAF, h http.Handler) http.Handler {
