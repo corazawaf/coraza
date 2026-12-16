@@ -25,6 +25,9 @@ type Map struct {
 	totalValues int
 	// appends holds the buffers of values extended by Append, by key.
 	appends map[string]*appendBuf
+	// aliases holds extra names for the same values. Key lookups and name
+	// listings see them; FindAll, sizes and limits do not.
+	aliases map[string][]keyValue
 }
 
 // appendBuf is a value being extended; last is the string it last stored.
@@ -97,6 +100,12 @@ func (c *Map) FindRegex(key *regexp.Regexp) []types.MatchData {
 			matched = append(matched, data)
 		}
 	}
+	for k, data := range c.aliases {
+		if key.MatchString(k) {
+			n += len(data)
+			matched = append(matched, data)
+		}
+	}
 	if n == 0 {
 		return nil
 	}
@@ -128,8 +137,11 @@ func (c *Map) FindString(key string) []types.MatchData {
 	if !c.isCaseSensitive {
 		key = strings.ToLower(key)
 	}
-	e, ok := c.data[key]
-	if !ok || len(e) == 0 {
+	e := c.data[key]
+	if al := c.aliases[key]; len(al) > 0 {
+		e = append(e[:len(e):len(e)], al...)
+	}
+	if len(e) == 0 {
 		return nil
 	}
 	buf := make([]corazarules.MatchData, len(e))
@@ -179,6 +191,19 @@ func (c *Map) Add(key string, value string) {
 	}
 	c.data[key] = append(c.data[key], aVal)
 	c.totalValues++
+}
+
+// AddAlias adds value under an extra name. It does not count toward
+// TotalValues and is not returned by FindAll.
+func (c *Map) AddAlias(key string, value string) {
+	aVal := keyValue{key: key, value: value}
+	if !c.isCaseSensitive {
+		key = strings.ToLower(key)
+	}
+	if c.aliases == nil {
+		c.aliases = map[string][]keyValue{}
+	}
+	c.aliases[key] = append(c.aliases[key], aVal)
 }
 
 // Sets the value of a key with the array of strings passed. If the key already exists, it will be overwritten.
@@ -258,6 +283,7 @@ func (c *Map) Remove(key string) {
 	}
 	c.totalValues -= len(c.data[key])
 	delete(c.data, key)
+	delete(c.aliases, key)
 }
 
 // Name returns the name of the map/collection.
@@ -270,6 +296,7 @@ func (c *Map) Reset() {
 	for k := range c.data {
 		delete(c.data, k)
 	}
+	clear(c.aliases)
 	c.totalValues = 0
 	clear(c.appends)
 }

@@ -180,6 +180,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			}
 			totalSize += int64(len(data))
 			postCol.Add(p.FormName(), string(data))
+			addPHPAlias(postCol, p.FormName(), string(data))
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				break
