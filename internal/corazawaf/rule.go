@@ -333,6 +333,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							Variable_:   arg.Variable(),
 							NameAs_:     v.SplitFrom,
 							Key_:        arg.Key(),
+							Count_:      v.Count,
 							Value_:      carg,
 							ChainLevel_: chainLevel,
 						}

@@ -41,6 +41,8 @@ const (
 	// ```
 	FilesCombinedSize
 	// Description: Represents the amount of bytes that FULL_REQUEST may use.
+	// It counts the request header lines and, with SecRequestBodyAccess On, the body;
+	// it is available from phase 2.
 	// ---
 	// ```seclang
 	// SecRule FULL_REQUEST_LENGTH "@eq 205" "id:21"

@@ -23,6 +23,8 @@ type MatchData struct {
 	NameAs_ variables.RuleVariable
 	// Key of the variable, blank if no key is required
 	Key_ string
+	// Count is true when the match is the count of a collection (&ARGS)
+	Count_ bool
 	// Value of the current VARIABLE:KEY
 	Value_ string
 	// Macro expanded message
