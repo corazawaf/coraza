@@ -8,11 +8,17 @@ package operators
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
+
+// pathArgumentAdder is implemented by the transaction; its method applies SecArgumentsLimit.
+type pathArgumentAdder interface {
+	AddPathRequestArgument(key string, value string)
+}
 
 var rePathTokenRe = regexp.MustCompile(`\{([^\}]+)\}`)
 
@@ -114,13 +120,25 @@ func (o *restpath) evaluate(tx plugintypes.TransactionState, re *regexp.Regexp, 
 	if len(match) == 0 {
 		return false
 	}
+	argsPath := tx.Variables().ArgsPath()
 	for i, m := range re.SubexpNames() {
-		if i != 0 && m != "" {
-			v := match[i]
-			if canonical {
-				v = restoreSeparators(v)
-			}
-			tx.Variables().ArgsPath().SetIndex(m, 0, v)
+		if i == 0 || m == "" {
+			continue
+		}
+		v := match[i]
+		if canonical {
+			v = restoreSeparators(v)
+		}
+		// Add, not SetIndex: a second match (another rule, a query string, a repeated header)
+		// must not replace a value an earlier match stored. A value already stored is not repeated.
+		// The check reads at most SecArgumentsLimit values: the adder stores no more than that.
+		if slices.Contains(argsPath.Get(m), v) {
+			continue
+		}
+		if adder, ok := tx.(pathArgumentAdder); ok {
+			adder.AddPathRequestArgument(m, v)
+		} else {
+			argsPath.Add(m, v)
 		}
 	}
 	return true
