@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
 var rePathTokenRe = regexp.MustCompile(`\{([^\}]+)\}`)
@@ -35,33 +36,62 @@ var rePathTokenRe = regexp.MustCompile(`\{([^\}]+)\}`)
 // # Validate extracted path parameter
 // SecRule ARGS_PATH:userId "@rx ^[0-9]+$" "id:202,deny,msg:'Invalid user ID format'"
 // ```
+//
+// A placeholder ends at "?" in REQUEST_URI, where it starts the query string, but not in
+// REQUEST_FILENAME, which holds the decoded path only.
 type restpath struct {
 	re *regexp.Regexp
+	// pathRe is used for REQUEST_FILENAME: a "?" there is part of the path.
+	pathRe *regexp.Regexp
 }
 
 var _ plugintypes.Operator = (*restpath)(nil)
 
-func newRESTPath(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
+func compileRESTPath(options plugintypes.OperatorOptions, class string) (*regexp.Regexp, error) {
 	data := strings.ReplaceAll(options.Arguments, "/", "\\/")
 	for _, token := range rePathTokenRe.FindAllStringSubmatch(data, -1) {
-		data = strings.Replace(data, token[0], fmt.Sprintf("(?P<%s>[^?/]+)", token[1]), 1)
+		data = strings.Replace(data, token[0], fmt.Sprintf("(?P<%s>%s+)", token[1], class), 1)
 	}
 
 	re, err := memoizeDo(options.Memoizer, "regexp:"+data, func() (any, error) { return regexp.Compile(data) })
 	if err != nil {
 		return nil, err
 	}
-	return &restpath{re: re.(*regexp.Regexp)}, nil
+	return re.(*regexp.Regexp), nil
+}
+
+func newRESTPath(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
+	re, err := compileRESTPath(options, "[^?/]")
+	if err != nil {
+		return nil, err
+	}
+	pathRe, err := compileRESTPath(options, "[^/]")
+	if err != nil {
+		return nil, err
+	}
+	return &restpath{re: re, pathRe: pathRe}, nil
 }
 
 func (o *restpath) Evaluate(tx plugintypes.TransactionState, value string) bool {
+	return o.evaluate(tx, o.re, value)
+}
+
+// EvaluateVariable is used by the rule engine, which knows the variable the value came from.
+func (o *restpath) EvaluateVariable(tx plugintypes.TransactionState, variable variables.RuleVariable, value string) bool {
+	if variable == variables.RequestFilename {
+		return o.evaluate(tx, o.pathRe, value)
+	}
+	return o.evaluate(tx, o.re, value)
+}
+
+func (o *restpath) evaluate(tx plugintypes.TransactionState, re *regexp.Regexp, value string) bool {
 	// we use the re regex to match the path and match named captured groups
 	// to the ARGS_PATH
-	match := o.re.FindStringSubmatch(value)
+	match := re.FindStringSubmatch(value)
 	if len(match) == 0 {
 		return false
 	}
-	for i, m := range o.re.SubexpNames() {
+	for i, m := range re.SubexpNames() {
 		if i != 0 && m != "" {
 			tx.Variables().ArgsPath().SetIndex(m, 0, match[i])
 		}

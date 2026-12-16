@@ -41,6 +41,14 @@ type ruleOperatorParams struct {
 	Data string
 	// If true, rule will match if op.Evaluate returns false
 	Negation bool
+	// Set when the operator wants to know the variable the value was read from.
+	variableOperator variableOperator
+}
+
+// variableOperator is implemented by operators whose result depends on the variable
+// they inspect (for example @restpath).
+type variableOperator interface {
+	EvaluateVariable(tx plugintypes.TransactionState, variable variables.RuleVariable, value string) bool
 }
 
 type ruleVariableException struct {
@@ -291,7 +299,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 						Str("operator_data", r.operator.Data).
 						Str("arg", carg)
 
-					match := r.executeOperator(carg, tx)
+					match := r.executeOperator(carg, arg.Variable(), tx)
 					if match {
 						mr := &corazarules.MatchData{
 							Variable_:   arg.Variable(),
@@ -732,16 +740,22 @@ func (r *Rule) ClearTransformations() {
 // There can be only one operator per rule
 // functionName and params are used for logging
 func (r *Rule) SetOperator(operator plugintypes.Operator, functionName string, params string) {
+	vo, _ := operator.(variableOperator)
 	r.operator = &ruleOperatorParams{
-		Operator: operator,
-		Function: functionName,
-		Data:     params,
-		Negation: len(functionName) > 0 && functionName[0] == '!',
+		Operator:         operator,
+		Function:         functionName,
+		Data:             params,
+		Negation:         len(functionName) > 0 && functionName[0] == '!',
+		variableOperator: vo,
 	}
 }
 
-func (r *Rule) executeOperator(data string, tx *Transaction) (result bool) {
-	result = r.operator.Operator.Evaluate(tx, data)
+func (r *Rule) executeOperator(data string, variable variables.RuleVariable, tx *Transaction) (result bool) {
+	if r.operator.variableOperator != nil {
+		result = r.operator.variableOperator.EvaluateVariable(tx, variable, data)
+	} else {
+		result = r.operator.Operator.Evaluate(tx, data)
+	}
 	if r.operator.Negation {
 		result = !result
 	}
