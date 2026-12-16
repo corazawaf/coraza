@@ -78,6 +78,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// text with no digit reaches validateNid cl without panicking
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=........",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{804},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -93,6 +104,8 @@ SecRxPreFilter On
 SecRule REQUEST_HEADERS:x-cap "@rx ^.*$" "id:806,phase:1,pass,capture,nolog"
 SecRule REQUEST_FILENAME "@rx ^/xmlrpc\.php$" "id:807,phase:1,pass,capture,nolog,setvar:'tx.got=%{tx.0}'"
 SecRule TX:got "@streq /xmlrpc.php" "id:808,phase:1,pass,log"
+
+SecRule ARGS:q "!@validateNid cl ^[0-9kK.-]{8,12}$" "id:804, phase:1, pass, log"
 `,
 })
 

@@ -25,6 +25,13 @@ import (
 // if no @ prefix is specified. Supports capturing groups (up to 9, stored in TX:1 to TX:9) for use in rule actions.
 // By default enables dotall mode (?s) where . matches newlines for compatibility with ModSecurity.
 //
+// The pattern runs on UTF-8 characters, so . and negated classes count a multi-byte
+// sequence once. For a pattern that counts characters this way and names no non-ASCII
+// character, a value with non-ASCII bytes that does not match is tried once more with every
+// byte as one character, so a rule cannot be evaded by padding with multi-byte sequences.
+// A negated rule (!@rx) still sees the character match. A byte escape such as [\x00-\xff]
+// matches bytes only.
+//
 // Arguments:
 // Regular expression pattern following RE2 syntax. The pattern is automatically wrapped with
 // mode flags for proper matching behavior.
@@ -49,6 +56,7 @@ type rx struct {
 	prefilter    func(string) bool // returns true if regex might match; nil = no prefilter
 	exactMatch   string            // non-empty: pattern is ^literal$; skip NFA entirely
 	exactMatchCI bool              // true when exactMatch uses case-insensitive comparison
+	bytewise     bool              // true: retry non-ASCII values with each byte as a character
 }
 
 // rxCompiled holds all compile-time artifacts for a regex pattern so they can
@@ -60,6 +68,7 @@ type rxCompiled struct {
 	prefilter    func(string) bool
 	exactMatch   string
 	exactMatchCI bool
+	bytewise     bool
 }
 
 var _ plugintypes.Operator = (*rx)(nil)
@@ -74,6 +83,8 @@ type rxMacro struct {
 	options plugintypes.OperatorOptions
 	mu      sync.Mutex
 	cache   map[string]plugintypes.Operator // nil value: the expanded text does not compile
+	// charOnly is set by CharMatchOnly and passed to every expanded pattern.
+	charOnly bool
 }
 
 var _ plugintypes.Operator = (*rxMacro)(nil)
@@ -88,6 +99,9 @@ func (o *rxMacro) Evaluate(tx plugintypes.TransactionState, value string) bool {
 		opts.Arguments = expanded
 		opts.Memoizer = nil // expanded text can be client controlled, do not keep it forever
 		op, _ = newStaticRX(opts)
+		if c, ok := op.(*rx); ok && o.charOnly {
+			c.CharMatchOnly()
+		}
 		o.mu.Lock()
 		if len(o.cache) >= maxRxMacroCache {
 			o.cache = map[string]plugintypes.Operator{}
@@ -150,7 +164,7 @@ func newStaticRX(options plugintypes.OperatorOptions) (plugintypes.Operator, err
 		if err != nil {
 			return nil, err
 		}
-		c := &rxCompiled{re: re}
+		c := &rxCompiled{re: re, bytewise: countsMultibyte(data)}
 		if options.RxPreFilterEnabled {
 			c.minLen = minMatchLength(data)
 			c.prefilter = prefilterFunc(data)
@@ -178,8 +192,17 @@ func newStaticRX(options plugintypes.OperatorOptions) (plugintypes.Operator, err
 		prefilter:    c.prefilter,
 		exactMatch:   c.exactMatch,
 		exactMatchCI: c.exactMatchCI,
+		bytewise:     c.bytewise,
 	}, nil
 }
+
+// CharMatchOnly turns off the retry with each byte as a character. A negated rule
+// calls it: its result must come from the character match alone, or a value the
+// pattern accepts only bytewise would stop the rule from firing.
+func (o *rx) CharMatchOnly() { o.bytewise = false }
+
+// CharMatchOnly does the same for every pattern the macro expands to.
+func (o *rxMacro) CharMatchOnly() { o.charOnly = true }
 
 func (o *rx) Evaluate(tx plugintypes.TransactionState, value string) bool {
 	// Prefiltering evaluation is performed here, skipping regex evaluation for clearly non-matching inputs.
@@ -206,6 +229,18 @@ func (o *rx) Evaluate(tx plugintypes.TransactionState, value string) bool {
 		return ok
 	}
 
+	if o.match(tx, value, false) {
+		return true
+	}
+	if o.bytewise && !isASCII(value) {
+		return o.match(tx, bytesAsRunes(value), true)
+	}
+	return false
+}
+
+// match runs the expression on value. When asRunes is set, value came from
+// bytesAsRunes and captures are turned back into the original bytes.
+func (o *rx) match(tx plugintypes.TransactionState, value string, asRunes bool) bool {
 	if tx.Capturing() {
 		// FindStringSubmatchIndex returns a slice of index pairs [start0, end0, start1, end1, ...]
 		// instead of allocating new strings for each capture group. We then slice the original
@@ -224,7 +259,11 @@ func (o *rx) Evaluate(tx plugintypes.TransactionState, value string) bool {
 			// A negative start index means the group did not participate in the match
 			// (e.g. an optional group like (foo)? when foo is absent).
 			if match[2*i] >= 0 {
-				tx.CaptureField(i, value[match[2*i]:match[2*i+1]])
+				field := value[match[2*i]:match[2*i+1]]
+				if asRunes {
+					field = runesAsBytes(field)
+				}
+				tx.CaptureField(i, field)
 			} else {
 				tx.CaptureField(i, "")
 			}

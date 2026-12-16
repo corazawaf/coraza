@@ -50,9 +50,23 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			}},
 		},
+		{
+			Title: "a negated @rx sees the character match, not the bytewise retry",
+			Stages: []profile.Stage{{
+				Stage: profile.SubStage{
+					// Two characters, six bytes: shorter than six characters, so the rule fires.
+					Input: profile.StageInput{URI: "/?code=%E4%B8%AD%E6%96%87", Method: "GET"},
+					Output: profile.ExpectedOutput{
+						TriggeredRules: []int{818},
+						Interruption:   &profile.ExpectedInterruption{RuleID: 818, Action: "deny", Status: 403},
+					},
+				},
+			}},
+		},
 	},
 	Rules: `
 SecRule ARGS:q "@rx \xe2\x80\xa8" "id:816,phase:1,log,deny,status:403"
 SecRule ARGS:r "@rx \342\200\250" "id:817,phase:1,log,deny,status:403"
+SecRule ARGS:code "!@rx ^.{6,}$" "id:818,phase:1,log,deny,status:403"
 `,
 })
