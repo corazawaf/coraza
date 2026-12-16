@@ -33,12 +33,6 @@ func TestURLEncode(t *testing.T) {
 	if err := bp.ProcessRequest(strings.NewReader(body), v, plugintypes.BodyProcessorOptions{}); err != nil {
 		t.Error(err)
 	}
-	if v.RequestBody().Get() != body {
-		t.Errorf("Expected %s, got %s", body, v.RequestBody().Get())
-	}
-	if rbl, _ := strconv.Atoi(v.RequestBodyLength().Get()); rbl != len(body) {
-		t.Errorf("Expected %d, got %s", len(body), v.RequestBodyLength().Get())
-	}
 	for k, val := range m {
 		if v.ArgsPost().Get(k)[0] != val {
 			t.Errorf("Expected %s, got %s", val, v.ArgsPost().Get(k)[0])

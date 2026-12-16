@@ -5,6 +5,7 @@ package corazawaf
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1113,8 +1114,6 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 	if tx.lastPhase != types.PhaseRequestHeaders {
 		switch {
 		case tx.lastPhase == types.PhaseRequestBody:
-			// This condition can happen quite often when ProcessPartial is used as the write body functions call ProcessRequestBody when
-			// the limit is reached
 			tx.debugLogger.Debug().Msg("Request body processing has been already performed")
 		case tx.lastPhase > types.PhaseRequestBody:
 			tx.debugLogger.Warn().Msg("Skipping anomalous call to ProcessRequestBody. It should have already been called")
@@ -1124,11 +1123,16 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, nil
 	}
 
-	// we won't process empty request bodies or disabled RequestBodyAccess
-	if !tx.RequestBodyAccess || tx.requestBodyBuffer.length == 0 {
+	evalAndReturn := func() (*types.Interruption, error) {
 		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
 		return tx.interruption, nil
 	}
+
+	// Skip body processing if disabled or empty, still running phase rules.
+	if !tx.RequestBodyAccess || tx.requestBodyBuffer.length == 0 {
+		return evalAndReturn()
+	}
+
 	mimeType := ""
 	if m := tx.variables.requestHeaders.Get("content-type"); len(m) > 0 {
 		mimeType = m[0]
@@ -1139,39 +1143,41 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, err
 	}
 
-	rbp := tx.variables.reqbodyProcessor.Get()
+	tx.variables.requestBodyLength.Set(strconv.FormatInt(tx.requestBodyBuffer.Size(), 10))
 
-	// Default variables.ReqbodyProcessor values
-	// XML and JSON must be forced with ctl:requestBodyProcessor=JSON
+	// Only materialize raw bytes when REQUEST_BODY is forced; otherwise stream directly.
+	var procReader io.Reader = reader
 	if tx.ForceRequestBodyVariable {
-		// We force URLENCODED if mimeType is x-www... or we have an empty RBP and ForceRequestBodyVariable
-		if rbp == "" {
-			// TODO(4.x): Evaluate if the new RAW body parser fits better than URLENCODED for the
-			// default forced body processor. See some reasoning in https://github.com/corazawaf/coraza/issues/938:
-			// "meaning that parsing a body of unknown type might waste some time by trying to parse it as urlencoded
-			// for nothing (and possibly set some "garbage" variables if you happen to have a & in it)"
-			rbp = "URLENCODED"
+		rawBytes, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, err
 		}
+		tx.variables.requestBody.Set(string(rawBytes))
+		procReader = bytes.NewReader(rawBytes)
+	}
+
+	rbp := tx.variables.reqbodyProcessor.Get()
+	if tx.ForceRequestBodyVariable && rbp == "" {
+		rbp = "URLENCODED"
 		tx.variables.reqbodyProcessor.Set(rbp)
 	}
+
 	rbp = strings.ToLower(rbp)
 	if rbp == "" {
-		// so there is no bodyprocessor, we don't want to generate an error
-		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
-		return tx.interruption, nil
+		return evalAndReturn()
 	}
+
 	bodyprocessor, err := bodyprocessors.GetBodyProcessor(rbp)
 	if err != nil {
 		tx.generateRequestBodyError(errors.New("invalid body processor"))
-		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
-		return tx.interruption, nil
+		return evalAndReturn()
 	}
 
 	tx.debugLogger.Debug().
 		Str("body_processor", rbp).
 		Msg("Attempting to process request body")
 
-	if err := bodyprocessor.ProcessRequest(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
+	if err := bodyprocessor.ProcessRequest(procReader, tx.Variables(), plugintypes.BodyProcessorOptions{
 		Mime:                      mimeType,
 		StoragePath:               tx.WAF.UploadDir,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
@@ -1179,12 +1185,9 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 	}); err != nil {
 		tx.debugLogger.Error().Err(err).Msg("Failed to process request body")
 		tx.generateRequestBodyError(err)
-		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
-		return tx.interruption, nil
 	}
 
-	tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
-	return tx.interruption, nil
+	return evalAndReturn()
 }
 
 // ProcessResponseHeaders performs the analysis on the response headers.

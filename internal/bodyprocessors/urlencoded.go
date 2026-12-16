@@ -5,7 +5,6 @@ package bodyprocessors
 
 import (
 	"io"
-	"strconv"
 	"strings"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -34,8 +33,6 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 	if truncated {
 		v.ArgumentsLimitReached().(*collections.Single).Set("1")
 	}
-	v.RequestBody().(*collections.Single).Set(b)
-	v.RequestBodyLength().(*collections.Single).Set(strconv.Itoa(len(b)))
 	return nil
 }
 
