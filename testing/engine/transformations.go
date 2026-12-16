@@ -66,6 +66,18 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// the exact-match fast path of @rx stores the capture
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:     "/xmlrpc.php",
+							Headers: map[string]string{"x-cap": "/index.html"},
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{808},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -76,6 +88,11 @@ SecRule REQUEST_HEADERS:test2 "@eq 32" "id:778, phase:1, log, t:none, t:md5, t:h
 SecRule REQUEST_BASENAME "@gt 10" "id:942101,phase:1,block,capture,t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls,t:length, log"
 
 SecRule ARGS:q "@pm A|42|C|44|F" "id:805, phase:1, pass, log"
+
+SecRxPreFilter On
+SecRule REQUEST_HEADERS:x-cap "@rx ^.*$" "id:806,phase:1,pass,capture,nolog"
+SecRule REQUEST_FILENAME "@rx ^/xmlrpc\.php$" "id:807,phase:1,pass,capture,nolog,setvar:'tx.got=%{tx.0}'"
+SecRule TX:got "@streq /xmlrpc.php" "id:808,phase:1,pass,log"
 `,
 })
 

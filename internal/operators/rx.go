@@ -140,10 +140,17 @@ func (o *rx) Evaluate(tx plugintypes.TransactionState, value string) bool {
 	// The \n guard protects against multi-line inputs where (?m)$ matches
 	// before a newline (e.g. "Upload\nmore" would satisfy (?sm)^Upload$).
 	if o.exactMatch != "" && !strings.ContainsRune(value, '\n') {
+		var ok bool
 		if o.exactMatchCI {
-			return strings.EqualFold(value, o.exactMatch)
+			ok = strings.EqualFold(value, o.exactMatch)
+		} else {
+			ok = value == o.exactMatch
 		}
-		return value == o.exactMatch
+		// The whole input is the match: store it as the regex path would.
+		if ok && tx.Capturing() {
+			tx.CaptureField(0, value)
+		}
+		return ok
 	}
 
 	if tx.Capturing() {
@@ -216,7 +223,8 @@ func init() {
 }
 
 // matchesArbitraryBytes checks for control sequences for byte matches in the expression.
-// If the sequences are not valid utf8, it returns true.
+// It returns true if a hex or octal escape names a byte >= 0x80, or if the decoded
+// expression is not valid utf8.
 func matchesArbitraryBytes(expr string) bool {
 	decoded := make([]byte, 0, len(expr))
 	for i := 0; i < len(expr); i++ {
@@ -229,7 +237,8 @@ func matchesArbitraryBytes(expr string) bool {
 			decoded = append(decoded, expr[i:]...)
 			break
 		}
-		if expr[i+1] != 'x' {
+		// Byte escapes are spelled \xNN, \x{NN} or octal \ooo.
+		if expr[i+1] != 'x' && (expr[i+1] < '0' || expr[i+1] > '7') {
 			decoded = append(decoded, expr[i])
 			continue
 		}
@@ -237,9 +246,15 @@ func matchesArbitraryBytes(expr string) bool {
 		// Handle braced hex escapes like \x{bc} by converting to the
 		// unbraced form \xbc so strconv.UnquoteChar can parse them.
 		sub := expr[i:]
-		advance := 3 // default for \xNN (4 chars total, skip 3 extra)
-		if len(sub) >= 6 && sub[2] == '{' {
+		advance := 3 // default for \xNN and \ooo (4 chars total, skip 3 extra)
+		if expr[i+1] == 'x' && len(sub) >= 6 && sub[2] == '{' {
 			if end := strings.IndexByte(sub, '}'); end != -1 {
+				if end-3 > 2 {
+					// More than two digits is a code point, not a byte.
+					decoded = append(decoded, 'x')
+					i += end
+					continue
+				}
 				sub = `\x` + sub[3:end]
 				advance = end
 			}
@@ -252,6 +267,9 @@ func matchesArbitraryBytes(expr string) bool {
 			continue
 		}
 
+		if v >= 0x80 {
+			return true
+		}
 		decoded = append(decoded, byte(v))
 		i += advance
 	}
