@@ -4,6 +4,7 @@
 package bodyprocessors
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -39,7 +40,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	if substringBoundary(mimeType) != params["boundary"] {
 		v.MultipartStrictError().(*collections.Single).Set("1")
 	}
-	mr := multipart.NewReader(reader, params["boundary"])
+	boundary := params["boundary"]
+	counter := &boundaryCounter{r: reader, marker: []byte("--" + boundary)}
+	mr := multipart.NewReader(counter, boundary)
+	parts := 0
 	totalSize := int64(0)
 	filesCol := v.Files()
 	filesTmpNamesCol := v.FilesTmpNames()
@@ -56,6 +60,11 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	for {
 		p, err := mr.NextPart()
 		if err == io.EOF {
+			// A complete body holds one "--boundary" per part plus the closing
+			// one. More means text a backend may read as a delimiter.
+			if boundary != "" && counter.total() > parts+1 {
+				v.MultipartStrictError().(*collections.Single).Set("1")
+			}
 			break
 		}
 		// A body cut by SecRequestBodyLimit under ProcessPartial can also end
@@ -70,6 +79,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			v.MultipartStrictError().(*collections.Single).Set("1")
 			return err
 		}
+		parts++
 		partName := p.FormName()
 		duplicateHeader := false
 		for key, values := range p.Header {
@@ -204,6 +214,48 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		}
 	}
 	return nil
+}
+
+// boundaryCounter passes reads through and counts non-overlapping occurrences
+// of marker in the bytes read, including ones split across reads.
+type boundaryCounter struct {
+	r      io.Reader
+	marker []byte
+	carry  []byte
+	buf    []byte
+	count  int
+}
+
+func (c *boundaryCounter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 && len(c.marker) > 0 {
+		c.scan(p[:n])
+	}
+	return n, err
+}
+
+func (c *boundaryCounter) scan(chunk []byte) {
+	c.buf = append(append(c.buf[:0], c.carry...), chunk...)
+	pos := 0
+	for {
+		i := bytes.Index(c.buf[pos:], c.marker)
+		if i < 0 {
+			break
+		}
+		c.count++
+		pos += i + len(c.marker)
+	}
+	keep := len(c.marker) - 1
+	if keep > len(c.buf)-pos {
+		keep = len(c.buf) - pos
+	}
+	c.carry = append(c.carry[:0], c.buf[len(c.buf)-keep:]...)
+}
+
+// total drains the unread rest of the body (the epilogue) and returns the count.
+func (c *boundaryCounter) total() int {
+	_, _ = io.Copy(io.Discard, c)
+	return c.count
 }
 
 // flagUnexpectedEOF records that a part ended mid-content (io.ErrUnexpectedEOF)
