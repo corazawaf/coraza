@@ -236,9 +236,17 @@ func setInterruptionHeaders(h http.Header, it *types.Interruption) {
 	}
 }
 
-// requestURI returns the URL as String() writes it, but with the path as received
-// (RawPath) when it is a valid encoding of Path, so client escapes are not rewritten.
+// requestURI returns the target for tx.ProcessURI, which parses it again, so it
+// must lead back to the path the handler gets in u, which u.String() may not.
+// It is the URL as String() writes it, but with the path as received (RawPath)
+// when it is a valid encoding of Path, so client escapes are not rewritten.
 func requestURI(u *url.URL) string {
+	if u.OmitHost && strings.HasPrefix(u.EscapedPath(), "//") {
+		// Without an authority a leading "//" would make the first segment a host.
+		withHost := *u
+		withHost.OmitHost = false
+		u = &withHost
+	}
 	if u.Opaque != "" || u.RawPath == "" || u.RawPath == u.EscapedPath() || unescapedPath(u.RawPath) != u.Path {
 		return u.String()
 	}
@@ -247,6 +255,11 @@ func requestURI(u *url.URL) string {
 	c.Path = ""
 	// A raw '#' stays escaped as in String(), because ProcessURI cuts at '#'.
 	rest := strings.ReplaceAll(u.RawPath, "#", "%23")
+	if c.Scheme != "" && c.Host == "" && c.User == nil && strings.HasPrefix(rest, "//") {
+		// String() writes the empty authority "//" only when the path is set:
+		// put it back, or the first path segment would read as the host.
+		rest = "//" + rest
+	}
 	s := c.String()
 	// c.String() holds the URL without its path: insert the path before the query.
 	if i := strings.IndexByte(s, '?'); i != -1 {
