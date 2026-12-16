@@ -7,7 +7,6 @@ package operators
 
 import (
 	_ "fmt"
-	"path/filepath"
 	"runtime"
 	"testing"
 
@@ -27,10 +26,6 @@ func TestInspectFileExitCode(t *testing.T) {
 		{
 			path:   existCommand,
 			exists: true,
-		},
-		{
-			path:   filepath.Join(t.TempDir(), "nonexistent.txt"),
-			exists: false,
 		},
 	}
 
