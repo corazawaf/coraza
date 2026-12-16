@@ -44,7 +44,8 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		v.MultipartStrictError().(*collections.Single).Set("1")
 	}
 	boundary := params["boundary"]
-	counter := &boundaryCounter{r: reader, marker: []byte("--" + boundary)}
+	closing := &closingDelimiterWatcher{r: reader, delimiter: []byte("--" + boundary + "--")}
+	counter := &boundaryCounter{r: closing, marker: []byte("--" + boundary)}
 	lines := newPartHeaderLineChecker(counter, boundary)
 	endings := newLineEndings(lines, boundary)
 	foldScanner := newHeaderFoldingScanner(endings, boundary)
@@ -95,6 +96,11 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			// one. More means text a backend may read as a delimiter.
 			if boundary != "" && counter.count > parts+1 {
 				v.MultipartStrictError().(*collections.Single).Set("1")
+			}
+			// NextRawPart returns a bare io.EOF both at the closing delimiter and when the
+			// body ends inside the next part's header block; only the first is complete.
+			if !closing.seen() {
+				flagUnexpectedEOF(v)
 			}
 			break
 		}
@@ -1051,4 +1057,55 @@ func hasPlainFilename(cd string) bool {
 		raw = unquoted
 	}
 	return raw != ""
+}
+
+// closingDelimiterWatcher passes the body through unchanged and records whether
+// a line holding the closing delimiter ("--boundary--", optionally followed by
+// white space) went by.
+type closingDelimiterWatcher struct {
+	r         io.Reader
+	delimiter []byte
+	line      []byte
+	found     bool
+}
+
+func (w *closingDelimiterWatcher) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	rest := p[:n]
+	for len(rest) > 0 {
+		end := bytes.IndexByte(rest, '\n')
+		chunk := rest
+		if end >= 0 {
+			chunk = rest[:end]
+		}
+		// keep room for 64 bytes of trailing white space and one more byte, so a line with other text never matches
+		if room := len(w.delimiter) + 65 - len(w.line); room > 0 {
+			if len(chunk) < room {
+				room = len(chunk)
+			}
+			w.line = append(w.line, chunk[:room]...)
+		}
+		if end < 0 {
+			break
+		}
+		w.endLine()
+		rest = rest[end+1:]
+	}
+	return n, err
+}
+
+func (w *closingDelimiterWatcher) endLine() {
+	if bytes.Equal(bytes.TrimRight(w.line, " \t\r"), w.delimiter) {
+		w.found = true
+	}
+	w.line = w.line[:0]
+}
+
+// seen reports whether the closing delimiter line has been read, counting a
+// last line that has no line feed.
+func (w *closingDelimiterWatcher) seen() bool {
+	if !w.found {
+		w.endLine()
+	}
+	return w.found
 }

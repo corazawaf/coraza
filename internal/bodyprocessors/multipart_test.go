@@ -326,7 +326,7 @@ Content of a.txt.
 		},
 		{
 			name:              "inMiddleOfHeader",
-			expectStrictError: false, // NextPart() returns io.EOF, not io.ErrUnexpectedEOF
+			expectStrictError: true, // NextPart() returns a bare io.EOF here, but the closing delimiter was never seen
 			input: `
 -----------------------------9051914041544843365972754266
 Content-Disposition: form-data; name="text"
