@@ -143,6 +143,15 @@ SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
     MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
 
+# Rejects a multipart "filename*" whose declared charset is not one the
+# engine reads as-is. A name in another charset (e.g. ibm037, utf-16be) is
+# unreadable to FILES rules but may be decoded by the backend.
+#
+SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
+    "id:'200007',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Multipart filename* declares a charset outside the allowlist.', \
+    logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
+
 # Rejects requests when the argument limit has been reached and arguments
 # were silently dropped. Without this rule, an attacker can flood a request
 # with filler parameters to push a malicious payload past the limit,
