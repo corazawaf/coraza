@@ -453,6 +453,32 @@ func isMultiphaseDoubleEvaluation(tx *Transaction, phase types.RulePhase, r *Rul
 	return false
 }
 
+// isMultiphaseMatchedChainValue reports whether an outer rule of a chain (first or middle) matched a value that is
+// already part of a chain stored in an earlier phase. Its actions are not run again, otherwise they would overwrite
+// what the last rule of the chain set.
+func isMultiphaseMatchedChainValue(tx *Transaction, phase types.RulePhase, r *Rule, chainLevel int, mr types.MatchData) bool {
+	if !r.HasChain {
+		return false
+	}
+	ruleID := r.ID_
+	if ruleID == noID {
+		ruleID = r.ParentID_
+	}
+	for _, matchedRule := range tx.matchedRules {
+		if matchedRule.Rule().ID() != ruleID {
+			continue
+		}
+		for _, md := range matchedRule.MatchedDatas() {
+			if md.ChainLevel() == chainLevel && md.Variable() == mr.Variable() && md.Key() == mr.Key() && md.Value() == mr.Value() {
+				tx.DebugLogger().Debug().Int("rule_id", ruleID).Int("phase", int(phase)).
+					Str("variable", mr.Variable().Name()).Msg("Chain already matched, skipping actions enforcement")
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // chainPartOf checks if a chain is part of a list of already matched chains
 func chainPartOf(newMatchedChain []types.MatchData, matchedChains [][]types.MatchData) bool {
 	for _, matchedChain := range matchedChains {

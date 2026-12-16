@@ -361,10 +361,12 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							// part of the last rule of the chain if the evaluated chained variables already matched. This avoids incrementing the CRS anomaly score multiple
 							// time from the same variables chain.
 							tx.matchVariable(mr)
-							for _, a := range r.actions {
-								if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
-									vLog.Debug().Str("action", a.Name).Msg("Evaluating action")
-									a.Function.Evaluate(r, tx)
+							if !isMultiphaseMatchedChainValue(tx, phase, r, chainLevel, mr) {
+								for _, a := range r.actions {
+									if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
+										vLog.Debug().Str("action", a.Name).Msg("Evaluating action")
+										a.Function.Evaluate(r, tx)
+									}
 								}
 							}
 							// Msg and LogData have to be expanded again because actions execution might have changed them
