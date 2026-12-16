@@ -1859,7 +1859,9 @@ func (tx *Transaction) setTimeVariables() {
 // TransactionVariables has pointers to all the variables of the transaction
 type TransactionVariables struct {
 	// operatorCache holds results operators keep until the variables are reset.
-	operatorCache                map[any]any
+	operatorCache map[any]any
+	// transformationCacheBytes counts what the phase's transformation cache holds.
+	transformationCacheBytes     int
 	args                         *collections.ConcatKeyed
 	argsCombinedSize             *collections.SizeCollection
 	argsGet                      *collections.NamedCollection
@@ -2688,6 +2690,7 @@ type resettable interface {
 
 func (v *TransactionVariables) reset() {
 	v.operatorCache = nil
+	v.transformationCacheBytes = 0
 	v.All(func(_ variables.RuleVariable, col collection.Collection) bool {
 		if r, ok := col.(resettable); ok {
 			r.Reset()

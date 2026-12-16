@@ -283,7 +283,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 					args, errs = r.transformMultiMatchArg(arg)
 					argsLen = len(args)
 				case useCache:
-					args[0], errs = r.transformArg(arg, cache)
+					args[0], errs = r.transformArgBudget(arg, cache, &tx.variables.transformationCacheBytes)
 					argsLen = 1
 				default:
 					args[0], errs = r.executeTransformations(arg.Value())
@@ -466,9 +466,21 @@ func transformationCacheable(rv ruleVariableParams) bool {
 	return true
 }
 
+// maxTransformationCacheBytes bounds what the per-phase cache may hold.
+// Entries past it are not stored; rules that need them recompute.
+const maxTransformationCacheBytes = 4 << 20
+
 // transformArg runs the rule's transformations on arg through the per-phase cache.
 // Callers skip it for variables that are not transformationCacheable.
 func (r *Rule) transformArg(arg types.MatchData, cache map[transformationKey]transformationValue) (string, []error) {
+	var spent int
+	return r.transformArgBudget(arg, cache, &spent)
+}
+
+// transformArgBudget is transformArg with a running count of cached bytes, shared by
+// a rule's arguments within a phase so a handful of large values cannot grow the
+// cache without bound.
+func (r *Rule) transformArgBudget(arg types.MatchData, cache map[transformationKey]transformationValue, spent *int) (string, []error) {
 	argValue := arg.Value()
 	if len(r.transformations) == 0 {
 		return argValue, nil
@@ -507,6 +519,7 @@ func (r *Rule) transformArg(arg types.MatchData, cache map[transformationKey]tra
 
 	// Execute remaining transformations, caching each intermediate step
 	// so later rules sharing a prefix can reuse our work.
+	prev := value
 	for i := startIdx; i < len(r.transformations); i++ {
 		v, _, err := r.transformations[i].Function(value)
 		if err != nil {
@@ -520,6 +533,16 @@ func (r *Rule) transformArg(arg types.MatchData, cache map[transformationKey]tra
 			argValueLen:       argValueLen,
 			transformationsID: r.transformationPrefixIDs[i],
 		}
+		// Charge the entry, plus the value unless it is the string of the last stored entry.
+		cost := 64
+		if len(value) != len(prev) || unsafe.StringData(value) != unsafe.StringData(prev) {
+			cost += len(value)
+		}
+		if *spent+cost > maxTransformationCacheBytes {
+			continue
+		}
+		*spent += cost
+		prev = value
 		cache[key] = transformationValue{arg: value, errs: errs}
 	}
 
