@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -412,105 +413,82 @@ func TestAuditLogRequestBody(t *testing.T) {
 	}
 }
 
-// Arule expected to be logged (log and auditlog flags enabled) should
-// print the error message in the audit log as part of the H section.
-func TestAuditLogHFlag(t *testing.T) {
-	waf := corazawaf.NewWAF()
-	parser := seclang.NewParser(waf)
-	if err := parser.FromString(`
-		SecRuleEngine DetectionOnly
-		SecAuditEngine On
-		SecAuditLogFormat json
-		SecAuditLogType serial
-		SecAuditLogParts AHZ
-		SecAuditLogRelevantStatus ".*"
-		# An audit log should contain messages section on H flag included
-		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'expected rule message'"
-	`); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
-		t.Fatal(err)
-	}
-	tx := waf.NewTransaction()
-	tx.AddGetRequestArgument("test", "test")
-	tx.ProcessRequestHeaders()
-	// now we read file
-	if _, err := file.Seek(0, 0); err != nil {
-		t.Error(err)
-	}
-	tx.ProcessLogging()
-	var al auditlog.Log
-	if err := json.NewDecoder(file).Decode(&al); err != nil {
-		t.Error(err)
-	}
-	if len(al.Messages()) != 1 {
-		t.Fatalf("Expected 1 message, got %d", len(al.Messages()))
+// Part H puts the rules' error log in the audit log messages, once per rule.
+// Not a profile: the harness cannot inspect audit log messages.
+func TestAuditLogErrorMessage(t *testing.T) {
+	tests := []struct {
+		name         string
+		parts        string
+		args         []string
+		rules        int
+		wantMessages int
+		// Indexes of the messages that carry an error message.
+		wantErrMsgs []int
+	}{
+		{name: "H without K", parts: "AHZ", args: []string{"a"}, rules: 1, wantMessages: 1, wantErrMsgs: []int{0}},
+		{name: "K without H", parts: "ABCKZ", args: []string{"a"}, rules: 1, wantMessages: 1},
+		// The error log already lists every match, so it is not repeated per match.
+		{name: "H and K, three matches", parts: "AHKZ", args: []string{"a", "b", "c"}, rules: 1, wantMessages: 3, wantErrMsgs: []int{0}},
+		{name: "H and K, two rules with three matches", parts: "AHKZ", args: []string{"a", "b", "c"}, rules: 2, wantMessages: 6, wantErrMsgs: []int{0, 3}},
 	}
 	type auditLogWithErrMesg interface{ ErrorMessage() string }
-	alWithErrMsg, ok := al.Messages()[0].(auditLogWithErrMesg)
-	if !ok {
-		t.Fatalf("Expected message to be of type auditLogWithErrMesg")
-	}
-	expected := "expected rule message"
-	if !strings.Contains(alWithErrMsg.ErrorMessage(), expected) {
-		t.Errorf("Expected audit log to contain %q, got %q", expected, alWithErrMsg.ErrorMessage())
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			parser := seclang.NewParser(waf)
+			if err := parser.FromString(fmt.Sprintf(`
+				SecRuleEngine DetectionOnly
+				SecAuditEngine On
+				SecAuditLogFormat json
+				SecAuditLogType serial
+				SecAuditLogParts %s
+				SecAuditLogRelevantStatus ".*"
+			`, tt.parts)); err != nil {
+				t.Fatal(err)
+			}
+			for id := 1; id <= tt.rules; id++ {
+				if err := parser.FromString(fmt.Sprintf(`SecRule ARGS "@unconditionalMatch" "id:%d,phase:1,log,auditlog,msg:'expected rule message'"`, id)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file, err := os.CreateTemp(t.TempDir(), "tmp.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
+				t.Fatal(err)
+			}
+			tx := waf.NewTransaction()
+			for _, arg := range tt.args {
+				tx.AddGetRequestArgument(arg, "test")
+			}
+			tx.ProcessRequestHeaders()
+			tx.ProcessLogging()
+			var al auditlog.Log
+			if err := json.NewDecoder(file).Decode(&al); err != nil {
+				t.Fatal(err)
+			}
+			if len(al.Messages()) != tt.wantMessages {
+				t.Fatalf("Expected %d messages, got %d", tt.wantMessages, len(al.Messages()))
+			}
+			var errMsgs []int
+			for i, m := range al.Messages() {
+				if msg := m.(auditLogWithErrMesg).ErrorMessage(); msg != "" {
+					errMsgs = append(errMsgs, i)
+					if !strings.Contains(msg, "expected rule message") {
+						t.Errorf("Expected error message to contain the rule message, got %q", msg)
+					}
+				}
+			}
+			if !slices.Equal(errMsgs, tt.wantErrMsgs) {
+				t.Errorf("Expected error messages on messages %v, got %v", tt.wantErrMsgs, errMsgs)
+			}
+		})
 	}
 }
 
-func TestAuditLogWithKFlagWithoutHFlag(t *testing.T) {
-	waf := corazawaf.NewWAF()
-	parser := seclang.NewParser(waf)
-	if err := parser.FromString(`
-		SecRuleEngine DetectionOnly
-		SecAuditEngine On
-		SecAuditLogFormat json
-		SecAuditLogType serial
-		SecAuditLogParts ABCKZ
-		SecAuditLogRelevantStatus ".*"
-		# auditlog should not contain error logs without H flag included
-		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,auditlog,msg:'unexpected logged message'"
-	`); err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
-		t.Fatal(err)
-	}
-	tx := waf.NewTransaction()
-	tx.AddGetRequestArgument("test", "test")
-	tx.ProcessRequestHeaders()
-	// now we read file
-	if _, err := file.Seek(0, 0); err != nil {
-		t.Error(err)
-	}
-	tx.ProcessLogging()
-	var al auditlog.Log
-	if err := json.NewDecoder(file).Decode(&al); err != nil {
-		t.Error(err)
-	}
-	if len(al.Messages()) != 1 {
-		t.Fatalf("Expected 1 message, got %d", len(al.Messages()))
-	}
-	type auditLogWithErrMesg interface{ ErrorMessage() string }
-	alWithErrMsg, ok := al.Messages()[0].(auditLogWithErrMesg)
-	if !ok {
-		t.Fatalf("Expected message to be of type auditLogWithErrMesg")
-	}
-	notExpected := "unexpected logged message"
-	if strings.Contains(alWithErrMsg.ErrorMessage(), notExpected) {
-		t.Errorf("Not expected audit log to contain %q, got %q", notExpected, alWithErrMsg.ErrorMessage())
-	}
-}
 func TestAuditLogRelevantOnlyDetectionOnly(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	parser := seclang.NewParser(waf)
