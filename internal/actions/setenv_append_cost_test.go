@@ -5,9 +5,9 @@ package actions
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
 )
@@ -29,6 +29,8 @@ func evalSetenv(t *testing.T, tx *corazawaf.Transaction, data string) {
 }
 
 // A setenv that appends to its own variable must not copy the whole value every time.
+// It is measured in bytes allocated, not wall time, so -race and slow runners do not matter:
+// copying the value on every append allocates about 15 GB here, appending in place a few MB.
 func TestSetenvSelfAppendCost(t *testing.T) {
 	const n = 40000
 	tx := corazawaf.NewWAF().NewTransaction()
@@ -37,12 +39,14 @@ func TestSetenvSelfAppendCost(t *testing.T) {
 	if err := app.Init(&md{}, "ZZ_APPEND_COST=%{ENV.ZZ_APPEND_COST}<REQUEST_COOKIES:a>"); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	for i := 0; i < n; i++ {
 		app.Evaluate(&md{}, tx)
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("%d appends took %v", n, d)
+	runtime.ReadMemStats(&after)
+	if b := after.TotalAlloc - before.TotalAlloc; b > 256<<20 {
+		t.Errorf("%d appends allocated %d MiB", n, b>>20)
 	}
 	if got, want := envValue(tx, "ZZ_APPEND_COST"), "a"+strings.Repeat("<REQUEST_COOKIES:a>", n); got != want {
 		t.Errorf("value differs from the plain concatenation (len %d, want %d)", len(got), len(want))
