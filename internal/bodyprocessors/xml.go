@@ -52,6 +52,9 @@ func readXML(reader io.Reader) ([]string, []string, error) {
 func readXMLCut(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []string, error) {
 	var raw bytes.Buffer
 	attrs, content, err := decodeXML(io.TeeReader(reader, &raw), maxDepth, cutByLimit)
+	if err == nil {
+		err = checkXMLRefs(raw.Bytes(), cutByLimit)
+	}
 	if err != nil || !slices.ContainsFunc(attrs, func(v string) bool { return strings.ContainsAny(v, "\t\r\n") }) {
 		return attrs, content, err
 	}
@@ -240,6 +243,68 @@ func checkXMLDecl(decl string) error {
 		}
 		decl = after
 	}
+}
+
+// checkXMLRefs refuses an entity reference that XML 1.0 does not declare
+// (WFC: Entity Declared). Without an internal subset, which is refused already,
+// only lt, gt, amp, apos, quot and character references are declared. The decoder
+// keeps an undeclared reference as text and replaces HTML names, so it does not
+// read such a body as an XML parser does. Comments, CDATA sections, processing
+// instructions and declarations, where '&' is plain text, are skipped. A reference
+// left open at the end is accepted only when cut is set.
+func checkXMLRefs(b []byte, cut bool) error {
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '<':
+			var end string
+			switch rest := b[i:]; {
+			case bytes.HasPrefix(rest, []byte("<!--")):
+				end = "-->"
+			case bytes.HasPrefix(rest, []byte("<![CDATA[")):
+				end = "]]>"
+			case bytes.HasPrefix(rest, []byte("<?")):
+				end = "?>"
+			case bytes.HasPrefix(rest, []byte("<!")):
+				end = ">"
+			default:
+				continue
+			}
+			j := bytes.Index(b[i+1:], []byte(end))
+			if j == -1 {
+				return nil
+			}
+			i += j + len(end)
+		case '&':
+			j := bytes.IndexByte(b[i:], ';')
+			if j == -1 {
+				if cut {
+					return nil
+				}
+				return errors.New("xml: unterminated entity reference")
+			}
+			if !declaredXMLRef(string(b[i+1 : i+j])) {
+				return errors.New("xml: undeclared entity reference")
+			}
+			i += j
+		}
+	}
+	return nil
+}
+
+func declaredXMLRef(name string) bool {
+	switch name {
+	case "lt", "gt", "amp", "apos", "quot":
+		return true
+	}
+	digits, ok := strings.CutPrefix(name, "#x")
+	isDigit := func(r rune) bool { return (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') }
+	if !ok {
+		if digits, ok = strings.CutPrefix(name, "#"); !ok {
+			return false
+		}
+		isDigit = func(r rune) bool { return r >= '0' && r <= '9' }
+	}
+	return digits != "" && strings.IndexFunc(digits, func(r rune) bool { return !isDigit(r) }) == -1
 }
 
 func isUnexpectedEOFXMLSyntaxError(err error) bool {
