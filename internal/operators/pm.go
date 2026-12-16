@@ -7,6 +7,7 @@ package operators
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	ahocorasick "github.com/petar-dambovaliev/aho-corasick"
 
@@ -15,11 +16,12 @@ import (
 
 // Description:
 // Performs case-insensitive pattern matching using the Aho-Corasick algorithm for efficient
-// multi-pattern searching. Matches space-separated keywords or patterns provided as arguments.
+// multi-pattern searching. Matches keywords separated by white space or patterns provided as arguments.
 //
 // Arguments:
-// Space-separated keywords or patterns to match. Supports Snort data syntax like "A|42|C|44|F"
-// for hex notation. All patterns are converted to lowercase for case-insensitive matching.
+// Keywords or patterns to match, separated by white space. Supports Snort data syntax like "A|42|C|44|F"
+// for hex notation. ASCII letters match case-insensitively; other bytes match as written, and a phrase with
+// non-ASCII bytes also matches in its lower-cased form.
 //
 // Returns:
 // true if any of the patterns are found in the input, false otherwise
@@ -44,8 +46,7 @@ var _ plugintypes.Operator = (*pm)(nil)
 func newPM(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 	data := options.Arguments
 
-	data = strings.ToLower(data)
-	dict := strings.Split(data, " ")
+	dict := pmPatterns(pmDict(data))
 	builder := ahocorasick.NewAhoCorasickBuilder(ahocorasick.Opts{
 		AsciiCaseInsensitive: true,
 		MatchOnlyWholeWords:  false,
@@ -54,8 +55,79 @@ func newPM(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 	})
 
 	m, _ := memoizeDo(options.Memoizer, memoizeKey("pm", dict...), func() (any, error) { return builder.Build(dict), nil })
-	// TODO this operator is supposed to support snort data syntax: "@pm A|42|C|44|F"
 	return &pm{matcher: m.(ahocorasick.AhoCorasick), minLen: minPatternLen(dict)}, nil
+}
+
+// isPMSpace reports whether r separates @pm phrases: any ASCII white space.
+func isPMSpace(r rune) bool {
+	return r == ' ' || (r >= '\t' && r <= '\r')
+}
+
+// pmDict splits the argument into phrases, separated by runs of white space
+// so no phrase is ever empty. Between a pair of '|' the text is hex: each two
+// digits are one byte, literal spaces between bytes are skipped. A malformed
+// hex part (empty, an odd digit, a space inside a byte or a non-hex character)
+// leaves the whole argument undecoded.
+func pmDict(data string) []string {
+	plain := strings.FieldsFunc(data, isPMSpace)
+	if !strings.Contains(data, "|") {
+		return plain
+	}
+	var out []string
+	var cur []byte
+	inHex, hi, start := false, -1, 0
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		switch {
+		case c == '|':
+			if inHex && (hi >= 0 || len(cur) == start) {
+				return plain
+			}
+			inHex = !inHex
+			start = len(cur)
+		case inHex && c == ' ':
+			if hi >= 0 {
+				return plain
+			}
+		case inHex:
+			v := hexVal(c)
+			if v < 0 {
+				return plain
+			}
+			if hi < 0 {
+				hi = v
+			} else {
+				cur = append(cur, byte(hi<<4|v))
+				hi = -1
+			}
+		case isPMSpace(rune(c)):
+			if len(cur) > 0 {
+				out = append(out, string(cur))
+				cur = cur[:0]
+			}
+		default:
+			cur = append(cur, c)
+		}
+	}
+	if inHex {
+		return plain
+	}
+	if len(cur) > 0 {
+		out = append(out, string(cur))
+	}
+	return out
+}
+
+func hexVal(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
 }
 
 func (o *pm) Evaluate(tx plugintypes.TransactionState, value string) bool {
@@ -63,6 +135,20 @@ func (o *pm) Evaluate(tx plugintypes.TransactionState, value string) bool {
 		return false
 	}
 	return pmEvaluate(o.matcher, tx, value)
+}
+
+// pmPatterns returns each phrase as written, plus its lower-cased form when the
+// phrase has a non-ASCII byte (the matcher folds only ASCII letters).
+func pmPatterns(phrases []string) []string {
+	patterns := make([]string, 0, len(phrases))
+	for _, p := range phrases {
+		patterns = append(patterns, p)
+		// strings.ToLower turns an invalid byte into U+FFFD, a phrase nobody wrote.
+		if lower := strings.ToLower(p); lower != p && !isASCII(p) && utf8.ValidString(p) {
+			patterns = append(patterns, lower)
+		}
+	}
+	return patterns
 }
 
 // minPatternLen returns the length of the shortest pattern.
@@ -83,29 +169,13 @@ func minPatternLen(patterns []string) int {
 }
 
 func pmEvaluate(matcher ahocorasick.AhoCorasick, tx plugintypes.TransactionState, value string) bool {
-	iter := matcher.Iter(value)
-
-	if !tx.Capturing() {
-		// Not capturing so just one match is enough.
-		return iter.Next() != nil
+	m := matcher.Iter(value).Next()
+	if m == nil {
+		return false
 	}
-
-	var numMatches int
-	for {
-		m := iter.Next()
-		if m == nil {
-			break
-		}
-
-		tx.CaptureField(numMatches, value[m.Start():m.End()])
-
-		numMatches++
-		if numMatches == 10 {
-			return true
-		}
-	}
-
-	return numMatches > 0
+	// Only the first phrase is captured, as TX.0. TX.1 to TX.9 belong to @rx groups.
+	tx.CaptureField(0, value[m.Start():m.End()])
+	return true
 }
 
 func init() {

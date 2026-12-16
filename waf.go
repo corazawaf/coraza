@@ -117,6 +117,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 
 	// In DetectionOnly mode, set ProcessPartial for body limit actions to avoid disrupting transactions during initial deployment.
 	if waf.RuleEngine == types.RuleEngineDetectionOnly {
+		waf.ConfiguredRequestBodyLimitAction = waf.RequestBodyLimitAction
+		waf.ConfiguredResponseBodyLimitAction = waf.ResponseBodyLimitAction
+		waf.DetectionOnlyOverrodeBodyLimits = true
 		if waf.RequestBodyLimitAction != types.BodyLimitActionProcessPartial {
 			waf.RequestBodyLimitAction = types.BodyLimitActionProcessPartial
 			waf.Logger.Debug().Msg("DetectionOnly mode: SecRequestBodyLimitAction enforced to ProcessPartial")

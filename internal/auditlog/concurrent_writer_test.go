@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,6 +119,57 @@ func TestConcurrentWriterRejectsUnsafeID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A URI (or other request field) with a quote or line break must not let an
+// attacker forge extra index-log fields or split the line in two.
+func TestConcurrentWriterEscapesIndexLine(t *testing.T) {
+	for name, uri := range map[string]string{
+		"quote":      `/t?q=a"b`,
+		"line break": "/t?q=a\r\nFORGED 1.2.3.4 - - [x]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "index.log")
+			config := plugintypes.AuditLogConfig{
+				Target:    target,
+				Dir:       dir,
+				FileMode:  fs.FileMode(0777),
+				DirMode:   fs.FileMode(0777),
+				Formatter: &jsonFormatter{},
+			}
+			writer := &concurrentWriter{}
+			if err := writer.Init(config); err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+
+			al := &Log{Transaction_: Transaction{
+				UnixTimestamp_: time.Now().UnixNano(),
+				ID_:            "123",
+				Request_:       &TransactionRequest{Method_: "GET", URI_: uri, HTTPVersion_: "HTTP/1.1"},
+				Response_:      &TransactionResponse{Status_: 201},
+			}}
+			if err := writer.Write(al); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lines := splitTrimmedLines(string(data)); len(lines) != 1 {
+				t.Errorf("want one index line, have %d: %q", len(lines), data)
+			}
+		})
+	}
+}
+
+func splitTrimmedLines(s string) []string {
+	s = strings.TrimSuffix(s, "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
 }
 
 func TestConcurrentWriterSuccess(t *testing.T) {

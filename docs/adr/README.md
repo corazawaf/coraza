@@ -134,5 +134,7 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0063](0063-transaction-id-validation.md) | [#1743](https://github.com/corazawaf/coraza/pull/1743) | 2026-10-18 (expected) | unreleased | F | Replace transaction IDs that cannot be a path element or a log field |
 | [0071](0071-empty-transformation-cache-at-phase-end.md) | [#1865](https://github.com/corazawaf/coraza/pull/1865) | 2026-11-27 | unreleased | ⚡ | Empty the transformation cache when a phase ends |
 | [0072](0072-rx-prefilter-matcher-sizing.md) | [#1806](https://github.com/corazawaf/coraza/pull/1806) | 2026-11-05 (expected) | unreleased | ⚡ | `@rx` `anyRequired` matcher sized for one needle per keyword |
+| [0073](0073-detectsqli-windowed-inspection.md) | No linked issue | 2026-11-25 | unreleased | ⚡ | Inspect long `@detectSQLi` values in overlapping windows |
+| [0074](0074-audit-error-line-once-per-rule.md) | No linked issue | 2026-12-11 | unreleased | ⚡ | Write a rule's error line once per rule in audit log part K |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor

@@ -8,11 +8,11 @@ package operators
 import (
 	"bufio"
 	"bytes"
-	"strings"
 
 	ahocorasick "github.com/petar-dambovaliev/aho-corasick"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	utils "github.com/corazawaf/coraza/v3/internal/strings"
 )
 
 // Description:
@@ -45,17 +45,23 @@ func newPMFromFile(options plugintypes.OperatorOptions) (plugintypes.Operator, e
 
 	var lines []string
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
 	for sc.Scan() {
 		l := sc.Text()
-		l = strings.TrimSpace(l)
+		l = utils.TrimASCIISpace(l)
 		if len(l) == 0 {
 			continue
 		}
 		if l[0] == '#' {
 			continue
 		}
-		lines = append(lines, strings.ToLower(l))
+		lines = append(lines, l)
 	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+
+	lines = pmPatterns(lines)
 
 	builder := ahocorasick.NewAhoCorasickBuilder(ahocorasick.Opts{
 		AsciiCaseInsensitive: true,

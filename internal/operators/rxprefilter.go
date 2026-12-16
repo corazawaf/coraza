@@ -1063,23 +1063,32 @@ func containsFoldASCIIOnly(s, needle string) bool {
 		upper = first - ('a' - 'A')
 	}
 
+	// nextLo and nextHi are the next positions of each case of the first byte,
+	// kept so a search is repeated only after the loop has passed its result.
+	nextLo, nextHi := -1, -1
 	for i := 0; i <= limit; {
 		// strings.IndexByte is accelerated by the Go runtime (SIMD on
 		// amd64/arm64, scalar elsewhere) and is correct on every platform.
-		lo := strings.IndexByte(s[i:], first)
-		if hasUpper {
-			hi := strings.IndexByte(s[i:], upper)
-			if hi >= 0 && (lo < 0 || hi < lo) {
-				lo = hi
+		if nextLo < i {
+			nextLo = len(s)
+			if lo := strings.IndexByte(s[i:], first); lo >= 0 {
+				nextLo = i + lo
 			}
 		}
-		if lo < 0 {
+		pos := nextLo
+		if hasUpper {
+			if nextHi < i {
+				nextHi = len(s)
+				if hi := strings.IndexByte(s[i:], upper); hi >= 0 {
+					nextHi = i + hi
+				}
+			}
+			pos = min(pos, nextHi)
+		}
+		if pos > limit {
 			return false
 		}
-		i += lo
-		if i > limit {
-			return false
-		}
+		i = pos
 		if equalFoldASCIIBytes(s[i:i+nlen], needle) {
 			return true
 		}

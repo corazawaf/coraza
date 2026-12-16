@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/collections"
 	urlutil "github.com/corazawaf/coraza/v3/internal/url"
@@ -23,13 +24,25 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 
 	values, truncated := urlutil.ParseQuery(buf.String(), '&', options.ArgumentLimit)
 	argsCol := v.ArgsPost()
-	for k, vs := range values {
-		argsCol.Set(k, vs)
+	// Add, not Set: ARGS_POST folds key case, so "user" and "User" share an
+	// entry and a Set would discard the other's values.
+	for _, kv := range pairs {
+		argsCol.Add(kv.Key, kv.Value)
+		addPHPAlias(argsCol, kv.Key, kv.Value)
 	}
 	if truncated {
 		v.ArgumentsLimitReached().(*collections.Single).Set("1")
 	}
 	return nil
+}
+
+// addPHPAlias also files the pair under the name a PHP backend would use.
+func addPHPAlias(col collection.Map, key, value string) {
+	if alias := urlutil.PHPName(key); alias != "" && alias != key {
+		if ac, ok := col.(interface{ AddAlias(key, value string) }); ok {
+			ac.AddAlias(alias, value)
+		}
+	}
 }
 
 func (*urlencodedBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
