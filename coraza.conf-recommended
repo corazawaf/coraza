@@ -55,7 +55,8 @@ SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
 SecRule URI_PARSE_ERROR "@eq 1" \
     "id:'200009',phase:1,t:none,log,deny,status:400,msg:'URI failed to parse.'"
 
-# Configures the maximum JSON recursion depth limit Coraza will accept.
+# Configures the maximum nesting depth Coraza will accept in a JSON or XML
+# request body.
 SecRequestBodyJsonDepthLimit 1024
 
 # Maximum number of arguments Coraza keeps from each source, counted

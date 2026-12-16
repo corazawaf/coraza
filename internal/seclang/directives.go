@@ -324,11 +324,12 @@ func directiveSecRequestBodyAccess(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Configures the maximum JSON recursion depth limit Coraza will accept.
+// Description: Configures the maximum nesting depth Coraza will accept in a JSON or XML request body.
 // Default: 1024
 // Syntax: SecRequestBodyJsonDepthLimit [LIMIT]
 // ---
-// Anything over the limit will generate a REQBODY_ERROR in the JSON body processor.
+// Anything over the limit will generate a REQBODY_ERROR in the JSON and XML body processors.
+// For XML the depth is the number of elements open at once.
 //
 // Example:
 // ```seclang

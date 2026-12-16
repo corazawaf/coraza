@@ -16,7 +16,7 @@ type xmlBodyProcessor struct {
 }
 
 func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
-	values, contents, err := readXML(reader)
+	values, contents, err := readXMLDepth(reader, options.RequestBodyRecursionLimit)
 	if err != nil {
 		return err
 	}
@@ -31,6 +31,13 @@ func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Transac
 }
 
 func readXML(reader io.Reader) ([]string, []string, error) {
+	return readXMLDepth(reader, 0)
+}
+
+// readXMLDepth fails once more than maxDepth elements are open at once.
+// A maxDepth of zero or less means no limit.
+func readXMLDepth(reader io.Reader, maxDepth int) ([]string, []string, error) {
+	depth := 0
 	var attrs []string
 	var content []string
 	dec := xml.NewDecoder(reader)
@@ -47,9 +54,15 @@ func readXML(reader io.Reader) ([]string, []string, error) {
 		}
 		switch tok := token.(type) {
 		case xml.StartElement:
+			depth++
+			if maxDepth > 0 && depth > maxDepth {
+				return nil, nil, errors.New("max recursion reached while reading xml object")
+			}
 			for _, attr := range tok.Attr {
 				attrs = append(attrs, attr.Value)
 			}
+		case xml.EndElement:
+			depth--
 		case xml.CharData:
 			if c := strings.TrimSpace(string(tok)); c != "" {
 				content = append(content, c)
