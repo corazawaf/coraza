@@ -2200,7 +2200,7 @@ func NewTransactionVariables() *TransactionVariables {
 
 	v.argsGetNames = v.argsGet.Names(variables.ArgsGetNames)
 	v.argsPostNames = v.argsPost.Names(variables.ArgsPostNames)
-	v.argsCombinedSize = collections.NewSizeCollection(variables.ArgsCombinedSize, v.argsGet, v.argsPost)
+	v.argsCombinedSize = collections.NewSizeCollection(variables.ArgsCombinedSize, v.argsGet, v.argsPost, v.argsPath)
 	v.args = collections.NewConcatKeyed(
 		variables.Args,
 		v.argsGet,
