@@ -388,39 +388,6 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 	return false
 }
 
-// generateChainMatches generates matched chains based on the matchedValues. The latter provides all the variables that matched and their depth in the chain
-// generateChainMatches splits them into variables chains matches.
-// E.g. REQUEST_URI (chainLevel 0), REQUEST_URI (chainLevel 1), REQUEST_HEADERS (chainLevel 1), REQUEST_BODY (chainLevel 2), REQUEST_HEADERS (chainLevel 2)
-// REQUEST_URI - REQUEST_URI - REQUEST_BODY
-// REQUEST_URI - REQUEST_URI - REQUEST_HEADERS
-// REQUEST_URI - REQUEST_HEADERS - REQUEST_BODY
-// REQUEST_URI - REQUEST_HEADERS - REQUEST_HEADERS
-func generateChainMatches(tx *Transaction, matchedValues []types.MatchData, currentDepth int, buildingMatchedChain []types.MatchData, matchedChainsResult *[][]types.MatchData) {
-
-	finalDepth := matchedChainDepth(matchedValues)
-
-	// Iterate the variables based on the chain level (first all the variables at level 0, then all the variables at level 1, etc.)
-	for _, mv := range matchedValues {
-		if mv.ChainLevel() == currentDepth {
-			var localebuildingMatchedChain []types.MatchData
-			if buildingMatchedChain == nil {
-				localebuildingMatchedChain = []types.MatchData{}
-			} else {
-				localebuildingMatchedChain = make([]types.MatchData, len(buildingMatchedChain))
-				copy(localebuildingMatchedChain, buildingMatchedChain)
-			}
-			localebuildingMatchedChain = append(localebuildingMatchedChain, mv)
-
-			if mv.ChainLevel() == finalDepth {
-				// We have reached the last level of the chain, we can generate the matched chains
-				*matchedChainsResult = append(*matchedChainsResult, localebuildingMatchedChain)
-				continue
-			}
-			generateChainMatches(tx, matchedValues, currentDepth+1, localebuildingMatchedChain, matchedChainsResult)
-		}
-	}
-}
-
 // isMultiphaseDoubleEvaluation checks if the rule already matched against the same variables.
 // It avoids running more then once the relative actions (e.g. avoids incrementing the anomaly score twice).
 // Currently, it is intended for chained matches because the same variables are evaluated multiple times and not
@@ -428,48 +395,68 @@ func generateChainMatches(tx *Transaction, matchedValues []types.MatchData, curr
 // is not added to matchedValues (and removed from collectiveMatchedValues)
 func isMultiphaseDoubleEvaluation(tx *Transaction, phase types.RulePhase, r *Rule, collectiveMatchedValues *[]types.MatchData, mr types.MatchData) bool {
 	*collectiveMatchedValues = append(*collectiveMatchedValues, mr)
+	// noID is not a parent to look for: it is the ParentID_ of every rule that is not chained,
+	// and the ID of every matched rule that has no id. Return before any work proportional
+	// to the values matched so far, which every match of an unchained rule would pay.
+	if r.ParentID_ == noID {
+		return false
+	}
 
+	depth := -1
 	for _, matchedRule := range tx.matchedRules {
-		// noID is not a parent to look for: it is the ParentID_ of every rule that is not chained,
-		// and the ID of every matched rule that has no id.
-		if r.ParentID_ != noID && matchedRule.Rule().ID() == r.ParentID_ && matchedChainDepth(matchedRule.MatchedDatas()) == matchedChainDepth(*collectiveMatchedValues) {
-			// This might be a double match, let's generate the chains that already matched and the one that just matched
-			// let's see if all the latter already matched.
-
-			// generateChainMatches generates matched chains based on the matchedValues and populates matchedChains and collectiveMatchedChains variables
-			var matchedChains, collectiveMatchedChains [][]types.MatchData
-			generateChainMatches(tx, matchedRule.MatchedDatas(), 0, nil, &matchedChains)
-			generateChainMatches(tx, *collectiveMatchedValues, 0, nil, &collectiveMatchedChains)
-
-			// Check if a newly matched chain (part of collectiveMatchedChain) already matched
-			for _, newMatchedChain := range collectiveMatchedChains {
-				// if collectiveMatchedChain is inside matchedChains, then it is a double match
-				if chainPartOf(newMatchedChain, matchedChains) {
-					// if this point is reached, it means that these chained values already matched
-					// We have to skip actions execution in order to avoid double match against the same variable and consequent double actions execution
-					var res strings.Builder
-					for n, m := range newMatchedChain {
-						if n != 0 {
-							res.WriteString(" - ")
-						}
-						res.WriteString(m.Variable().Name())
-					}
-					rid := r.ID_
-					if rid == 0 {
-						rid = r.ParentID_
-					}
-					tx.DebugLogger().Debug().Int("rule_id", rid).Int("phase", int(phase)).
-						Str("matched chain", res.String()).Msg("Chain already matched, skipping actions enforcement")
-					// The rule already matched against the same variables, we skip it
-					// we skip this variable and remove it from the collectiveMatchedValues slice
-					*collectiveMatchedValues = (*collectiveMatchedValues)[:len(*collectiveMatchedValues)-1]
-					return true
-				}
-			}
-			// if this point is reached, it means that these chained values did not match yet
-			// we can continue iterating the matched values, generate new matched chains and repeat the check
+		if matchedRule.Rule().ID() != r.ParentID_ {
 			continue
 		}
+		if depth < 0 {
+			depth = matchedChainDepth(*collectiveMatchedValues)
+		}
+		if matchedChainDepth(matchedRule.MatchedDatas()) != depth {
+			continue
+		}
+		// A chain is one value per level, and every combination exists, so a new chain
+		// already matched when, at each level, some value of this evaluation matched before.
+		type levelValue struct {
+			level    int
+			variable variables.RuleVariable
+			value    string
+		}
+		matched := make(map[levelValue]struct{}, len(matchedRule.MatchedDatas()))
+		for _, md := range matchedRule.MatchedDatas() {
+			matched[levelValue{md.ChainLevel(), md.Variable(), md.Value()}] = struct{}{}
+		}
+		// First shared value per level, in evaluation order.
+		shared := make([]types.MatchData, depth+1)
+		for _, md := range *collectiveMatchedValues {
+			if l := md.ChainLevel(); l >= 0 && l <= depth && shared[l] == nil {
+				if _, ok := matched[levelValue{l, md.Variable(), md.Value()}]; ok {
+					shared[l] = md
+				}
+			}
+		}
+		var res strings.Builder
+		complete := true
+		for n, m := range shared {
+			if m == nil {
+				complete = false
+				break
+			}
+			if n != 0 {
+				res.WriteString(" - ")
+			}
+			res.WriteString(m.Variable().Name())
+		}
+		if !complete {
+			continue
+		}
+		// The chained values already matched: skip the actions to avoid running them twice.
+		rid := r.ID_
+		if rid == 0 {
+			rid = r.ParentID_
+		}
+		tx.DebugLogger().Debug().Int("rule_id", rid).Int("phase", int(phase)).
+			Str("matched chain", res.String()).Msg("Chain already matched, skipping actions enforcement")
+		*collectiveMatchedValues = (*collectiveMatchedValues)[:len(*collectiveMatchedValues)-1]
+		return true
 	}
 	return false
 }
@@ -496,25 +483,6 @@ func isMultiphaseMatchedChainValue(tx *Transaction, phase types.RulePhase, r *Ru
 				return true
 			}
 		}
-	}
-	return false
-}
-
-// chainPartOf checks if a chain is part of a list of already matched chains
-func chainPartOf(newMatchedChain []types.MatchData, matchedChains [][]types.MatchData) bool {
-	for _, matchedChain := range matchedChains {
-		var differentMatch bool
-		for n, newMatchedValue := range newMatchedChain {
-			if newMatchedValue.Variable() != matchedChain[n].Variable() || newMatchedValue.Value() != matchedChain[n].Value() {
-				differentMatch = true
-				break
-			}
-		}
-		if differentMatch {
-			continue
-		}
-		// we found a chain already matched
-		return true
 	}
 	return false
 }
