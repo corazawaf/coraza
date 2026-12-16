@@ -239,6 +239,16 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 	return types.PhaseUnknown
 }
 
+// minPhaseForRule is minPhase, except that a counted ARGS or ARGS_NAMES is not
+// deferred past the rule's own phase, as in the default build.
+func minPhaseForRule(v variables.RuleVariable, rulePhase types.RulePhase) types.RulePhase {
+	min := minPhase(v)
+	if (v == variables.Args || v == variables.ArgsNames) && rulePhase < min {
+		return rulePhase
+	}
+	return min
+}
+
 // ComputeChainMinPhase sets chainMinPhase, the minimum phase among all the rules in which the
 // chained rule may match. We evaluate the min possible phase for each rule in the chain and we take
 // the minimum in common.
@@ -251,7 +261,7 @@ func (r *Rule) ComputeChainMinPhase() {
 		for c := r.Chain; c != nil; c = c.Chain {
 			singleChainedRuleMinPhase := types.PhaseUnknown
 			for _, v := range c.variables {
-				min := minPhase(v.Variable)
+				min := minPhaseForRule(v.Variable, r.Phase_)
 				if min == types.PhaseUnknown {
 					continue
 				}
@@ -272,7 +282,7 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 		return false
 	}
 	if r.ParentID_ == 0 && (!r.HasChain || phase >= r.chainMinPhase) {
-		min := minPhase(variable)
+		min := minPhaseForRule(variable, r.Phase_)
 		// When multiphase evaluation is enabled, any variable is evaluated at its
 		// earliest possible phase, so we make sure to skip in other phases.
 		if min != types.PhaseUnknown {

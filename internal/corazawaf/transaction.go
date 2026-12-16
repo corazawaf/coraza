@@ -753,7 +753,8 @@ func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVaria
 			c.Variable = variables.ArgsPostNames
 			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
 		}
-		return
+		// A counted ARGS or ARGS_NAMES is not split, so remove it by its own name too.
+		c.Variable = variable
 	}
 	tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
 }
