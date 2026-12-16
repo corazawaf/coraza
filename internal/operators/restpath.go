@@ -48,10 +48,16 @@ type restpath struct {
 var _ plugintypes.Operator = (*restpath)(nil)
 
 func compileRESTPath(options plugintypes.OperatorOptions, class string) (*regexp.Regexp, error) {
-	data := strings.ReplaceAll(options.Arguments, "/", "\\/")
-	for _, token := range rePathTokenRe.FindAllStringSubmatch(data, -1) {
-		data = strings.Replace(data, token[0], fmt.Sprintf("(?P<%s>%s+)", token[1], class), 1)
+	// Text outside the placeholders is literal, so it is quoted; placeholders become named groups.
+	var sb strings.Builder
+	last := 0
+	for _, loc := range rePathTokenRe.FindAllStringSubmatchIndex(options.Arguments, -1) {
+		sb.WriteString(regexp.QuoteMeta(options.Arguments[last:loc[0]]))
+		fmt.Fprintf(&sb, "(?P<%s>%s+)", options.Arguments[loc[2]:loc[3]], class)
+		last = loc[1]
 	}
+	sb.WriteString(regexp.QuoteMeta(options.Arguments[last:]))
+	data := sb.String()
 
 	re, err := memoizeDo(options.Memoizer, "regexp:"+data, func() (any, error) { return regexp.Compile(data) })
 	if err != nil {

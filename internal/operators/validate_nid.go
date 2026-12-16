@@ -76,18 +76,14 @@ func newValidateNID(options plugintypes.OperatorOptions) (plugintypes.Operator, 
 func (o *validateNid) Evaluate(tx plugintypes.TransactionState, value string) bool {
 	matches := o.re.FindAllStringSubmatch(value, 11)
 
-	res := false
-	for i, m := range matches {
-		if i >= 10 {
-			break
-		}
-		// should we capture more than one NID?
+	for _, m := range matches {
 		if o.fn(m[0]) {
-			res = true
-			tx.CaptureField(i, m[0])
+			// Only the first valid number is captured, as TX.0; TX.1-9 belong to @rx groups.
+			tx.CaptureField(0, m[0])
+			return true
 		}
 	}
-	return res
+	return false
 }
 
 var nonDigitOrK = regexp.MustCompile(`[^\dk]`)

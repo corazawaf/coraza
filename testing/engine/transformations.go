@@ -55,6 +55,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// @pm decodes the |hex| notation
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=xxABCDFxx",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{805},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -63,6 +74,8 @@ SecRule REQUEST_HEADERS:test "81dc9bdb52d04dc20036dbd8313ed055" "id:777, phase:1
 SecRule REQUEST_HEADERS:test2 "@eq 32" "id:778, phase:1, log, t:none, t:md5, t:hexEncode, t:length"
 
 SecRule REQUEST_BASENAME "@gt 10" "id:942101,phase:1,block,capture,t:none,t:utf8toUnicode,t:urlDecodeUni,t:removeNulls,t:length, log"
+
+SecRule ARGS:q "@pm A|42|C|44|F" "id:805, phase:1, pass, log"
 `,
 })
 
