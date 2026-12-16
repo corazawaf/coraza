@@ -229,5 +229,19 @@
       "input" : "foo\\bar",
       "name" : "normalisePathWin",
       "type" : "tfn"
+   },
+   {
+      "output" : "/admin/",
+      "ret" : 1,
+      "type" : "tfn",
+      "input" : "\\admin\\.",
+      "name" : "normalisePathWin"
+   },
+   {
+      "output" : "/admin/",
+      "ret" : 1,
+      "type" : "tfn",
+      "input" : "/admin/x/..",
+      "name" : "normalisePathWin"
    }
 ]

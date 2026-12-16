@@ -30,6 +30,18 @@ func TestLowerCase(t *testing.T) {
 			input: "ThIs Is A tExT fOr TeStInG lOwErCaSe FuNcTiOnAlItY.",
 			want:  "this is a text for testing lowercase functionality.",
 		},
+		{
+			input: "ABC\xc6\xbc\xc3\x89\xc4\xb0",
+			want:  "abc\xc6\xbc\xc3\x89\xc4\xb0",
+		},
+		{
+			input: "UNION\xa0SELECT",
+			want:  "union\xa0select",
+		},
+		{
+			input: "\xe2\x84\xaa",
+			want:  "\xe2\x84\xaa",
+		},
 	}
 
 	for _, tc := range tests {
@@ -44,6 +56,10 @@ func TestLowerCase(t *testing.T) {
 			}
 			if have != tt.want {
 				t.Errorf("have %q, want %q", have, tt.want)
+			}
+			// One copy of the input at most, never a second one for the result.
+			if n := testing.AllocsPerRun(10, func() { _, _, _ = lowerCase(tt.input) }); n > 1 {
+				t.Errorf("%v allocations, want at most 1", n)
 			}
 		})
 	}

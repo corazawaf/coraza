@@ -212,3 +212,68 @@ SecRule REQUEST_BODY "multi_skipafter_phase" "id:52, phase:2, t:none, log, deny,
 SecMarker LOCATION_TWO
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Description: "Tests skipafter action with a rule id target",
+		Enabled:     true,
+		Name:        "skipafter_3.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "skipafter rule id",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/rule_id",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{400, 403},
+							NonTriggeredRules: []int{401, 402},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/removed",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{410, 413},
+							NonTriggeredRules: []int{411, 412},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/other_phase",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{420, 422, 423},
+							NonTriggeredRules: []int{421},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecDebugLogLevel 5
+
+# skipAfter accepts the id of a rule; resumes with the rule that follows it
+SecRule REQUEST_URI "@beginsWith /rule_id" "id:400,phase:1,pass,log,skipAfter:402"
+SecRule REQUEST_URI "@beginsWith /rule_id" "id:401,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /rule_id" "id:402,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /rule_id" "id:403,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /removed" "id:410,phase:1,pass,log,ctl:ruleRemoveById=412,skipAfter:412"
+SecRule REQUEST_URI "@beginsWith /removed" "id:411,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /removed" "id:412,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /removed" "id:413,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /other_phase" "id:420,phase:1,pass,log,skipAfter:422"
+SecRule REQUEST_URI "@beginsWith /other_phase" "id:421,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /other_phase" "id:422,phase:2,pass,log"
+SecRule REQUEST_URI "@beginsWith /other_phase" "id:423,phase:1,pass,log"
+`,
+})

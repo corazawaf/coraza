@@ -54,7 +54,8 @@ func TestRbl(t *testing.T) {
 	defer mockdns.UnpatchNet(op.(*rbl).resolver)
 
 	t.Run("Valid hostname with no TXT record", func(t *testing.T) {
-		if op.Evaluate(nil, "valid_no_txt") {
+		// The address record is the listing; the TXT record only carries the reason.
+		if !op.Evaluate(nil, "valid_no_txt") {
 			t.Errorf("Unexpected result for valid hostname with no TXT record")
 		}
 	})

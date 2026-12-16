@@ -118,6 +118,20 @@ func TestApplyAuditLogParts(t *testing.T) {
 			expectedHasError: true,
 		},
 		{
+			name:             "add part keeps mandatory A and Z",
+			base:             AuditLogParts("ABHZ"),
+			modification:     "+E",
+			expectedParts:    AuditLogParts("ABEHZ"),
+			expectedHasError: false,
+		},
+		{
+			name:             "remove part keeps mandatory A and Z",
+			base:             AuditLogParts("ABZ"),
+			modification:     "-B",
+			expectedParts:    AuditLogParts("AZ"),
+			expectedHasError: false,
+		},
+		{
 			name:             "invalid part in removal",
 			base:             AuditLogParts("BC"),
 			modification:     "-X",

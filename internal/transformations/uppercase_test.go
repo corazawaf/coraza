@@ -30,6 +30,18 @@ func TestUpperCase(t *testing.T) {
 			input: "ThIs Is A tExT fOr TeStInG uPPerCAse FuNcTiOnAlItY.",
 			want:  "THIS IS A TEXT FOR TESTING UPPERCASE FUNCTIONALITY.",
 		},
+		{
+			input: "abc\xc6\xbd\xc3\xa9\xc4\xb1",
+			want:  "ABC\xc6\xbd\xc3\xa9\xc4\xb1",
+		},
+		{
+			input: "union\xa0select",
+			want:  "UNION\xa0SELECT",
+		},
+		{
+			input: "\xc3\xa9",
+			want:  "\xc3\xa9",
+		},
 	}
 
 	for _, tc := range tests {
@@ -44,6 +56,10 @@ func TestUpperCase(t *testing.T) {
 			}
 			if have != tt.want {
 				t.Errorf("have %q, want %q", have, tt.want)
+			}
+			// One copy of the input at most, never a second one for the result.
+			if n := testing.AllocsPerRun(10, func() { _, _, _ = upperCase(tt.input) }); n > 1 {
+				t.Errorf("%v allocations, want at most 1", n)
 			}
 		})
 	}

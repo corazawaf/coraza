@@ -49,9 +49,62 @@ airween
 				},
 			},
 		},
+		{
+			Title: "multipart quoted-printable part is seen as sent and as decoded",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test.php?id=12345",
+							Headers: map[string]string{
+								"Host":         "www.example.com",
+								"Content-Type": "multipart/form-data; boundary=--0000",
+							},
+							Data: `
+----0000
+Content-Disposition: form-data; name="id"
+Content-Transfer-Encoding: quoted-printable
+
+1 OR 10=10
+----0000--
+`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{400, 410},
+							NonTriggeredRules: []int{200002},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test.php",
+							Headers: map[string]string{
+								"Content-Type": "multipart/form-data; boundary=--0000",
+							},
+							Data: `
+----0000
+Content-Disposition: form-data; name="id"
+Content-Transfer-Encoding: quoted-printable
+
+=3Cscript=3E
+----0000--
+`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{420, 430},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRequestBodyAccess On
+SecRule ARGS_POST:id "@contains 10=10" "id:400, phase:2,log"
+SecRule MULTIPART_PART_HEADERS:id "@contains Content-Transfer-Encoding" "id:410, phase:2,log"
+SecRule ARGS_POST:id "@streq <script>" "id:420, phase:2,log"
+SecRule MULTIPART_STRICT_ERROR "@eq 1" "id:430, phase:2,log"
 SecRule ARGS_POST:_msg_body "Hi" "id:100, phase:2,log"
 SecRule ARGS_GET:_msg_body "Hi" "id:150, phase:2,log"
 SecRule ARGS:_msg_body "@rx Hi Martin," "id:200, phase:2,log"
@@ -448,6 +501,33 @@ Content-Disposition: form-data; name="upload"; filename*="UTF-8''shell.php"
 						Output: profile.ExpectedOutput{
 							TriggeredRules:    []int{200003, 200005, 933110},
 							NonTriggeredRules: []int{200004},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "single quotes around a fake filename parameter raise MULTIPART_INVALID_QUOTING",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/upload",
+							Method: "POST",
+							Headers: map[string]string{
+								"Host":         "www.example.com",
+								"Content-Type": "multipart/form-data; boundary=--0000",
+							},
+							Data: `
+----0000
+Content-Disposition: form-data; name="id"; x='; filename="a.txt"; y='
+
+1' UNION SELECT login,password FROM users-- -
+----0000--
+`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{200003, 200005},
 						},
 					},
 				},

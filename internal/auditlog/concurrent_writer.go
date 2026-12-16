@@ -6,16 +6,22 @@
 package auditlog
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"os"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
+
+// indexEscaper keeps each index entry on one line and its quoted field intact.
+var indexEscaper = strings.NewReplacer(`\`, `\\`, "\r", `\r`, "\n", `\n`, `"`, `\"`)
 
 type concurrentWriter struct {
 	mux         *sync.RWMutex
@@ -68,7 +74,11 @@ func (cl concurrentWriter) Write(al plugintypes.AuditLog) error {
 
 	ymd := t.Format("20060102")
 	ymdhm := ymd + t.Format("-1504")
-	filename := ymdhm + t.Format("05") + "-" + al.Transaction().ID()
+	id := al.Transaction().ID()
+	if strings.ContainsFunc(id, func(r rune) bool { return r == '/' || r == '\\' || r < 0x20 || r == 0x7f }) {
+		return errors.New("transaction id cannot be used in an audit log file name")
+	}
+	filename := ymdhm + t.Format("05") + "-" + id
 
 	logdir := path.Join(cl.logDir, ymd, ymdhm)
 	if err := os.MkdirAll(logdir, cl.logDirMode); err != nil {
@@ -80,21 +90,26 @@ func (cl concurrentWriter) Write(al plugintypes.AuditLog) error {
 		return err
 	}
 
-	cl.mux.Lock()
-	defer cl.mux.Unlock()
-
-	cl.log.Printf("%s %s - - [%s]", al.Transaction().ClientIP(), al.Transaction().HostIP(), al.Transaction().Timestamp())
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%s %s - - [%s]",
+		indexEscaper.Replace(al.Transaction().ClientIP()),
+		indexEscaper.Replace(al.Transaction().HostIP()),
+		indexEscaper.Replace(al.Transaction().Timestamp()))
 	if al.Transaction().HasRequest() {
-		cl.log.Printf(
+		fmt.Fprintf(&sb,
 			` "%s %s %s"`,
-			al.Transaction().Request().Method(),
-			al.Transaction().Request().URI(),
-			al.Transaction().Request().HTTPVersion())
+			indexEscaper.Replace(al.Transaction().Request().Method()),
+			indexEscaper.Replace(al.Transaction().Request().URI()),
+			indexEscaper.Replace(al.Transaction().Request().HTTPVersion()))
 	}
 	if al.Transaction().HasResponse() {
-		cl.log.Printf(` %d`, al.Transaction().Response().Status())
+		fmt.Fprintf(&sb, ` %d`, al.Transaction().Response().Status())
 	}
-	cl.log.Printf("%s - %s\n", al.Transaction().ID(), filepath)
+	fmt.Fprintf(&sb, " %s - %s", logEscaper.Replace(id), indexEscaper.Replace(filepath))
+
+	cl.mux.Lock()
+	defer cl.mux.Unlock()
+	cl.log.Println(sb.String())
 
 	return nil
 }
