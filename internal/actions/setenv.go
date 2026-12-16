@@ -15,6 +15,7 @@ import (
 //
 // Description:
 // Creates, removes, and updates environment variables that can be accessed by the implementation.
+// The value is stored in the transaction's ENV collection; the process environment is not modified.
 // > In a trained rule, the action will be executed when an individual rule matches (not the entire chain).
 //
 // Example:
