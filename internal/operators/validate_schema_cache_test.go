@@ -49,14 +49,15 @@ func TestValidateSchemaValidatesBodyOncePerTransaction(t *testing.T) {
 	if len(tx.cache) != 1 {
 		t.Fatalf("expected one cached verdict, got %d", len(tx.cache))
 	}
-	// Flip the stored verdict: a second value must be answered from it, not by validating again.
+	// Flip the stored verdict: a second evaluation of the same body must be answered
+	// from it, not by validating again. A non-empty value is validated itself (pr 83).
 	for k, v := range tx.cache {
 		bv := v.(bodyVerdict)
 		bv.valid = true
 		tx.cache[k] = bv
 	}
-	if op.Evaluate(tx, "second value") {
-		t.Error("expected the stored verdict to be reused for the second value")
+	if op.Evaluate(tx, "") {
+		t.Error("expected the stored verdict to be reused for the same body")
 	}
 
 	// A different body must be validated again.

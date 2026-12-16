@@ -22,9 +22,10 @@ import (
 )
 
 // Description:
-// Validates JSON request or response bodies against a JSON Schema specification.
-// Automatically retrieves JSON data from TX variables (json_request_body or json_response_body)
-// based on the current phase. Returns true if validation fails (schema violation).
+// Validates the value of the rule's variable as JSON against a JSON Schema specification.
+// Only when that value is empty does it fall back to the JSON body kept in TX
+// (json_response_body from phase 4, else json_request_body from phase 2).
+// Returns true if validation fails (schema violation).
 //
 // Numbers are compared as 64-bit floats. A number from 2^53 up that rounds to the same
 // float as a number written in the schema, without being equal to it, is a violation, so
@@ -236,6 +237,12 @@ func rejectOlderDraftKeywords(v any) error {
 }
 
 func (o *validateSchema) Evaluate(tx plugintypes.TransactionState, data string) bool {
+	// The variable the rule inspects is what gets validated; the JSON bodies kept
+	// in TX are only a fallback when that value is empty.
+	if data != "" {
+		return !o.isValidJSON(tx, data)
+	}
+
 	// If we're validating a request/response body, try to get data from the TX variable
 	var bodyData string
 
