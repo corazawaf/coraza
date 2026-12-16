@@ -34,6 +34,11 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
 		v.MultipartStrictError().(*collections.Single).Set("1")
 	}
+	// A backend that finds the boundary by substring may frame the body
+	// differently; flag it, but keep parsing with the RFC value.
+	if substringBoundary(mimeType) != params["boundary"] {
+		v.MultipartStrictError().(*collections.Single).Set("1")
+	}
 	mr := multipart.NewReader(reader, params["boundary"])
 	totalSize := int64(0)
 	filesCol := v.Files()
@@ -614,4 +619,38 @@ func init() {
 	RegisterBodyProcessor("multipart", func() plugintypes.BodyProcessor {
 		return &multipartBodyProcessor{}
 	})
+}
+
+// substringBoundary returns the boundary a parser that searches the header for
+// the word "boundary" would use, or "" when such a parser finds none.
+func substringBoundary(contentType string) string {
+	const name = "boundary"
+	i := strings.Index(contentType, name)
+	for j := 0; i < 0 && j+len(name) <= len(contentType); j++ {
+		if strings.EqualFold(contentType[j:j+len(name)], name) {
+			i = j
+		}
+	}
+	if i < 0 {
+		return ""
+	}
+	rest := contentType[i+len(name):]
+	eq := strings.IndexByte(rest, '=')
+	if eq < 0 {
+		return ""
+	}
+	value := rest[eq+1:]
+	if strings.HasPrefix(value, `"`) {
+		value = value[1:]
+		end := strings.IndexByte(value, '"')
+		if end < 0 {
+			return ""
+		}
+		return value[:end]
+	}
+	if end := strings.IndexAny(value, ",;"); end >= 0 {
+		value = value[:end]
+	}
+	// White space before the next parameter is not part of the value for any parser.
+	return strings.TrimRight(value, " \t")
 }
