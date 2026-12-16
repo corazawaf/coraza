@@ -6,6 +6,7 @@ package corazawaf
 import (
 	"strings"
 
+	"github.com/corazawaf/coraza/v3/internal/corazatypes"
 	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
@@ -363,7 +364,41 @@ func (r *Rule) startsChainWithoutID() bool {
 	return r.HasChain && r.ID_ == noID
 }
 
-func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase types.RulePhase, isChainLink bool) bool {
+// runsEarly reports whether multiphase evaluation runs r in phase, an earlier
+// phase than its own, for the variables that are ready there. A chain runs in
+// every phase from its minimal matchable phase up to its own; a rule acting
+// relative to its phase (allow, skip, skipAfter) runs only in its own phase.
+func (r *Rule) runsEarly(phase types.RulePhase) bool {
+	if !multiphaseEvaluation || r.Phase_ == 0 || r.Phase_ == phase {
+		return false
+	}
+	return !r.phaseBound &&
+		!r.startsChainWithoutID() &&
+		(r.HasChain || r.has(phase)) &&
+		(!r.HasChain || phase >= r.chainMinPhase) &&
+		(!r.HasChain || r.hasOrMinor(phase) || r.withPhaseUnknownVariable) &&
+		(!r.HasChain || phase <= r.Phase_)
+}
+
+// markMissed records that r did not run early in phase. A rule whose own phase
+// will not run (after an interruption, or an allow covering that phase) needs
+// no record; the logging phase always runs.
+func (tx *Transaction) markMissed(r *Rule, phase types.RulePhase) {
+	if r.Phase_ != types.PhaseLogging {
+		if tx.IsInterrupted() || tx.AllowType == corazatypes.AllowTypeAll {
+			return
+		}
+		if tx.AllowType == corazatypes.AllowTypeRequest && r.Phase_ <= types.PhaseRequestBody {
+			return
+		}
+	}
+	if tx.multiphaseMissed == nil {
+		tx.multiphaseMissed = map[*Rule]uint8{}
+	}
+	tx.multiphaseMissed[r] |= 1 << phase
+}
+
+func multiphaseSkipVariable(tx *Transaction, r *Rule, variable variables.RuleVariable, phase types.RulePhase, isChainLink bool) bool {
 	if r.phaseBound {
 		// Never evaluated in an earlier phase, so every variable is read in the rule's own phase.
 		return false
@@ -390,7 +425,8 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 		// Only rules without a chain are evaluated once, in the variable's min phase.
 		// Chain starters run in every phase from chainMinPhase, as chained targets may fill later.
 		if min != types.PhaseUnknown && !r.HasChain && min != phase {
-			return true
+			// A rule passed over in the variable's phase reads it in its own phase.
+			return phase != r.Phase_ || min > phase || tx.multiphaseMissed[r]&(1<<min) == 0
 		} else if !r.HasChain && min == types.PhaseUnknown {
 			// No inferred phase (e.g. TX, ARGS_PATH): read once, in the rule's own phase.
 			// The last link of a chain without id has no phase and is evaluated with its chain.
