@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -31,15 +32,29 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 		cport  int
 	)
 	// IMPORTANT: Some http.Request.RemoteAddr implementations will not contain port or contain IPV6: [2001:db8::1]:8080
-	idx := strings.LastIndexByte(req.RemoteAddr, ':')
-	if idx != -1 {
-		client = req.RemoteAddr[:idx]
-		cport, _ = strconv.Atoi(req.RemoteAddr[idx+1:])
+	// REMOTE_ADDR must be the bare address: no brackets around an IPv6 host, so that @ipMatch can parse it.
+	if host, port, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		client = host
+		cport, _ = strconv.Atoi(port)
+	} else {
+		client = strings.TrimSuffix(strings.TrimPrefix(req.RemoteAddr, "["), "]")
+	}
+
+	var (
+		server string
+		sport  int
+	)
+	// http.Server stores the local address in the request context; it is absent for other
+	// requests (e.g. httptest) and has no host:port for unix sockets.
+	if addr, ok := req.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if host, port, err := net.SplitHostPort(addr.String()); err == nil {
+			server = host
+			sport, _ = strconv.Atoi(port)
+		}
 	}
 
 	var in *types.Interruption
-	// There is no socket access in the request object, so we neither know the server client nor port.
-	tx.ProcessConnection(client, cport, "", 0)
+	tx.ProcessConnection(client, cport, server, sport)
 	tx.ProcessURI(requestURI(req.URL), req.Method, req.Proto)
 	for k, vr := range req.Header {
 		for _, v := range vr {
