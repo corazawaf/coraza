@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -18,8 +19,14 @@ import (
 type xmlBodyProcessor struct {
 }
 
+var errNotXMLDocument = errors.New("body is not an XML document")
+
 func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
 	values, contents, err := readXMLDepth(reader, options.RequestBodyRecursionLimit)
+	if err != nil && !errors.Is(err, errNotXMLDocument) {
+		return err
+	}
+	// A body that is not an XML document keeps what was read, as invalid JSON does.
 	col := v.RequestXML()
 	col.Set("//@*", values)
 	col.Set("/*", contents)
@@ -30,6 +37,8 @@ func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Transac
 	return nil
 }
 
+// readXML returns the attribute values as encoding/xml reads them and, when a value holds
+// tab, CR or LF, the values as XML 1.0 3.3.3 reads them (white space becomes one space).
 func readXML(reader io.Reader) ([]string, []string, error) {
 	return readXMLDepth(reader, 0)
 }
@@ -37,6 +46,52 @@ func readXML(reader io.Reader) ([]string, []string, error) {
 // readXMLDepth fails once more than maxDepth elements are open at once.
 // A maxDepth of zero or less means no limit.
 func readXMLDepth(reader io.Reader, maxDepth int) ([]string, []string, error) {
+	var raw bytes.Buffer
+	attrs, content, err := decodeXML(io.TeeReader(reader, &raw), maxDepth)
+	if err != nil || !slices.ContainsFunc(attrs, func(v string) bool { return strings.ContainsAny(v, "\t\r\n") }) {
+		return attrs, content, err
+	}
+	normalized, _, err := decodeXML(&normalizeSpaceReader{r: &raw}, maxDepth)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, v := range normalized {
+		if i >= len(attrs) || v != attrs[i] {
+			attrs = append(attrs, v)
+		}
+	}
+	return attrs, content, nil
+}
+
+// normalizeSpaceReader turns each tab, CR, LF and CRLF into one space.
+type normalizeSpaceReader struct {
+	r      io.Reader
+	lastCR bool
+}
+
+func (n *normalizeSpaceReader) Read(p []byte) (int, error) {
+	for {
+		c, err := n.r.Read(p)
+		w := 0
+		for _, b := range p[:c] {
+			skip := b == '\n' && n.lastCR
+			n.lastCR = b == '\r'
+			if skip {
+				continue
+			}
+			if b == '\t' || b == '\r' || b == '\n' {
+				b = ' '
+			}
+			p[w] = b
+			w++
+		}
+		if w > 0 || err != nil || c == 0 {
+			return w, err
+		}
+	}
+}
+
+func decodeXML(reader io.Reader, maxDepth int) ([]string, []string, error) {
 	depth := 0
 	var attrs []string
 	var content []string
@@ -55,6 +110,8 @@ func readXMLDepth(reader io.Reader, maxDepth int) ([]string, []string, error) {
 	dec.Entity = xml.HTMLEntity
 	sawElement := false
 	var subsetErr error
+	// Token does not check the document shape: track the root and text outside it.
+	var sawRoot, textOutside bool
 	for {
 		token, err := dec.Token()
 		// Before the root element a cut body is a prolog the decoder could not delimit.
@@ -67,6 +124,7 @@ func readXMLDepth(reader io.Reader, maxDepth int) ([]string, []string, error) {
 		switch tok := token.(type) {
 		case xml.StartElement:
 			sawElement = true
+			sawRoot = true
 			open = append(open, &ownText{})
 			depth++
 			if maxDepth > 0 && depth > maxDepth {
@@ -87,6 +145,9 @@ func readXMLDepth(reader io.Reader, maxDepth int) ([]string, []string, error) {
 			c := strings.TrimSpace(string(tok))
 			if c != "" {
 				content = append(content, c)
+				if depth <= 0 && c != "\ufeff" {
+					textOutside = true
+				}
 			}
 			if n := len(open); n > 0 {
 				o := open[n-1]
@@ -111,7 +172,13 @@ func readXMLDepth(reader io.Reader, maxDepth int) ([]string, []string, error) {
 			}
 		}
 	}
-	return attrs, content, subsetErr
+	if subsetErr != nil {
+		return attrs, content, subsetErr
+	}
+	if !sawRoot || textOutside {
+		return attrs, content, errNotXMLDocument
+	}
+	return attrs, content, nil
 }
 
 func isUnexpectedEOFXMLSyntaxError(err error) bool {
