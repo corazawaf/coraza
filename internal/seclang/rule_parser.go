@@ -18,7 +18,8 @@ import (
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
-var defaultActionsPhase2 = "phase:2,log,auditlog,pass"
+// defaultActions is the built-in action list of every phase without a SecDefaultAction.
+var defaultActions = "log,auditlog,pass"
 
 type ruleAction struct {
 	Key   string
@@ -381,11 +382,13 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 			return nil, err
 		}
 	}
-	// If no default actions for phase 2 are defined, defaultActionsPhase2 variable (hardcoded default actions for phase 2) is used.
-	if rp.defaultActions[types.PhaseRequestBody] == nil {
-		err = rp.ParseDefaultActions(defaultActionsPhase2)
-		if err != nil {
-			return nil, err
+	// A phase without SecDefaultAction gets the hardcoded defaultActions, as in ModSecurity.
+	for phase := types.PhaseRequestHeaders; phase <= types.PhaseLogging; phase++ {
+		if rp.defaultActions[phase] == nil {
+			err = rp.ParseDefaultActions(fmt.Sprintf("phase:%d,%s", phase, defaultActions))
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	// rawActions holds the user-specified action string before SecDefaultAction
@@ -680,7 +683,13 @@ func declaresChain(data string, withOperator bool) bool {
 func appendRuleAction(res []ruleAction, key string, val string, disruptiveActionIndex int) ([]ruleAction, int, error) {
 	key = strings.ToLower(strings.TrimSpace(key))
 	val = strings.TrimSpace(val) // We may want to keep case sensitive values (e.g. Messages)
+	singleQuoted := len(val) > 1 && val[0] == '\'' && val[len(val)-1] == '\''
 	val = utils.MaybeRemoveQuotes(val)
+	if singleQuoted {
+		// splitActions stepped over each \' to find the end of the value.
+		val = strings.ReplaceAll(val, `\'`, `'`)
+	}
+	val = utils.UnescapeQuotedString(val)
 	f, err := actionsmod.Get(key)
 	if err != nil {
 		return res, unset, err

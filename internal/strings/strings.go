@@ -158,3 +158,9 @@ func ToLower(s string) string {
 	}
 	return string(b)
 }
+
+// TrimASCIISpace trims ASCII white space (space, \t, \n, \v, \f, \r) from both
+// ends of s. Unlike strings.TrimSpace it keeps Unicode spaces such as U+00A0.
+func TrimASCIISpace(s string) string {
+	return strings.Trim(s, " \t\n\v\f\r")
+}

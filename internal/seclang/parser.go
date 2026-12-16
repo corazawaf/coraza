@@ -15,6 +15,7 @@ import (
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
 	"github.com/corazawaf/coraza/v3/internal/environment"
 	"github.com/corazawaf/coraza/v3/internal/io"
+	utils "github.com/corazawaf/coraza/v3/internal/strings"
 )
 
 // maxIncludeRecursion is used to avoid DDOS by including files that include
@@ -35,7 +36,8 @@ type Parser struct {
 // or the file does not exist.
 // If the path contains a *, it will be expanded to all
 // files in the directory matching the pattern.
-// It will return an error if there are no files matching the pattern.
+// A relative pattern with no match in the root is retried next to the
+// including file. A pattern that matches nothing only logs a warning.
 func (p *Parser) FromFile(profilePath string) error {
 	originalDir := p.currentDir
 
@@ -46,6 +48,14 @@ func (p *Parser) FromFile(profilePath string) error {
 		files, err = fs.Glob(p.root, profilePath)
 		if err != nil {
 			return fmt.Errorf("failed to glob: %s", err.Error())
+		}
+
+		// Retry a relative pattern next to the including file, like a relative path.
+		if len(files) == 0 && p.currentDir != "" && !strings.HasPrefix(profilePath, "/") {
+			files, err = fs.Glob(p.root, filepath.ToSlash(filepath.Join(p.currentDir, profilePath)))
+			if err != nil {
+				return fmt.Errorf("failed to glob: %s", err.Error())
+			}
 		}
 
 		if len(files) == 0 {
@@ -124,14 +134,33 @@ func (p *Parser) parseString(data string) error {
 	inBackticks := false
 	for scanner.Scan() {
 		p.currentLine++
-		line := strings.TrimSpace(scanner.Text())
+		raw := scanner.Text()
+		line := strings.TrimSpace(raw)
+		if inBackticks && !strings.HasPrefix(line, "`") {
+			// Dataset records: only ASCII white space is trimmed.
+			line = utils.TrimASCIISpace(raw)
+		}
 		lineLen := len(line)
 		if lineLen == 0 {
+			// An empty line ends a pending continuation (it does not end with \).
+			if !inBackticks && linebuffer.Len() > 0 {
+				if err := p.evaluateLine(strings.TrimSpace(linebuffer.String())); err != nil {
+					return err
+				}
+				linebuffer.Reset()
+			}
 			continue
 		}
 		// As a first step, the parser has to ignore all the comments (lines starting with "#") in any circumstances.
 		if line[0] == '#' {
 			continue
+		}
+
+		// An indented continued line stays apart from the word before the break:
+		// one blank is kept, since list arguments are split on one blank.
+		if pending := linebuffer.String(); pending != "" && strings.TrimLeft(raw, " \t") != raw &&
+			!strings.ContainsRune(" \t\n", rune(pending[len(pending)-1])) {
+			linebuffer.WriteByte(' ')
 		}
 
 		// Looks for a line like "SecDataset test `". The backtick starts an action list.
@@ -166,6 +195,10 @@ func (p *Parser) parseString(data string) error {
 	if inBackticks {
 		return errors.New("backticks left open")
 	}
+	// A continuation still open at the end of the input is evaluated, not dropped.
+	if linebuffer.Len() > 0 {
+		return p.evaluateLine(strings.TrimSpace(linebuffer.String()))
+	}
 	return nil
 }
 
@@ -179,8 +212,11 @@ func (p *Parser) evaluateLine(l string) error {
 	p.options.WAF.Logger.Debug().Str("line", l).Msg("Parsing directive")
 	directive := strings.ToLower(dir)
 
-	if len(opts) >= 3 && opts[0] == '"' && opts[len(opts)-1] == '"' {
-		opts = strings.Trim(opts, `"`)
+	// Blanks before the argument are not part of it; an argument may be
+	// enclosed in double or single quotes (only the enclosing pair is removed).
+	opts = strings.TrimSpace(opts)
+	if len(opts) >= 3 {
+		opts = utils.MaybeRemoveQuotes(opts)
 	}
 
 	if directive == "include" {

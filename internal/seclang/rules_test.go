@@ -229,12 +229,11 @@ func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
 			wantAuditMessages: false,
 		},
 		{
-			// noauditlog without explicit log on a phase 1 rule: no built-in default provides log
-			// for phase 1 (only phase 2 has hardcoded defaults). Users should set SecDefaultAction
-			// for other phases in coraza.conf-recommended to get log behavior.
-			name:              "noauditlog without log on phase 1, no logging without SecDefaultAction",
+			// noauditlog without explicit log on a phase 1 rule: the built-in default of every
+			// phase provides log, so the rule reaches the error log only.
+			name:              "noauditlog without log on phase 1 still logs to the error log",
 			actions:           "noauditlog",
-			wantErrorLog:      false,
+			wantErrorLog:      true,
 			wantAuditMessages: false,
 		},
 	}
@@ -288,8 +287,7 @@ func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
 // (but without explicit nolog) appears in the error log when SecDefaultAction provides log
 // for phase 5. This matches the behavior expected from CRS rules like 980170 (Anomaly Scores)
 // which use noauditlog to avoid audit log spam while still needing to appear in the error log.
-// In ModSecurity, the default actionset merge provides log to all rules. In Coraza, users
-// should set SecDefaultAction for phases 3-5 (as in coraza.conf-recommended) to get this behavior.
+// As in ModSecurity, the default actionset merge provides log to all rules, in every phase.
 func TestPhase5NoAuditLogRuleLogging(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	var errorLogMessages []string

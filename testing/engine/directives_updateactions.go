@@ -111,6 +111,41 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "SecRuleUpdateActionById block resolves to the default disruptive action",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test?single=attack1",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{5001},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 5001,
+								Action: "deny",
+							},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test?range=attack1",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{5002},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 5002,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 	# Test 1: Updating deny to pass
@@ -133,5 +168,13 @@ var _ = profile.RegisterProfile(profile.Profile{
 	SecRule ARGS:id "@eq 0" "id:4001, phase:1,deny,status:403,msg:'Invalid id',log,auditlog"
 	SecRule ARGS:id "@eq 0" "id:4002, phase:1,deny,status:403,msg:'Invalid id',log,auditlog"
 	SecRuleUpdateActionById 4001-4002 "log,pass"
+
+	# Test 5: block in an update resolves to the SecDefaultAction disruptive action
+	SecDefaultAction "phase:2,deny,status:403,log"
+	SecRule ARGS:single "@contains attack1" "phase:2,id:5001,deny"
+	SecRuleUpdateActionById 5001 "block"
+	SecRule ARGS:range "@contains attack1" "phase:2,id:5002,pass"
+	SecRule ARGS:range "@contains attack1" "phase:2,id:5003,pass"
+	SecRuleUpdateActionById 5002-5003 "block"
 	`,
 })
