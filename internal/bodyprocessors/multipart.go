@@ -579,6 +579,11 @@ func originFileName(p *multipart.Part) filenameFields {
 	if hasEncodedWord(strings.ReplaceAll(cd, `\`, "")) {
 		f.malformed = true
 	}
+	// Regex-based backends only see a filename written as "; filename=...";
+	// flag any other spelling next to a filename instead of trusting the stdlib.
+	if _, ok := findParam(cd, "filename"); ok && hasLooseParamSpacing(cd) {
+		f.malformed = true
+	}
 	plainFilename := dispositionParams["filename"]
 	f.filename = plainFilename
 
@@ -681,9 +686,9 @@ func hasEncodedWord(s string) bool {
 }
 
 // unquoteIfQuoted strips a surrounding RFC 2045 quoted-string from s,
-// unescaping any backslash-escaped character, and reports whether s was
-// quoted at all. s is returned unchanged with ok=false when it is not a
-// quoted-string (no surrounding double quotes).
+// unescaping only a backslash before a quote or a backslash, and reports
+// whether s was quoted at all. s is returned unchanged with ok=false when it
+// is not a quoted-string (no surrounding double quotes).
 func unquoteIfQuoted(s string) (unquoted string, ok bool) {
 	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
 		return s, false
@@ -692,7 +697,8 @@ func unquoteIfQuoted(s string) (unquoted string, ok bool) {
 	var buf strings.Builder
 	buf.Grow(len(inner))
 	for i := 0; i < len(inner); i++ {
-		if inner[i] == '\\' && i+1 < len(inner) {
+		// Any other backslash is kept, as readers of a plain filename keep it.
+		if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '\\') {
 			i++
 		}
 		buf.WriteByte(inner[i])
@@ -838,6 +844,25 @@ func hasSingleQuote(s string) bool {
 		return !found
 	})
 	return found
+}
+
+// hasLooseParamSpacing reports whether a parameter is written other than as
+// "; name=value": no or extra white space behind the ';', white space around
+// the '=' or before the next ';', or an empty segment. Quoted values are ignored.
+func hasLooseParamSpacing(s string) bool {
+	first := true
+	loose := false
+	forEachParam(s, func(seg string) bool {
+		if first {
+			first = false // the disposition type, not a parameter
+			return true
+		}
+		name, value, found := strings.Cut(seg, "=")
+		name, spaced := strings.CutPrefix(name, " ")
+		loose = !found || !spaced || name != strings.TrimSpace(name) || value != strings.TrimSpace(value)
+		return !loose
+	})
+	return loose
 }
 
 // forEachParam walks a Content-Disposition-style parameter list, calling fn
