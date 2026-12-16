@@ -196,6 +196,7 @@ func TestWriteRequestBody(t *testing.T) {
 		avoidRequestBodyLimitActionInit bool
 		shouldInterrupt                 bool
 		limitReached                    bool // If the limit is reached, INBOUND_DATA_ERROR should be set
+		limitRaisedAfterInit            int  // If set, the transaction limit is raised to this value after creation
 	}{
 		{
 			name:                   "LimitNotReached",
@@ -225,6 +226,13 @@ func TestWriteRequestBody(t *testing.T) {
 			requestBodyLimitAction: types.BodyLimitActionProcessPartial,
 			limitReached:           true,
 		},
+		{
+			name:                   "LimitRaisedAfterInit",
+			requestBodyLimit:       urlencodedBodyLen - 3,
+			requestBodyLimitAction: types.BodyLimitActionReject,
+			limitRaisedAfterInit:   urlencodedBodyLen + 2,
+			limitReached:           false,
+		},
 	}
 
 	urlencodedBodyLenThird := urlencodedBodyLen / 3
@@ -247,6 +255,9 @@ func TestWriteRequestBody(t *testing.T) {
 								waf.RequestBodyLimitAction = testCase.requestBodyLimitAction
 							}
 							tx := waf.NewTransaction()
+							if testCase.limitRaisedAfterInit != 0 {
+								tx.RequestBodyLimit = int64(testCase.limitRaisedAfterInit)
+							}
 							tx.AddRequestHeader("content-type", "application/x-www-form-urlencoded")
 
 							it := tx.ProcessRequestHeaders()
@@ -574,6 +585,47 @@ func TestAuditLogPartJFileSizeParseError(t *testing.T) {
 	}
 }
 
+func TestAuditLogPartJFileNamesBounded(t *testing.T) {
+	collect := func(names ...string) []string {
+		tx := makeTransaction(t)
+		tx.AuditLogParts = types.AuditLogParts("AJZ")
+		for _, n := range names {
+			tx.variables.files.Add("", n)
+		}
+		var out []string
+		for _, f := range tx.AuditLog().Transaction().Request().Files() {
+			out = append(out, f.Name())
+		}
+		if err := tx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if got := collect("a.txt"); len(got) != 1 || got[0] != "a.txt" {
+		t.Errorf("short name changed: %q", got)
+	}
+
+	long := strings.Repeat("x", 1<<20)
+	if got := collect(long); len(got) != 1 || len(got[0]) > 1100 {
+		t.Errorf("long name not cut: %d entries", len(got))
+	}
+
+	many := make([]string, 0, 5001)
+	for i := 0; i < 5000; i++ {
+		many = append(many, strings.Repeat("y", 1000))
+	}
+	many = append(many, "last.php")
+	got := collect(many...)
+	total := 0
+	for _, n := range got {
+		total += len(n)
+	}
+	if len(got) != len(many) || got[len(got)-1] != "last.php" || total > 1<<20 {
+		t.Errorf("many names: %d entries, %d bytes, last %q", len(got), total, got[len(got)-1])
+	}
+}
+
 var responseBodyWriters = map[string]func(tx *Transaction, body string) (*types.Interruption, int, error){
 	"WriteResponseBody": func(tx *Transaction, body string) (*types.Interruption, int, error) {
 		return tx.WriteResponseBody([]byte(body))
@@ -600,6 +652,7 @@ func TestWriteResponseBody(t *testing.T) {
 		responseBodyLimitAction types.BodyLimitAction
 		shouldInterrupt         bool
 		limitReached            bool // If the limit is reached, OUTBOUND_DATA_ERROR should be set
+		limitRaisedAfterInit    int  // If set, the transaction limit is raised to this value after creation
 	}{
 		{
 			name:                    "LimitNotReached",
@@ -627,6 +680,13 @@ func TestWriteResponseBody(t *testing.T) {
 			// responseBodyLimitAction: types.BodyLimitActionProcessPartial,
 			limitReached: true,
 		},
+		{
+			name:                    "LimitRaisedAfterInit",
+			responseBodyLimit:       urlencodedBodyLen - 3,
+			responseBodyLimitAction: types.BodyLimitActionReject,
+			limitRaisedAfterInit:    urlencodedBodyLen + 2,
+			limitReached:            false,
+		},
 	}
 
 	urlencodedBodyLenThird := urlencodedBodyLen / 3
@@ -653,6 +713,9 @@ func TestWriteResponseBody(t *testing.T) {
 							}
 
 							tx := waf.NewTransaction()
+							if testCase.limitRaisedAfterInit != 0 {
+								tx.ResponseBodyLimit = int64(testCase.limitRaisedAfterInit)
+							}
 							tx.AddResponseHeader("content-type", "text/plain")
 
 							it := tx.ProcessResponseHeaders(200, "HTTP/1")
@@ -847,6 +910,53 @@ func TestAuditLogFields(t *testing.T) {
 	}
 	if err := tx.Close(); err != nil {
 		t.Fatalf("Failed to close transaction: %s", err.Error())
+	}
+}
+
+func TestAuditLogResponseStatusForInterruption(t *testing.T) {
+	tests := []struct {
+		name         string
+		responseCode string
+		interruption *types.Interruption
+		want         int
+	}{
+		{"not interrupted keeps variable", "404", nil, 404},
+		{"request phase interruption", "", &types.Interruption{Action: "deny", Status: 400}, 400},
+		{"response phase interruption", "200", &types.Interruption{Action: "deny", Status: 403}, 403},
+		{"interruption without status keeps variable", "200", &types.Interruption{Action: "drop"}, 200},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := makeTransaction(t)
+			tx.AuditLogParts = types.AuditLogParts("ABCDEFHZ")
+			if tc.responseCode != "" {
+				tx.variables.responseStatus.Set(tc.responseCode)
+			}
+			tx.interruption = tc.interruption
+			if got := tx.AuditLog().Transaction().Response().Status(); got != tc.want {
+				t.Fatalf("response status: got %d, want %d", got, tc.want)
+			}
+			if err := tx.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestAuditLogResponseProtocol(t *testing.T) {
+	for _, proto := range []string{"HTTP/2.0", "HTTP/1.0", "HTTP/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			tx := makeTransaction(t)
+			tx.AuditLogParts = types.AuditLogParts("ABCDEFGHIJK")
+			tx.ProcessResponseHeaders(404, proto)
+			al := tx.AuditLog()
+			if got := al.Transaction().Response().Protocol(); got != proto {
+				t.Fatalf("response protocol: want %q, have %q", proto, got)
+			}
+			if err := tx.Close(); err != nil {
+				t.Fatalf("Failed to close transaction: %s", err.Error())
+			}
+		})
 	}
 }
 
