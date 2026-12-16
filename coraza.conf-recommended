@@ -113,6 +113,22 @@ SecRequestBodyLimitAction Reject
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
 
+# Body processors do not decode the charset declared in the Content-Type, but
+# some backends do, so a form in another charset (for example EBCDIC) reaches
+# them as bytes the rules never saw. Rule 200010 denies a Content-Type that
+# declares a charset outside the list below; edit the list to suit your
+# application. Rule 200011 denies a charset declared twice, as backends
+# disagree about which declaration wins.
+#
+SecRule REQUEST_HEADERS:Content-Type "@rx charset" \
+    "id:'200010',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is not allowed.',logdata:'%{MATCHED_VAR}',severity:2,chain"
+    SecRule REQUEST_HEADERS:Content-Type "!@rx charset\s*=\s*\"?(?:utf-8|utf8|us-ascii|iso-8859-1|iso-8859-15|windows-1252)\"?\s*(?:;|$)" \
+        "t:none,t:lowercase"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
+    "id:'200011',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is declared more than once.',logdata:'%{MATCHED_VAR}',severity:2"
+
 # Enforces strict validation by default for what is accepted in the
 # multipart/form-data request body. If the rule below proves to be
 # too strict consider changing it to detection-only.

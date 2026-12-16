@@ -71,31 +71,51 @@ type firstGetter interface {
 }
 
 func expandToken(tx plugintypes.TransactionState, token macroToken) string {
-	if token.variable == variables.Unknown {
-		return token.text
-	}
-	switch col := tx.Collection(token.variable).(type) {
-	case firstGetter:
-		if v, ok := col.GetFirst(token.key); ok {
-			return v
-		}
-	case collection.Keyed:
-		if c := col.Get(token.key); len(c) > 0 {
-			return c[0]
-		}
-	case collection.Single:
-		return col.Get()
-	case nil:
-		// The transaction has no collection for this variable (e.g. JSON)
-	default:
-		if c := col.FindAll(); len(c) > 0 {
-			return c[0].Value()
-		}
+	if v, ok := lookupToken(tx, token); ok {
+		return v
 	}
 
 	// An unset variable expands to the empty string, as in ModSecurity v2 and v3
 	tx.DebugLogger().Debug().Str("variable", token.variable.Name()).Str("key", token.key).Msg("key not found in collection, expanding to the empty string")
 	return ""
+}
+
+// lookupToken returns the value of a token, and false if its key is not found.
+func lookupToken(tx plugintypes.TransactionState, token macroToken) (string, bool) {
+	if token.variable == variables.Unknown {
+		return token.text, true
+	}
+	switch col := tx.Collection(token.variable).(type) {
+	case firstGetter:
+		if v, ok := col.GetFirst(token.key); ok {
+			return v, true
+		}
+	case collection.Keyed:
+		if c := col.Get(token.key); len(c) > 0 {
+			return c[0], true
+		}
+	case collection.Single:
+		return col.Get(), true
+	case nil:
+		// The transaction has no collection for this variable (e.g. JSON)
+	default:
+		if c := col.FindAll(); len(c) > 0 {
+			return c[0].Value(), true
+		}
+	}
+	return "", false
+}
+
+// ExpandedLen returns len(m.Expand(tx)) without building the string.
+func (m *macro) ExpandedLen(tx plugintypes.TransactionState) int {
+	n := 0
+	for _, token := range m.tokens {
+		// An unset variable expands to the empty string and adds nothing.
+		if v, ok := lookupToken(tx, token); ok {
+			n += len(v)
+		}
+	}
+	return n
 }
 
 // compile is used to parse the input and generate the corresponding token
