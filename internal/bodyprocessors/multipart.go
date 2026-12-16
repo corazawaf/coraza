@@ -42,7 +42,8 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	}
 	boundary := params["boundary"]
 	counter := &boundaryCounter{r: reader, marker: []byte("--" + boundary)}
-	mr := multipart.NewReader(counter, boundary)
+	lines := newPartHeaderLineChecker(counter, boundary)
+	mr := multipart.NewReader(lines, boundary)
 	parts := 0
 	totalSize := int64(0)
 	filesCol := v.Files()
@@ -59,6 +60,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	argsStored := 0
 	for {
 		p, err := mr.NextPart()
+		// Lines read so far include every header line of the part just returned.
+		if lines.tooLong {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+		}
 		if err == io.EOF {
 			// A complete body holds one "--boundary" per part plus the closing
 			// one. More means text a backend may read as a delimiter.
