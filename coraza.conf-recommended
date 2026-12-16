@@ -127,6 +127,13 @@ SecRule REQBODY_ERROR "!@eq 0" \
 # parameter value is closed right after an escaped backslash (x="\\"), which
 # parsers read differently.
 #
+# MULTIPART_STRICT_ERROR is also set by any text other than white space
+# before the first delimiter line (the preamble) or after the closing one
+# (the epilogue). RFC 2046 allows both and Go's mime/multipart skips them,
+# but other parsers may read them as parts, so this rule denies such bodies
+# even though they are valid. If clients send a preamble or an epilogue,
+# run this rule in detection-only mode instead of removing it.
+#
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400, \
     msg:'Multipart request body failed strict validation.', \
