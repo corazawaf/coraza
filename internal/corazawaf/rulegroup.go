@@ -99,7 +99,7 @@ func (rg *RuleGroup) DiscardPendingChain() {
 // DeleteByID removes a rule by its ID
 func (rg *RuleGroup) DeleteByID(id int) {
 	for i, r := range rg.rules {
-		if r.ID_ == id {
+		if r.ID_ == id && r.SecMark_ == "" {
 			rg.rules = append(rg.rules[:i], rg.rules[i+1:]...)
 			return
 		}
@@ -110,7 +110,7 @@ func (rg *RuleGroup) DeleteByID(id int) {
 func (rg *RuleGroup) DeleteByRange(start, end int) {
 	var kept []Rule
 	for _, r := range rg.rules {
-		if r.ID_ < start || r.ID_ > end {
+		if r.SecMark_ != "" || r.ID_ < start || r.ID_ > end {
 			kept = append(kept, r)
 		}
 	}
@@ -180,6 +180,19 @@ RulesLoop:
 		if tx.IsInterrupted() && phase != types.PhaseLogging {
 			break RulesLoop
 		}
+		// The target is a SecMarker or a rule id; check it before the phase and removal filters
+		if tx.SkipAfter != "" {
+			if r.SecMark_ == tx.SkipAfter || (r.ID_ != noID && r.LogID_ == tx.SkipAfter) {
+				tx.SkipAfter = ""
+			} else {
+				tx.DebugLogger().Debug().
+					Int("rule_id", r.ID_).
+					Str("skip_after", tx.SkipAfter).
+					Str("secmarker", r.SecMark_).
+					Msg("Skipping rule because of SkipAfter")
+			}
+			continue
+		}
 		// Rules with phase 0 will always run
 		if r.Phase_ != 0 && r.Phase_ != phase {
 			// Execute the rule in inferred phases too if multiphase evaluation is enabled
@@ -197,21 +210,11 @@ RulesLoop:
 			}
 		}
 
-		// we always evaluate secmarkers
-		if tx.SkipAfter != "" {
-			if r.SecMark_ == tx.SkipAfter {
-				tx.SkipAfter = ""
-			} else {
-				tx.DebugLogger().Debug().
-					Int("rule_id", r.ID_).
-					Str("skip_after", tx.SkipAfter).
-					Str("secmarker", r.SecMark_).
-					Msg("Skipping rule because of SkipAfter")
-			}
-			continue
-		}
 		if tx.Skip > 0 {
-			tx.Skip--
+			// A SecMarker is not a rule: it is passed over without using up the skip count
+			if r.SecMark_ == "" {
+				tx.Skip--
+			}
 			// Skipping rule
 			continue
 		}
@@ -255,19 +258,22 @@ RulesLoop:
 		}
 
 		// we skip the rule in case it's in the excluded list. Checked after skip handling,
-		// so a removed rule still counts for skip.
-		if _, skip := tx.ruleRemoveByID[r.ID_]; skip {
-			tx.DebugLogger().Debug().
-				Int("rule_id", r.ID_).
-				Msg("Skipping rule")
-			continue RulesLoop
-		}
-		for _, rng := range tx.ruleRemoveByIDRanges {
-			if r.ID_ >= rng[0] && r.ID_ <= rng[1] {
+		// so a removed rule still counts for skip. ID 0 names no rule (markers and id-less
+		// rules share it), and removing a marker would leave a skipAfter without its end.
+		if r.ID_ != noID {
+			if _, skip := tx.ruleRemoveByID[r.ID_]; skip {
 				tx.DebugLogger().Debug().
 					Int("rule_id", r.ID_).
 					Msg("Skipping rule")
 				continue RulesLoop
+			}
+			for _, rng := range tx.ruleRemoveByIDRanges {
+				if r.ID_ >= rng[0] && r.ID_ <= rng[1] {
+					tx.DebugLogger().Debug().
+						Int("rule_id", r.ID_).
+						Msg("Skipping rule")
+					continue RulesLoop
+				}
 			}
 		}
 
