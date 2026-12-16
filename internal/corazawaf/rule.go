@@ -161,6 +161,10 @@ type Rule struct {
 	// match.
 	chainMinPhase types.RulePhase
 
+	// macroMinPhase is the latest phase in which the variables read by the
+	// macros of the rule are ready. Multiphase specific field.
+	macroMinPhase types.RulePhase
+
 	// chainedRules containing rules with just PhaseUnknown variables, may potentially
 	// be anticipated. This boolean ensures that it happens
 	withPhaseUnknownVariable bool
