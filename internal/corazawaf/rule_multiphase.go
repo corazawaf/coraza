@@ -358,27 +358,10 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 		}
 		// When multiphase evaluation is enabled, any variable is evaluated at its
 		// earliest possible phase, so we make sure to skip in other phases.
-		if min != types.PhaseUnknown {
-			if r.HasChain {
-				if min < r.chainMinPhase {
-					// The variable was previously available but not evaluated yet because the
-					// chain wasn't available. We evaluate once during the chainMinPhase and
-					// skip the rest.
-					if phase != r.chainMinPhase && phase != r.Phase_ {
-						return true
-					}
-				}
-				// Commented out: we have to evaluate variables multiple times to give a chance to chained rules to match
-				// else if min != phase {
-				// 	// Chain is available, and variable gets evaluated in its phase and skip the rest.
-				// 	continue
-				// }
-			} else {
-				// For rules that have no chains, we know the variable is evaluated in its min phase and no other phases.
-				if min != phase {
-					return true
-				}
-			}
+		// Only rules without a chain are evaluated once, in the variable's min phase.
+		// Chain starters run in every phase from chainMinPhase, as chained targets may fill later.
+		if min != types.PhaseUnknown && !r.HasChain && min != phase {
+			return true
 		}
 	} else if r.HasChain && phase < r.chainMinPhase {
 		// When multiphase evaluation is enabled, if the variable is available but the whole chain is not,
