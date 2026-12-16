@@ -454,6 +454,33 @@ Content-Disposition: form-data; name="upload"; filename*="UTF-8''shell.php"
 			},
 		},
 		{
+			Title: "single quotes around a fake filename parameter raise MULTIPART_INVALID_QUOTING",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/upload",
+							Method: "POST",
+							Headers: map[string]string{
+								"Host":         "www.example.com",
+								"Content-Type": "multipart/form-data; boundary=--0000",
+							},
+							Data: `
+----0000
+Content-Disposition: form-data; name="id"; x='; filename="a.txt"; y='
+
+1' UNION SELECT login,password FROM users-- -
+----0000--
+`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{200003, 200005},
+						},
+					},
+				},
+			},
+		},
+		{
 			Title: "a repeated filename parameter raises MULTIPART_DUPLICATE_PART_HEADER",
 			Stages: []profile.Stage{
 				{

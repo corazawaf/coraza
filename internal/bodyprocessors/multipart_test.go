@@ -594,6 +594,28 @@ func TestMultipartFilenameStar(t *testing.T) {
 			wantStrictError: true,
 		},
 		{
+			name:               "single quotes hiding a filename parameter are flagged",
+			fields:             `x='; filename="a.txt"; y='`,
+			wantFilename:       "a.txt",
+			wantIsFile:         true,
+			wantStrictError:    true,
+			wantInvalidQuoting: true,
+		},
+		{
+			name:               "a single quote in a parameter name is flagged",
+			fields:             `x'="a"; filename="a.txt"; y'="b"`,
+			wantFilename:       "a.txt",
+			wantIsFile:         true,
+			wantStrictError:    true,
+			wantInvalidQuoting: true,
+		},
+		{
+			name:         "an apostrophe inside a quoted filename is not flagged",
+			fields:       `filename="it's.jpg"`,
+			wantFilename: "it's.jpg",
+			wantIsFile:   true,
+		},
+		{
 			name:            "a repeated filename parameter is flagged as a duplicate",
 			fields:          `filename="safe.jpg"; filename="shell.php"`,
 			wantIsFile:      false,
