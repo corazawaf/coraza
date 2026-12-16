@@ -37,6 +37,9 @@ type Map struct {
 	// incrementally, so SizeCollection (ARGS_COMBINED_SIZE) reads it in O(1)
 	// instead of walking every argument on each macro expansion.
 	totalSize int
+	// lastKey and lastLower remember the previous Add key, as given and as stored,
+	// so a repeated key is not lower-cased or looked up again.
+	lastKey, lastLower string
 }
 
 // appendBuf is a value being extended; last is the string it last stored.
@@ -231,10 +234,17 @@ func (c *Map) Copy() *Map {
 // Add adds a new key-value pair to the map.
 func (c *Map) Add(key string, value string) {
 	aVal := keyValue{key: key, value: value}
-	if !c.isCaseSensitive {
-		key = utils.ToLower(key)
+	// The key of the previous Add is already listed (Remove and Reset forget it),
+	// so a repeated key costs one map lookup and no lower-casing.
+	if key != c.lastKey || c.lastLower == "" {
+		stored := key
+		if !c.isCaseSensitive {
+			stored = utils.ToLower(key)
+		}
+		c.addKey(stored)
+		c.lastKey, c.lastLower = key, stored
 	}
-	c.addKey(key)
+	key = c.lastLower
 	c.data[key] = append(c.data[key], aVal)
 	c.totalValues++
 	c.totalSize += len(aVal.key) + len(aVal.value)
@@ -352,6 +362,7 @@ func (c *Map) Remove(key string) {
 	}
 	delete(c.data, key)
 	delete(c.aliases, key)
+	c.lastKey, c.lastLower = "", ""
 	for i, k := range c.keys {
 		if k == key {
 			c.keys = append(c.keys[:i], c.keys[i+1:]...)
@@ -391,6 +402,8 @@ func (c *Map) Reset() {
 	c.totalValues = 0
 	clear(c.appends)
 	c.totalSize = 0
+	// A pooled map must not keep the previous request's last key alive.
+	c.lastKey, c.lastLower = "", ""
 }
 
 // Format updates the passed strings.Builder with the formatted map key/values.

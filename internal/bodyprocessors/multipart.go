@@ -242,7 +242,8 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				addField(postCol, p.FormName(), asField.String(), quotedPrintable)
 			}
 			filesCol.Add("", filename)
-			fileSizesCol.SetIndex(filename, 0, fmt.Sprintf("%d", size))
+			// Add, not SetIndex: a repeated filename must keep every size.
+			fileSizesCol.Add(filename, fmt.Sprintf("%d", size))
 			if fields.altFilename != "" && fields.altFilename != filename {
 				// Same part, same bytes, same size -- just a second name a
 				// differently-implemented backend might resolve instead.
@@ -250,7 +251,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				// fields.filename was empty and altFilename was already
 				// promoted to primary above -- not two distinct readings.)
 				filesCol.Add("", fields.altFilename)
-				fileSizesCol.SetIndex(fields.altFilename, 0, fmt.Sprintf("%d", size))
+				fileSizesCol.Add(fields.altFilename, fmt.Sprintf("%d", size))
 			}
 			filesNamesCol.Add("", p.FormName())
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))

@@ -549,3 +549,21 @@ func createAuditLogs() []*Log {
 
 	return transactionLogs
 }
+
+func TestOCSFSeverityFromHighestSeverity(t *testing.T) {
+	tests := map[string]string{"2": "critical", "5": "notice", "255": "", "": ""}
+	for hs, want := range tests {
+		al := &Log{Transaction_: Transaction{HighestSeverity_: hs, Request_: &TransactionRequest{}}}
+		data, err := (&ocsfFormatter{}).Format(al)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wra application.WebResourcesActivity
+		if err := json.Unmarshal(data, &wra); err != nil {
+			t.Fatal(err)
+		}
+		if wra.Severity != want {
+			t.Errorf("highest severity %q: expected severity %q, got %q", hs, want, wra.Severity)
+		}
+	}
+}
