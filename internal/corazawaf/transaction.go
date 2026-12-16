@@ -1177,6 +1177,7 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		StoragePath:               tx.WAF.UploadDir,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
 		ArgumentLimit:             tx.WAF.ArgumentLimit,
+		JsonArgumentLimit:         tx.WAF.JsonArgumentLimit,
 	}); err != nil {
 		tx.debugLogger.Error().Err(err).Msg("Failed to process request body")
 		tx.generateRequestBodyError(err)
@@ -1409,6 +1410,7 @@ func (tx *Transaction) ProcessResponseBody() (*types.Interruption, error) {
 		if err := b.ProcessResponse(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
 			ResponseBodyRecursionLimit: tx.WAF.ResponseBodyJsonDepthLimit,
 			ArgumentLimit:              tx.WAF.ArgumentLimit,
+			JsonArgumentLimit:          tx.WAF.JsonArgumentLimit,
 		}); err != nil {
 			tx.debugLogger.Error().Err(err).Msg("Failed to process response body")
 			tx.generateResponseBodyError(err)
