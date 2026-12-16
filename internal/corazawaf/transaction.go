@@ -563,11 +563,15 @@ func (tx *Transaction) ParseRequestReader(data io.Reader) (*types.Interruption, 
 // matchVariable creates MATCHED_* variables required by chains and macro expansions
 // MATCHED_VARS, MATCHED_VAR, MATCHED_VAR_NAME, MATCHED_VARS_NAMES
 func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
+	named := match.Variable()
+	if match.NameAs_ != variables.Unknown {
+		named = match.NameAs_
+	}
 	var varName string
 	if match.Key_ != "" {
-		varName = match.Variable().Name() + ":" + match.Key_
+		varName = named.Name() + ":" + match.Key_
 	} else {
-		varName = match.Variable().Name()
+		varName = named.Name()
 	}
 	// Array of values
 	matchedVars := tx.variables.matchedVars

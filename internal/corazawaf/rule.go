@@ -80,6 +80,10 @@ type ruleVariableParams struct {
 
 	// A slice of key exceptions
 	Exceptions []ruleVariableException
+
+	// The variable the rule was written with when Variable is one half of a split
+	// (multiphase build); matches are named after it. Unknown otherwise.
+	SplitFrom variables.RuleVariable
 }
 
 type ruleTransformationParams struct {
@@ -160,6 +164,11 @@ type Rule struct {
 	// be anticipated. This boolean ensures that it happens
 	withPhaseUnknownVariable bool
 
+	// phaseBound is true when an action acts relative to the phase it runs in
+	// (allow, skip, skipAfter). With multiphase evaluation such a rule runs only
+	// in its own phase.
+	phaseBound bool
+
 	memoizer plugintypes.Memoizer
 }
 
@@ -223,10 +232,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		if r.ParentID_ != noID || r.MultiMatch {
 			// In order to support Msg and LogData for inner rules, we need to expand them now
 			if r.Msg != nil {
-				md.Message_ = r.Msg.Expand(tx)
+				md.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 			}
 			if r.LogData != nil {
-				md.Data_ = r.LogData.Expand(tx)
+				md.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 			}
 		}
 		matchedValues = append(matchedValues, md)
@@ -302,6 +311,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 					if match {
 						mr := &corazarules.MatchData{
 							Variable_:   arg.Variable(),
+							NameAs_:     v.SplitFrom,
 							Key_:        arg.Key(),
 							Value_:      carg,
 							ChainLevel_: chainLevel,
@@ -316,10 +326,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 						// log the matched data.
 						if r.ParentID_ != noID || !r.HasChain {
 							if r.Msg != nil {
-								mr.Message_ = r.Msg.Expand(tx)
+								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 							}
 							if r.LogData != nil {
-								mr.Data_ = r.LogData.Expand(tx)
+								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 							}
 						}
 
@@ -345,10 +355,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							}
 							// Msg and LogData have to be expanded again because actions execution might have changed them
 							if r.Msg != nil {
-								mr.Message_ = r.Msg.Expand(tx)
+								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 							}
 							if r.LogData != nil {
-								mr.Data_ = r.LogData.Expand(tx)
+								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 							}
 						}
 
@@ -398,10 +408,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		// matches and to rely on MATCHED_* variables updated by the chain, not just by the first rule.
 		if r.HasChain || r.operator == nil {
 			if r.Msg != nil {
-				matchedValues[0].(*corazarules.MatchData).Message_ = r.Msg.Expand(tx)
+				matchedValues[0].(*corazarules.MatchData).Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 			}
 			if r.LogData != nil {
-				matchedValues[0].(*corazarules.MatchData).Data_ = r.LogData.Expand(tx)
+				matchedValues[0].(*corazarules.MatchData).Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 			}
 		}
 
@@ -551,7 +561,20 @@ func (r *Rule) AddAction(name string, action plugintypes.Action) error {
 		Name:     name,
 		Function: action,
 	})
+	if isPhaseBound(action) {
+		r.phaseBound = true
+	}
 	return nil
+}
+
+// phaseBoundAction is implemented by actions that act only within the phase of their rule.
+type phaseBoundAction interface {
+	PhaseBound() bool
+}
+
+func isPhaseBound(a plugintypes.Action) bool {
+	pb, ok := a.(phaseBoundAction)
+	return ok && pb.PhaseBound()
 }
 
 // ClearDisruptiveActions removes all disruptive actions from the rule.
@@ -568,6 +591,12 @@ func (r *Rule) ClearDisruptiveActions() {
 		}
 	}
 	r.actions = filtered
+	r.phaseBound = false
+	for _, action := range r.actions {
+		if isPhaseBound(action.Function) {
+			r.phaseBound = true
+		}
+	}
 }
 
 // hasRegex checks the received key to see if it is between forward slashes.
@@ -606,6 +635,14 @@ func newRuleVariableParams(v variables.RuleVariable, key string, re *regexp.Rege
 	}
 }
 
+// newSplitRuleVariableParams creates the params of one half of a split variable,
+// remembering the variable the rule was written with.
+func newSplitRuleVariableParams(half, from variables.RuleVariable, key string, re *regexp.Regexp, iscount bool) ruleVariableParams {
+	p := newRuleVariableParams(half, key, re, iscount)
+	p.SplitFrom = from
+	return p
+}
+
 // AddVariable adds a variable to the rule
 // The key can be a regexp.Regexp, a string or nil, in case of regexp
 // it will be used to match the variable, in case of string it will
@@ -630,14 +667,14 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 	if multiphaseEvaluation {
 		// Splitting Args variable into ArgsGet and ArgsPost
 		if v == variables.Args {
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsGet, key, re, iscount))
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsPost, key, re, iscount))
+			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsGet, variables.Args, key, re, iscount))
+			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsPost, variables.Args, key, re, iscount))
 			return nil
 		}
 		// Splitting ArgsNames variable into ArgsGetNames and ArgsPostNames
 		if v == variables.ArgsNames {
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsGetNames, key, re, iscount))
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsPostNames, key, re, iscount))
+			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsGetNames, variables.ArgsNames, key, re, iscount))
+			r.variables = append(r.variables, newSplitRuleVariableParams(variables.ArgsPostNames, variables.ArgsNames, key, re, iscount))
 			return nil
 		}
 	}

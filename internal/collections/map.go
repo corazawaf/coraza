@@ -24,6 +24,8 @@ type Map struct {
 	// summing len(values) across every key on each call made checkArgumentLimit
 	// (called once per Add) quadratic in the number of distinct keys.
 	totalValues int
+	// maxLen is the most keys Remove saw since the last Reset; deleting keys does not shrink the table.
+	maxLen int
 	// appends holds the buffers of values extended by Append, by key.
 	appends map[string]*appendBuf
 	// aliases holds extra names for the same values. Key lookups and name
@@ -343,6 +345,7 @@ func (c *Map) Remove(key string) {
 	if _, ok := c.data[key]; !ok {
 		return
 	}
+	c.maxLen = max(c.maxLen, len(c.data))
 	c.totalValues -= len(c.data[key])
 	for _, old := range c.data[key] {
 		c.totalSize -= len(old.key) + len(old.value)
@@ -369,11 +372,20 @@ func (c *Map) Name() string {
 	return c.variable.Name()
 }
 
+// maxRetainedKeys is the key count up to which Reset keeps the Go map for reuse.
+const maxRetainedKeys = 128
+
 // Reset removes all key/value pairs from the map.
 func (c *Map) Reset() {
-	for k := range c.data {
-		delete(c.data, k)
+	if max(c.maxLen, len(c.data)) > maxRetainedKeys {
+		// A grown Go map keeps its table after deletes and every range walks it all.
+		c.data = map[string][]keyValue{}
+	} else {
+		for k := range c.data {
+			delete(c.data, k)
+		}
 	}
+	c.maxLen = 0
 	clear(c.aliases)
 	c.keys = c.keys[:0]
 	c.totalValues = 0
