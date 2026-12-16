@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -44,8 +45,14 @@ func (p *Parser) FromFile(profilePath string) error {
 	var files []string
 	isGlob := strings.Contains(profilePath, "*")
 	if isGlob {
+		// A strict fs.FS refuses unclean names and fs.Glob drops that error,
+		// so clean the pattern like a named file. The OS root takes it as written.
+		pattern := profilePath
+		if _, ok := p.root.(io.OSFS); !ok {
+			pattern = path.Clean(pattern)
+		}
 		var err error
-		files, err = fs.Glob(p.root, profilePath)
+		files, err = fs.Glob(p.root, pattern)
 		if err != nil {
 			return fmt.Errorf("failed to glob: %s", err.Error())
 		}
@@ -151,15 +158,17 @@ func (p *Parser) parseString(data string) error {
 			}
 			continue
 		}
-		// As a first step, the parser has to ignore all the comments (lines starting with "#") in any circumstances.
-		if line[0] == '#' {
+		// As a first step, the parser ignores comments (lines starting with "#"), except a line that
+		// continues a quoted SecRule operator argument, where "#" is argument text.
+		if line[0] == '#' && (inBackticks || !endsInOperatorQuote(linebuffer.String())) {
 			continue
 		}
 
 		// An indented continued line stays apart from the word before the break:
-		// one blank is kept, since list arguments are split on one blank.
+		// one blank is kept, since list arguments are split on one blank. A pattern
+		// in a quoted operator argument is joined as written instead.
 		if pending := linebuffer.String(); pending != "" && strings.TrimLeft(raw, " \t") != raw &&
-			!strings.ContainsRune(" \t\n", rune(pending[len(pending)-1])) {
+			!strings.ContainsRune(" \t\n", rune(pending[len(pending)-1])) && !endsInOperatorPattern(pending) {
 			linebuffer.WriteByte(' ')
 		}
 
@@ -200,6 +209,34 @@ func (p *Parser) parseString(data string) error {
 		return p.evaluateLine(strings.TrimSpace(linebuffer.String()))
 	}
 	return nil
+}
+
+// endsInOperatorQuote reports whether s, a pending continued directive, is a SecRule
+// whose quoted operator argument is still open.
+func endsInOperatorQuote(s string) bool {
+	dir, rest, _ := strings.Cut(strings.TrimLeft(s, " \t"), " ")
+	if !strings.EqualFold(dir, "SecRule") {
+		return false
+	}
+	_, rest, _ = strings.Cut(strings.TrimLeft(rest, " \t"), " ")
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" || rest[0] != '"' {
+		return false
+	}
+	_, _, err := cutQuotedString(rest)
+	return err != nil
+}
+
+// endsInOperatorPattern reports whether s ends inside the quoted operator argument
+// of a SecRule whose operator does not take a list of words split on blanks.
+func endsInOperatorPattern(s string) bool {
+	if !endsInOperatorQuote(s) {
+		return false
+	}
+	_, rest, _ := strings.Cut(strings.TrimLeft(s, " \t"), " ")
+	_, rest, _ = strings.Cut(strings.TrimLeft(rest, " \t"), " ")
+	op, _, _ := strings.Cut(strings.TrimLeft(rest, " \t")[1:], " ")
+	return !strings.EqualFold(strings.TrimPrefix(op, "!"), "@pm")
 }
 
 func (p *Parser) evaluateLine(l string) error {

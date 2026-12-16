@@ -540,10 +540,12 @@ func TestParseActions(t *testing.T) {
 			expectedLogLine: "[WARN] unclosed quotes",
 		},
 		{
-			name:            "unclosed quotes #2",
-			inputActions:    "id:1,phase:2,log,deny,tag:'this_is_a_tag,logdata:'log data'",
-			expectError:     false,
-			expectedLogLine: "[WARN] unclosed quotes",
+			name:         "unclosed quotes #2",
+			inputActions: "id:1,phase:2,log,deny,tag:'this_is_a_tag,logdata:'log data'",
+			expectError:  false,
+			// The tag value's quote closes at the apostrophe before "log data"; what follows
+			// is now text after that close rather than a reopened, still-unclosed quote.
+			expectedLogLine: "[WARN] text after closing quote",
 		},
 	}
 
