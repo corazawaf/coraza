@@ -82,13 +82,23 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		parts++
 		partName := p.FormName()
 		duplicateHeader := false
+		invalidHeaderName := false
 		for key, values := range p.Header {
 			if len(values) > 1 {
 				duplicateHeader = true
 			}
+			// net/textproto accepts a space in a header name; other parsers
+			// read such a line as part of the value, so the body is invalid.
+			if strings.Contains(key, " ") {
+				invalidHeaderName = true
+			}
 			for _, value := range values {
 				headersNames.Add(partName, fmt.Sprintf("%s: %s", key, value))
 			}
+		}
+		if invalidHeaderName {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+			return errors.New("multipart: invalid part header name (contains a space)")
 		}
 		fields := originFileName(p)
 		if duplicateHeader || fields.duplicateParam {
