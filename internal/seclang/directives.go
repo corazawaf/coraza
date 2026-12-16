@@ -612,14 +612,16 @@ func directiveSecResponseBodyMimeTypesClear(options *DirectiveOptions) error {
 	if len(options.Opts) > 0 {
 		return errors.New("unexpected options")
 	}
-	options.WAF.ResponseBodyMimeTypes = nil
+	options.WAF.ResponseBodyMimeTypes = []string{}
 	return nil
 }
 
 // Description: Configures which MIME types are to be considered for response body buffering.
 // Syntax: SecResponseBodyMimeType MIMETYPE MIMETYPE ...
+// Default: text/plain text/html
 // ---
-// Multiple SecResponseBodyMimeType directives can be used to add MIME types.
+// The first SecResponseBodyMimeType directive replaces the default list;
+// further directives add MIME types to it.
 // Use SecResponseBodyMimeTypesClear to clear previously configured MIME types and start over.
 //
 // Example:
@@ -632,7 +634,8 @@ func directiveSecResponseBodyMimeType(options *DirectiveOptions) error {
 	}
 
 	// Types are separated by white space and each may be quoted on its own.
-	// MIME types add up to earlier directives; only the Clear directive empties the list.
+	// The first directive replaces the default list; later ones add to it.
+	// Only the Clear directive empties the list.
 	mimeTypes := strings.Fields(options.Opts)
 	for i, mimeType := range mimeTypes {
 		mimeTypes[i] = strings.Trim(mimeType, `"'`)

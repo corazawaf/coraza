@@ -31,6 +31,8 @@ func TestLineContinuationEnd(t *testing.T) {
 			if err := NewParser(waf).FromString(tc.input); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
+			// The WAF starts with text/plain and text/html pre-seeded by default; each
+			// case's SecResponseBodyMimeType directive appends the same two again.
 			if got := strings.Join(waf.ResponseBodyMimeTypes, " "); got != "text/plain text/html" {
 				t.Errorf("mime types: got %q", got)
 			}

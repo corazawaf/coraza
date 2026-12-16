@@ -284,6 +284,7 @@ func TestSecResponseBodyMimeTypeAccumulates(t *testing.T) {
 	if err := p.FromString("SecResponseBodyMimeType text/html\nSecResponseBodyMimeType text/plain\n"); err != nil {
 		t.Fatal(err)
 	}
+	// The first directive replaces the text/plain text/html default; the second adds to it.
 	if got := strings.Join(waf.ResponseBodyMimeTypes, ","); got != "text/html,text/plain" {
 		t.Errorf("expected repeated directives to add up, got %q", got)
 	}
@@ -423,7 +424,11 @@ func TestDirectives(t *testing.T) {
 		},
 		"SecResponseBodyMimeType": {
 			{"", expectErrorOnDirective},
-			{"text/html", func(w *corazawaf.WAF) bool { return w.ResponseBodyMimeTypes[0] == "text/html" }},
+			// The first directive replaces the text/plain text/html default.
+			{"text/html", func(w *corazawaf.WAF) bool {
+				n := len(w.ResponseBodyMimeTypes)
+				return n > 0 && w.ResponseBodyMimeTypes[n-1] == "text/html"
+			}},
 			{`"text/plain" 'text/html'`, func(w *corazawaf.WAF) bool {
 				return strings.Join(w.ResponseBodyMimeTypes, ",") == "text/plain,text/html"
 			}},

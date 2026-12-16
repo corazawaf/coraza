@@ -6,6 +6,7 @@
 package operators
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
@@ -23,7 +24,7 @@ func TestDetectXSSCapturesInput(t *testing.T) {
 		if capture {
 			want = payload
 		}
-		if got := tx.Variables().TX().Get("0")[0]; got != want {
+		if got := strings.Join(tx.Variables().TX().Get("0"), ""); got != want {
 			t.Errorf("capture=%v: TX:0 = %q, want %q", capture, got, want)
 		}
 	}
@@ -35,7 +36,7 @@ func TestDetectXSSNoMatchKeepsCapture(t *testing.T) {
 	if (&detectXSS{}).Evaluate(tx, "plain text") {
 		t.Fatal("unexpected match")
 	}
-	if got := tx.Variables().TX().Get("0")[0]; got != "" {
+	if got := strings.Join(tx.Variables().TX().Get("0"), ""); got != "" {
 		t.Errorf("TX:0 = %q, want empty", got)
 	}
 }

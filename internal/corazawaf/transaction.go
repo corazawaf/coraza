@@ -1239,6 +1239,10 @@ func (tx *Transaction) ProcessResponseHeaders(code int, proto string) *types.Int
 	return tx.interruption
 }
 
+// defaultResponseBodyMimeTypes applies until a SecResponseBodyMimeType or
+// SecResponseBodyMimeTypesClear directive sets the list, as in ModSecurity.
+var defaultResponseBodyMimeTypes = []string{"text/plain", "text/html"}
+
 // IsResponseBodyProcessable returns true if the response body meets the
 // criteria to be processed, response headers must be set before this.
 // The content-type response header must be in the SecResponseBodyMimeType
@@ -1251,7 +1255,11 @@ func (tx *Transaction) IsResponseBodyProcessable() bool {
 		return true
 	}
 	ct := tx.variables.responseContentType.Get()
-	return stringsutil.InSlice(ct, tx.WAF.ResponseBodyMimeTypes)
+	mimeTypes := tx.WAF.ResponseBodyMimeTypes
+	if mimeTypes == nil {
+		mimeTypes = defaultResponseBodyMimeTypes
+	}
+	return stringsutil.InSlice(ct, mimeTypes)
 }
 
 // WriteResponseBody writes bytes from a slice of bytes into the response body,

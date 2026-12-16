@@ -82,7 +82,8 @@ type WAF struct {
 	// Defines if rules are going to be evaluated
 	RuleEngine types.RuleEngineStatus
 
-	// Responses will only be loaded if mime is listed here
+	// Responses will only be loaded if mime is listed here.
+	// Nil means the default, text/plain and text/html; an empty list buffers no type.
 	ResponseBodyMimeTypes []string
 
 	// Web Application id, apps sharing the same id will share persistent collections
@@ -278,12 +279,6 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 
 		tx.variables = *NewTransactionVariables()
 		tx.transformationCache = map[transformationKey]transformationValue{}
-	}
-
-	// set capture variables
-	for i := 0; i <= 10; i++ {
-		is := strconv.Itoa(i)
-		tx.variables.tx.Set(is, []string{""})
 	}
 
 	// Some defaults
