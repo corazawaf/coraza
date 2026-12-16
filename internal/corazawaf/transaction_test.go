@@ -1980,8 +1980,11 @@ func TestTxProcessURI(t *testing.T) {
 	tx := waf.NewTransaction()
 	uri := "http://example.com/path/to/file.html?query=string&other=value"
 	tx.ProcessURI(uri, "GET", "HTTP/1.1")
-	if s := tx.variables.requestURI.Get(); s != uri {
+	if s := tx.variables.requestURI.Get(); s != "/path/to/file.html?query=string&other=value" {
 		t.Fatalf("failed to set request uri, got %s", s)
+	}
+	if s := tx.variables.requestURIRaw.Get(); s != uri {
+		t.Fatalf("failed to keep the raw request uri, got %s", s)
 	}
 	if s := tx.variables.requestBasename.Get(); s != "file.html" {
 		t.Fatalf("failed to set request path, got %s", s)
@@ -2972,5 +2975,34 @@ func TestAuditLogArgsSurviveTransactionReuse(t *testing.T) {
 	}
 	if !alice || bob {
 		t.Fatalf("record arguments changed after close: alice=%v bob=%v", alice, bob)
+	}
+}
+
+func TestProcessURIRequestURIHasNoSchemeOrHost(t *testing.T) {
+	tests := []struct {
+		name    string
+		uri     string
+		wantURI string
+	}{
+		{"origin form", "/a/b?x=1", "/a/b?x=1"},
+		{"absolute form", "http://example.com/a/b?x=1", "/a/b?x=1"},
+		{"absolute form with port and user", "https://user:pw@example.com:8443/a?x=1", "/a?x=1"},
+		{"absolute form without a path", "http://example.com", "/"},
+		{"absolute form with a query and no path", "http://example.com?x=1", "/?x=1"},
+		// url.ParseRequestURI rejects the control byte; the fallback cuts the same way.
+		{"absolute form with a control byte", "http://example.com/a\x00b?x=1", "/a\x00b?x=1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := NewWAF().NewTransaction()
+			defer func() { _ = tx.Close() }()
+			tx.ProcessURI(tc.uri, "GET", "HTTP/1.1")
+			if got := tx.variables.requestURI.Get(); got != tc.wantURI {
+				t.Errorf("REQUEST_URI = %q, want %q", got, tc.wantURI)
+			}
+			if got := tx.variables.requestURIRaw.Get(); got != tc.uri {
+				t.Errorf("REQUEST_URI_RAW = %q, want %q", got, tc.uri)
+			}
+		})
 	}
 }

@@ -188,7 +188,7 @@ func (f ocsfFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 		ClassName:    "Web Resources Activity",
 		CategoryUid:  enums.WEB_RESOURCES_ACTIVITY_CATEGORY_UID_WEB_RESOURCES_ACTIVITY_CATEGORY_UID_APPLICATION_ACTIVITY,
 		ClassUid:     enums.WEB_RESOURCES_ACTIVITY_CLASS_UID_WEB_RESOURCES_ACTIVITY_CLASS_UID_WEB_RESOURCES_ACTIVITY,
-		Time:         al.Transaction().UnixTimestamp(),
+		Time:         al.Transaction().UnixTimestamp() / int64(time.Millisecond), // OCSF timestamp_t is milliseconds; the transaction holds nanoseconds
 		ActionId:     ActionID,
 		Action:       Action,
 		Metadata: &objects.Metadata{
@@ -200,7 +200,7 @@ func (f ocsfFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 			//LogProvider: "OWASP Coraza Web Application Firewall",
 			LogProvider: al.Transaction().Producer().Connector(),
 			LogVersion:  al.Transaction().Producer().Version(),
-			LoggedTime:  time.Now().UnixMicro(),
+			LoggedTime:  time.Now().UnixMilli(),
 			Product: &objects.Product{
 				VendorName: "OWASP Coraza Web Application Firewall",
 			},
@@ -255,7 +255,7 @@ func (f ocsfFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 	}
 
 	_, offset := time.Now().Zone()
-	webResourcesActivity.TimezoneOffset = int32(offset)
+	webResourcesActivity.TimezoneOffset = int32(offset / 60) // OCSF timezone_offset is minutes
 
 	// The WebResource Activity Severity ID is not to be confused by the Transaction severity.  The Transaction severity has to do with Coraza error/debug severity,
 	// while WebResource Activity Severity is defined by OCSF to represent the severity of the security event.
@@ -268,7 +268,7 @@ func (f ocsfFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 	}
 	webResourcesActivity.SeverityId = enums.WEB_RESOURCES_ACTIVITY_SEVERITY_ID_WEB_RESOURCES_ACTIVITY_SEVERITY_ID_OTHER
 
-	webResourcesActivity.StartTime = al.Transaction().UnixTimestamp()
+	webResourcesActivity.StartTime = al.Transaction().UnixTimestamp() / int64(time.Millisecond)
 	webResourcesActivity.TypeName = "Read"
 
 	webResourcesActivity.Observables = f.getObservables(al)
