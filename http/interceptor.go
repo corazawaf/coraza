@@ -82,6 +82,7 @@ func (i *rwInterceptor) WriteHeader(statusCode int) {
 	if it := i.tx.ProcessResponseHeaders(statusCode, i.proto); it != nil {
 		i.cleanHeaders()
 		i.Header().Set("Content-Length", "0")
+		setInterruptionHeaders(i.Header(), it)
 		i.statusCode = obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode)
 		i.flushWriteHeader()
 		return
@@ -95,6 +96,7 @@ func (i *rwInterceptor) WriteHeader(statusCode int) {
 		} else if it != nil {
 			i.cleanHeaders()
 			i.Header().Set("Content-Length", "0")
+			setInterruptionHeaders(i.Header(), it)
 			i.statusCode = obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode)
 			i.flushWriteHeader()
 			return
@@ -136,8 +138,13 @@ func (i *rwInterceptor) cleanHeaders() {
 // If the body isn't accessible or the mime type isn't processable, the response
 // body is being written to the delegate response writer directly.
 func (i *rwInterceptor) Write(b []byte) (int, error) {
+	if !i.wroteHeader {
+		// if no header has been wrote at this point we aim to return 200
+		i.WriteHeader(http.StatusOK)
+	}
+
 	if i.tx.IsInterrupted() {
-		// if there is an interruption it must be from at least phase 4 and hence
+		// if there is an interruption it must be from at least phase 3 and hence
 		// WriteHeader or Write should have been called and hence the status code
 		// has been flushed to the delegated response writer.
 		//
@@ -145,15 +152,6 @@ func (i *rwInterceptor) Write(b []byte) (int, error) {
 		// if we don't return an error, the number of bytes written is len(p).
 		// See https://pkg.go.dev/io#Writer
 		return len(b), nil
-	}
-
-	if !i.wroteHeader {
-		// if no header has been wrote at this point we aim to return 200
-		i.WriteHeader(http.StatusOK)
-		if i.tx.IsInterrupted() {
-			// the implicit WriteHeader was interrupted and the status has been sent
-			return len(b), nil
-		}
 	}
 
 	if i.tx.IsResponseBodyAccessible() && i.tx.IsResponseBodyProcessable() && !i.wroteBufferedBodyToDownstream {
@@ -164,6 +162,7 @@ func (i *rwInterceptor) Write(b []byte) (int, error) {
 			// if there is an interruption we must clean the headers and override the status code
 			i.cleanHeaders()
 			i.Header().Set("Content-Length", "0")
+			setInterruptionHeaders(i.Header(), it)
 			i.overrideWriteHeader(obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode))
 			// We only flush the status code after an interruption.
 			i.flushWriteHeader()
@@ -291,6 +290,7 @@ func wrap(w http.ResponseWriter, r *http.Request, tx types.Transaction) (
 				// if there is an interruption we must clean the headers and override the status code
 				i.cleanHeaders()
 				i.Header().Set("Content-Length", "0")
+				setInterruptionHeaders(i.Header(), it)
 				i.overrideWriteHeader(obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode))
 				i.flushWriteHeader()
 				return nil

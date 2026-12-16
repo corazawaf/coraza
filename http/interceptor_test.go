@@ -483,6 +483,43 @@ func TestWriteHeaderSetsHeadersBeforeInterruptionCheck(t *testing.T) {
 	})
 }
 
+func TestWriteImplicitHeaderInterruption(t *testing.T) {
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().
+		WithDirectives(`
+			SecRuleEngine On
+			SecResponseBodyAccess On
+			SecResponseBodyMimeType text/html
+			SecRule RESPONSE_HEADERS:X-Block "@streq true" "id:1,phase:3,deny,status:403"
+		`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, contentType := range map[string]string{
+		"buffered":        "text/html",
+		"unbuffered":      "application/json",
+		"no content type": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if contentType != "" {
+					w.Header().Set("Content-Type", contentType)
+				}
+				w.Header().Set("X-Block", "true")
+				_, _ = w.Write([]byte("secret"))
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+			if got, want := rec.Code, http.StatusForbidden; got != want {
+				t.Errorf("unexpected status code, got=%d, want=%d", got, want)
+			}
+			if rec.Body.Len() != 0 {
+				t.Errorf("response body leaked after interruption: %q", rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestHijackTrackerSetsIsHijacked(t *testing.T) {
 	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives("SecRuleEngine On"))
 	if err != nil {
