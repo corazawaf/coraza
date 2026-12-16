@@ -1249,7 +1249,8 @@ func directiveSecAuditLogRelevantStatus(options *DirectiveOptions) error {
 // - A: Audit log header (mandatory).
 // - B: Request headers.
 // - C: Request body (present only if the request body exists and Coraza is configured
-// to intercept it. This would require `SecRequestBodyAccess` to be set to on).
+// to intercept it. This would require `SecRequestBodyAccess` to be set to on). A body larger
+// than `SecRequestBodyInMemoryLimit` is cut to that many bytes, followed by `... (N bytes omitted)`.
 // - D: Reserved for intermediary response headers; not implemented yet.
 // - E: Intermediary response body (present only if Coraza is configured to intercept
 // response bodies, and if the audit log engine is configured to record it. Intercepting
