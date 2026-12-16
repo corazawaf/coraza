@@ -981,9 +981,15 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 
 	var err error
 
-	// we remove anchors
+	// A raw "#" is not valid in a request-target and servers read it differently.
+	// Drop it from the path only, keep the whole query, and flag the URI.
 	if in := strings.Index(uri, "#"); in != -1 {
-		uri = uri[:in]
+		tx.variables.uriParseError.Set("1")
+		if posRawQuery := strings.Index(uri, "?"); posRawQuery == -1 {
+			uri = uri[:in]
+		} else if in < posRawQuery {
+			uri = uri[:in] + uri[posRawQuery:]
+		}
 	}
 	path := ""
 	parsedURL, err := url.ParseRequestURI(uri)
