@@ -63,6 +63,8 @@ type rxCompiled struct {
 var _ plugintypes.Operator = (*rx)(nil)
 
 func newRX(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
+	options.Arguments = pcreSpaceClasses(options.Arguments)
+
 	var data string
 	if shouldNotUseMultilineRegexesOperatorByDefault {
 		// (?s) enables dotall mode, required by some CRS rules and matching ModSec behavior, see
@@ -81,7 +83,7 @@ func newRX(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 		// Use binary regex matcher if expression matches non-utf8 bytes. The binary matcher does
 		// not match unicode, meaning we cannot support expressions with both unicode and non-utf8
 		// matches. This should not be commonly needed.
-		return newBinaryRX(options)
+		return newBinaryRX(data, options)
 	}
 
 	// Compile regex + prefilter together so memoize caches all artifacts as one
@@ -190,9 +192,7 @@ type binaryRX struct {
 
 var _ plugintypes.Operator = (*binaryRX)(nil)
 
-func newBinaryRX(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
-	data := options.Arguments
-
+func newBinaryRX(data string, options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 	re, err := memoizeDo(options.Memoizer, memoizeKey("binaryrx", data), func() (any, error) { return binaryregexp.Compile(data) })
 	if err != nil {
 		return nil, err
