@@ -10,6 +10,7 @@ import (
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/internal/corazarules"
+	utils "github.com/corazawaf/coraza/v3/internal/strings"
 	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
@@ -166,7 +167,7 @@ func (c *NamedCollectionNames) FindString(key string) []types.MatchData {
 // Get returns the names stored under key, as received, never the values.
 func (c *NamedCollectionNames) Get(key string) []string {
 	if !c.collection.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	data := c.collection.data[key]
 	if len(data) == 0 {
@@ -182,7 +183,7 @@ func (c *NamedCollectionNames) Get(key string) []string {
 // GetFirst returns the first name stored under key, as received, never the value.
 func (c *NamedCollectionNames) GetFirst(key string) (string, bool) {
 	if !c.collection.isCaseSensitive {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	data := c.collection.data[key]
 	if len(data) == 0 {

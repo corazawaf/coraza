@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -141,4 +142,19 @@ func HasRegex(s string) (bool, string) {
 		return true, s[1:lastIdx]
 	}
 	return false, s
+}
+
+// ToLower folds the case of a collection key. A key that is not valid UTF-8
+// only gets its ASCII letters folded, so different undecodable bytes stay apart.
+func ToLower(s string) string {
+	if utf8.ValidString(s) {
+		return strings.ToLower(s)
+	}
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
