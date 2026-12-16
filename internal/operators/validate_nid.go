@@ -74,12 +74,11 @@ func newValidateNID(options plugintypes.OperatorOptions) (plugintypes.Operator, 
 }
 
 func (o *validateNid) Evaluate(tx plugintypes.TransactionState, value string) bool {
-	matches := o.re.FindAllStringSubmatch(value, 11)
-
-	for _, m := range matches {
-		if o.fn(m[0]) {
-			// Only the first valid number is captured, as TX.0; TX.1-9 belong to @rx groups.
-			tx.CaptureField(0, m[0])
+	// Every candidate is checked: invalid ones must not hide a valid one that follows.
+	// Only the first valid number is captured, as TX.0; TX.1-9 belong to @rx groups.
+	for _, m := range o.re.FindAllString(value, -1) {
+		if o.fn(m) {
+			tx.CaptureField(0, m)
 			return true
 		}
 	}
