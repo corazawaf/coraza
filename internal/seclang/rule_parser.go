@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/corazawaf/coraza/v3/debuglog"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -64,6 +65,8 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 	var curKey []byte
 	isEscaped := false
 	isquoted := false
+	// closedPlainQuote: the closing quote of a quoted plain key was seen
+	closedPlainQuote := false
 	for i := 0; i < len(vars); i++ {
 		c := vars[i]
 		isSeparator := c == '|' || c == ','
@@ -71,7 +74,10 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 			// if next variable or end
 			// if regex we ignore |
 			// we wont support pipe for xpath, maybe later
-			if !isSeparator {
+			if isquoted && curr == 1 && c == '\'' {
+				// closing quote of a quoted plain key at the end of the string
+				closedPlainQuote = true
+			} else if !isSeparator {
 				// we don't want to miss the last character
 				if curr == 0 {
 					curVar = append(curVar, c)
@@ -88,7 +94,12 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				return fmt.Errorf("attempting to select a value inside a non-selectable collection: %s", string(curVar))
 			}
 			// fmt.Printf("(PREVIOUS %s) %s:%s (%t %t)\n", vars, curvar, curkey, iscount, isnegation)
-			if isquoted {
+			switch {
+			case isquoted && closedPlainQuote:
+				// quoted plain key, the closing quote is not part of the key
+				isquoted = false
+				closedPlainQuote = false
+			case isquoted:
 				// if it is quoted we remove the last quote
 				if len(vars) <= i+1 || vars[i+1] != '\'' {
 					if vars[i] != '\'' {
@@ -99,7 +110,7 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				// we skip one additional character
 				i += 2
 				isquoted = false
-			} else if curr == 2 {
+			case curr == 2:
 				i++
 			}
 
@@ -141,9 +152,16 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 				// We are starting a XPATH
 				curr = 3
 				curKey = append(curKey, c)
-			case c == '/':
-				// We are starting a regex
+			case c == '/' && len(curKey) == 0:
+				// A regex starts only at the first character of a key; elsewhere a slash is literal
 				curr = 2
+			case c == '\'' && isquoted:
+				// closing quote of a quoted plain key (end or next target)
+				if i+1 < len(vars) && (vars[i+1] == '|' || vars[i+1] == ',') {
+					closedPlainQuote = true
+				} else {
+					curKey = append(curKey, c)
+				}
 			case c == '\'':
 				// we start a quoted regex
 				// we go back to the loop to find /
@@ -175,6 +193,17 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 }
 
 // ParseOperator parses a seclang formatted operator string
+// keepsTrailingBlank reports whether the operator compares its argument as text,
+// where a trailing blank is part of the argument (@within .a .b<space>).
+func keepsTrailingBlank(op string) bool {
+	op = strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(op, "!"), "@"))
+	switch op {
+	case "rx", "within", "contains", "strmatch", "streq", "beginswith", "endswith":
+		return true
+	}
+	return false
+}
+
 // A operator must begin with @ (like @rx), if no operator is specified, rx
 // will be used. Everything after the operator will be used as operator argument
 func (rp *RuleParser) ParseOperator(operator string) error {
@@ -193,7 +222,10 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 	// memory just to store operator information.
 	opRaw, opdataRaw, _ := strings.Cut(operator, " ")
 	op := strings.TrimSpace(opRaw)
-	opdata := strings.TrimSpace(opdataRaw)
+	opdata := strings.TrimLeftFunc(opdataRaw, unicode.IsSpace)
+	if !keepsTrailingBlank(op) {
+		opdata = strings.TrimRightFunc(opdata, unicode.IsSpace)
+	}
 
 	if op[0] == '@' {
 		// we trim @
