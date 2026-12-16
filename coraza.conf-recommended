@@ -67,7 +67,8 @@ SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
 # with a 400 response before Coraza ever sees them.
 # Even when URI_PARSE_ERROR is flagged, QUERY_STRING/ARGS_GET are still
 # populated on a best-effort basis and REQUEST_URI_RAW always
-# holds the untouched URI regardless.
+# holds the untouched URI regardless. The flag is also set for a "scheme:rest"
+# target (no slash after the colon, other than CONNECT).
 #
 SecRule URI_PARSE_ERROR "@eq 1" \
     "id:'200009',phase:1,t:none,log,deny,status:400,msg:'URI failed to parse.'"
