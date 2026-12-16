@@ -136,7 +136,10 @@ func TestChainMinPhaseNotWrittenOnEvaluate(t *testing.T) {
 	chainedRule := NewRule()
 	chainedRule.ParentID_ = 1
 	chainedRule.LogID_ = "1"
-	chainedRule.operator = nil
+	// A real chain link with a variable always has an operator (SecAction accepts no VARIABLES);
+	// a nil operator here would make ComputeChainMinPhase treat it as a SecAction link and wait
+	// for the rule's own phase instead of the variable's.
+	chainedRule.operator = &ruleOperatorParams{}
 	if err := chainedRule.AddVariable(variables.RequestHeaders, "", false); err != nil {
 		t.Fatal(err)
 	}

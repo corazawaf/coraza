@@ -154,7 +154,8 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 	case variables.ArgsPost:
 		return types.PhaseRequestBody
 	case variables.ArgsPath:
-		return types.PhaseRequestHeaders
+		// Filled by @restpath or the integrator in any phase: no phase to infer, like TX.
+		return types.PhaseUnknown
 	case variables.FilesSizes:
 		return types.PhaseRequestBody
 	case variables.FilesNames:
@@ -185,8 +186,8 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 	case variables.ResponseHeaders:
 		return types.PhaseResponseHeaders
 	case variables.Geo:
-		// Not populated by Coraza
-		return types.PhaseRequestHeaders
+		// Filled by @geoLookup when its rule runs, in any phase: no phase to infer, like TX.
+		return types.PhaseUnknown
 	case variables.RequestCookiesNames:
 		return types.PhaseRequestHeaders
 	case variables.FilesTmpNames:
@@ -312,6 +313,10 @@ func (r *Rule) ComputeChainMinPhase() {
 				// No variable of the link has a known phase (e.g. TX): wait for the rule's own phase.
 				singleChainedRuleMinPhase = r.Phase_
 			}
+			if c.operator == nil {
+				// A SecAction link has nothing to evaluate early: run the whole chain only in its own phase.
+				singleChainedRuleMinPhase = r.Phase_
+			}
 			if r.chainMinPhase == types.PhaseUnknown || singleChainedRuleMinPhase > r.chainMinPhase {
 				r.chainMinPhase = singleChainedRuleMinPhase
 			}
@@ -386,6 +391,12 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 		// Chain starters run in every phase from chainMinPhase, as chained targets may fill later.
 		if min != types.PhaseUnknown && !r.HasChain && min != phase {
 			return true
+		} else if !r.HasChain && min == types.PhaseUnknown {
+			// No inferred phase (e.g. TX, ARGS_PATH): read once, in the rule's own phase.
+			// The last link of a chain without id has no phase and is evaluated with its chain.
+			if r.Phase_ != types.PhaseUnknown && phase != r.Phase_ {
+				return true
+			}
 		}
 	} else if r.HasChain && phase < r.chainMinPhase {
 		// When multiphase evaluation is enabled, if the variable is available but the whole chain is not,
