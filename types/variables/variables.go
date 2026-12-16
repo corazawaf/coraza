@@ -26,6 +26,12 @@ const (
 	ArgsCombinedSize = variables.ArgsCombinedSize
 	// FilesCombinedSize is the combined size of the uploaded files
 	FilesCombinedSize = variables.FilesCombinedSize
+	// AuthType is the scheme of the first Authorization request header
+	AuthType = variables.AuthType
+	// FullRequest is the request header lines and body, available from the request body phase
+	FullRequest = variables.FullRequest
+	// PathInfo is the decoded request path
+	PathInfo = variables.PathInfo
 	// FullRequestLength is the length of the full request
 	FullRequestLength = variables.FullRequestLength
 	// InboundDataError will be set to 1 when the request body size
@@ -49,7 +55,7 @@ const (
 	QueryString = variables.QueryString
 	// RemoteAddr is the remote address of the connection
 	RemoteAddr = variables.RemoteAddr
-	// RemoteHost is the remote host of the connection, not implemented
+	// RemoteHost is the client address of the connection (no hostname is resolved)
 	RemoteHost = variables.RemoteHost
 	// RemotePort is the remote port of the connection
 	RemotePort = variables.RemotePort

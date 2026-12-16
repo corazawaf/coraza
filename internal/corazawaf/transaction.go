@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -171,6 +172,13 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 		return tx.variables.uniqueID
 	case variables.ArgsCombinedSize:
 		return tx.variables.argsCombinedSize
+	case variables.AuthType:
+		return tx.variables.authType
+	case variables.FullRequest:
+		tx.setFullRequest()
+		return tx.variables.fullRequest
+	case variables.PathInfo:
+		return tx.variables.pathInfo
 	case variables.FilesCombinedSize:
 		return tx.variables.filesCombinedSize
 	case variables.FullRequestLength:
@@ -396,6 +404,36 @@ func (tx *Transaction) RequestBodyReader() (io.Reader, error) {
 	return tx.requestBodyBuffer.Reader()
 }
 
+// setFullRequest builds FULL_REQUEST once, from the request body phase on:
+// header lines "name: value\n", then "\n\n", then the buffered body.
+func (tx *Transaction) setFullRequest() {
+	if tx.lastPhase < types.PhaseRequestBody || tx.variables.fullRequest.Get() != "" {
+		return
+	}
+	headers := tx.variables.requestHeaders.Data()
+	names := make([]string, 0, len(headers))
+	for name := range headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var sb strings.Builder
+	for _, name := range names {
+		for _, value := range headers[name] {
+			sb.WriteString(name)
+			sb.WriteString(": ")
+			sb.WriteString(value)
+			sb.WriteByte('\n')
+		}
+	}
+	sb.WriteString("\n\n")
+	if tx.RequestBodyAccess {
+		if reader, err := tx.requestBodyBuffer.Reader(); err == nil {
+			_, _ = io.Copy(&sb, reader)
+		}
+	}
+	tx.variables.fullRequest.Set(sb.String())
+}
+
 // AddRequestHeader Adds a request header
 //
 // With this method it is possible to feed Coraza with a request header.
@@ -409,6 +447,12 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 	tx.variables.requestHeaders.Add(key, value)
 
 	switch keyl {
+	case "authorization":
+		// Like Content-Type, the first Authorization header decides.
+		if len(tx.variables.requestHeaders.Get("authorization")) == 1 {
+			scheme, _, _ := strings.Cut(strings.TrimSpace(value), " ")
+			tx.variables.authType.Set(scheme)
+		}
 	case "content-type":
 		// Only the first Content-Type header selects the body processor.
 		// ProcessRequestBody's mimeType (requestHeaders.Get("content-type")[0])
@@ -778,7 +822,19 @@ func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVaria
 	// against a rule's own split variables (ArgsGet/ArgsPost/ArgsPath) is
 	// resolved via ruleVariableParams.writtenVariable() when exceptions are
 	// applied, so no splitting is needed here.
-	tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
+	tx.addRuleRemoveTarget(id, c)
+}
+
+// addRuleRemoveTarget stores the exclusion unless the rule already has an identical one,
+// so a ctl action that runs once per matched value does not grow the list.
+func (tx *Transaction) addRuleRemoveTarget(id int, c ruleVariableParams) {
+	list := tx.ruleRemoveTargetByID[id]
+	for i := len(list) - 1; i >= 0; i-- {
+		if e := list[i]; e.Variable == c.Variable && e.KeyStr == c.KeyStr && e.KeyRx == c.KeyRx {
+			return
+		}
+	}
+	tx.ruleRemoveTargetByID[id] = append(list, c)
 }
 
 // RemoveRuleByID Removes a rule from the transaction
@@ -809,15 +865,9 @@ func (tx *Transaction) ProcessConnection(client string, cPort int, server string
 	p := strconv.Itoa(cPort)
 	p2 := strconv.Itoa(sPort)
 
-	// Modsecurity removed this, so maybe we do the same, such a copycat
-	// addr, err := net.LookupAddr(client)
-	// if err == nil {
-	// 	tx.Variables.VARIABLE_REMOTE_HOST.Set(addr[0])
-	// }else{
-	// 	tx.Variables.VARIABLE_REMOTE_HOST.Set(client)
-	// }
-
 	tx.variables.remoteAddr.Set(client)
+	// No reverse lookup is made: REMOTE_HOST holds the client address.
+	tx.variables.remoteHost.Set(client)
 	tx.variables.remotePort.Set(p)
 	tx.variables.serverAddr.Set(server)
 	tx.variables.serverPort.Set(p2)
@@ -951,6 +1001,7 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		tx.variables.requestBasename.Set(path)
 	}
 	tx.variables.requestFilename.Set(path)
+	tx.variables.pathInfo.Set(path)
 
 	tx.variables.queryString.Set(query)
 }
@@ -1709,6 +1760,11 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				mrWithlog, ok := mr.(*corazarules.MatchedRule)
 				if ok && mrWithlog.Audit() {
 					r := mr.Rule()
+					// Built once per rule and kept on its first message only.
+					var errorLog string
+					if auditLogPartAuditLogTrailerSet && len(mr.MatchedDatas()) > 0 {
+						errorLog = mr.ErrorLog()
+					}
 					for _, matchData := range mr.MatchedDatas() {
 						newAlEntry := auditlog.Message{
 							Actionset_: strings.Join(tx.WAF.ComponentNames, " "),
@@ -1730,9 +1786,8 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 						}
 						// If AuditLogPartAuditLogTrailer (H) is set, we expect to log the error messages emitted by the rules
 						// in the audit log
-						if auditLogPartAuditLogTrailerSet {
-							newAlEntry.ErrorMessage_ = mr.ErrorLog()
-						}
+						newAlEntry.ErrorMessage_ = errorLog
+						errorLog = ""
 						al.Messages_ = append(al.Messages_, newAlEntry)
 					}
 				}
@@ -1970,6 +2025,9 @@ type TransactionVariables struct {
 	requestCookies               *collections.NamedCollection
 	requestCookiesNames          collection.Keyed
 	requestFilename              *collections.Single
+	pathInfo                     *collections.Single
+	authType                     *collections.Single
+	fullRequest                  *collections.Single
 	requestHeaders               *collections.NamedCollection
 	requestHeadersNames          collection.Keyed
 	requestHeadersJoined         *collections.Map
@@ -2042,6 +2100,9 @@ func NewTransactionVariables() *TransactionVariables {
 	v.requestBody = collections.NewSingle(variables.RequestBody)
 	v.requestBodyLength = collections.NewSingle(variables.RequestBodyLength)
 	v.requestFilename = collections.NewSingle(variables.RequestFilename)
+	v.pathInfo = collections.NewSingle(variables.PathInfo)
+	v.authType = collections.NewSingle(variables.AuthType)
+	v.fullRequest = collections.NewSingle(variables.FullRequest)
 	v.requestLine = collections.NewSingle(variables.RequestLine)
 	v.requestMethod = collections.NewSingle(variables.RequestMethod)
 	v.requestProtocol = collections.NewSingle(variables.RequestProtocol)
@@ -2612,6 +2673,15 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 		return
 	}
 	if !f(variables.RequestFilename, v.requestFilename) {
+		return
+	}
+	if !f(variables.PathInfo, v.pathInfo) {
+		return
+	}
+	if !f(variables.AuthType, v.authType) {
+		return
+	}
+	if !f(variables.FullRequest, v.fullRequest) {
 		return
 	}
 	if !f(variables.RequestHeaders, v.requestHeaders) {

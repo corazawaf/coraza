@@ -56,6 +56,12 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 	case variables.ArgsCombinedSize:
 		// Grows between headers and body and cannot be split per phase: read it in the rule's phase.
 		return types.PhaseUnknown
+	case variables.AuthType:
+		return types.PhaseRequestHeaders
+	case variables.PathInfo:
+		return types.PhaseRequestHeaders
+	case variables.FullRequest:
+		return types.PhaseRequestBody
 	case variables.FilesCombinedSize:
 		return types.PhaseRequestBody
 	case variables.FullRequestLength:
@@ -84,7 +90,6 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 	case variables.RemoteAddr:
 		return types.PhaseRequestHeaders
 	case variables.RemoteHost:
-		// Not implemented
 		return types.PhaseRequestHeaders
 	case variables.RemotePort:
 		return types.PhaseRequestHeaders
