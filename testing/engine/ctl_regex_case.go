@@ -22,7 +22,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 					Stage: profile.SubStage{
 						Input: profile.StageInput{
 							Method: "GET",
-							URI:    "/api/case-test?Sort=attack",
+							URI:    "/api/case-test?SORT=attack",
 						},
 						Output: profile.ExpectedOutput{
 							TriggeredRules:    []int{7380, 7381, 7383},

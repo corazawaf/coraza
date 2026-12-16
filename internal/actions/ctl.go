@@ -80,7 +80,8 @@ const (
 //     - **Regular expression** (delimited by `/`): `ARGS:/^json\.\d+\.field$/` — removes all variables whose
 //     names match the pattern. The closing `/` must not be preceded by an odd number of backslashes
 //     (e.g. `/foo\/` is treated as the literal string `/foo\/`, not a regex). An empty pattern (`//`) is rejected.
-//     Pattern matching is always case-insensitive: names are lowercased and a pattern with a capital is compiled with `(?i)`.
+//     Keys are compared the way the collection compares them: case-insensitive, except for ARGS keys
+//     when built with the case-sensitive args tag.
 //     Users do not need to use the `!` character before the target list.
 //
 //  2. Options `ruleRemoveById`, `ruleRemoveByMsg`, and `ruleRemoveByTag` are per-transaction run-time removals
@@ -433,10 +434,7 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 		if len(rxPattern) == 0 {
 			return ctlUnknown, "", 0, "", nil, errors.New("empty regex pattern in ctl collection key")
 		}
-		// Names are matched lowercased, so a capital (e.g. in [^X]) must fold too.
-		if rxPattern != strings.ToLower(rxPattern) {
-			rxPattern = "(?i)" + rxPattern
-		}
+		rxPattern = corazawaf.FoldKeyRegex(collection, rxPattern)
 		// As in a rule's own regex selector, the dot matches a line feed in a name too.
 		rxPattern = "(?s)" + rxPattern
 		var err error
@@ -453,8 +451,6 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 			}
 		}
 		colkey = ""
-	} else {
-		colkey = utils.ToLower(colkey)
 	}
 	var act ctlFunctionType
 	switch action {
