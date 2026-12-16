@@ -205,7 +205,7 @@ const chainLevelZero = 0
 // the matched variables, keys and values (MatchData)
 func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, cache map[transformationKey]transformationValue) {
 	// collectiveMatchedValues lives across recursive calls of doEvaluate
-	var collectiveMatchedValues []types.MatchData
+	var collectiveMatchedValues multiphaseMatches
 
 	logger := tx.DebugLogger()
 
@@ -222,7 +222,7 @@ func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, 
 
 const noID = 0
 
-func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, collectiveMatchedValues *[]types.MatchData, chainLevel int, cache map[transformationKey]transformationValue) []types.MatchData {
+func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, collectiveMatchedValues *multiphaseMatches, chainLevel int, cache map[transformationKey]transformationValue) []types.MatchData {
 	tx.Capture = r.Capture
 
 	var matchedValues []types.MatchData
@@ -259,7 +259,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		}
 		matchedValues = append(matchedValues, md)
 		if multiphaseEvaluation {
-			*collectiveMatchedValues = append(*collectiveMatchedValues, md)
+			collectiveMatchedValues.values = append(collectiveMatchedValues.values, md)
 		}
 		r.matchVariable(tx, md)
 	} else {
@@ -367,7 +367,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							// part of the last rule of the chain if the evaluated chained variables already matched. This avoids incrementing the CRS anomaly score multiple
 							// time from the same variables chain.
 							tx.matchVariable(mr)
-							if !isMultiphaseMatchedChainValue(tx, phase, r, chainLevel, mr) {
+							if !isMultiphaseMatchedChainValue(tx, phase, r, collectiveMatchedValues, mr) {
 								r.expandRuleMessages(tx)
 								for _, a := range r.actions {
 									if a.Function.Type() == plugintypes.ActionTypeNondisruptive {

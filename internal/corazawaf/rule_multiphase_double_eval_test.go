@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
-	"time"
 
 	"github.com/corazawaf/coraza/v3/internal/corazarules"
 	"github.com/corazawaf/coraza/v3/types"
@@ -82,7 +81,7 @@ func TestDoubleEvaluationMatchesChainComparison(t *testing.T) {
 		earlier, collective := gen(depth), gen(depth)
 		mr := md(rnd.Intn(depth+1), vars[rnd.Intn(2)], fmt.Sprint(rnd.Intn(3)))
 		want := refDouble(earlier, append(append([]types.MatchData{}, collective...), mr))
-		got := isMultiphaseDoubleEvaluation(doubleEvalTx(7, earlier), types.PhaseRequestBody, r, &collective, mr)
+		got := isMultiphaseDoubleEvaluation(doubleEvalTx(7, earlier), types.PhaseRequestBody, r, &multiphaseMatches{values: collective}, mr)
 		if got != want {
 			t.Fatalf("earlier=%v collective=%v mr=%v: got %v want %v", earlier, collective, mr, got, want)
 		}
@@ -100,18 +99,21 @@ func (c countingMD) ChainLevel() int {
 	return c.MatchData.ChainLevel()
 }
 
-// Many matched values must not make the check explode: the work, counted in
+// Many matched values must not make the checks explode: the work, counted in
 // ChainLevel calls, stays linear in the number of values.
 func TestDoubleEvaluationManyValues(t *testing.T) {
 	const n = 60
 	tests := []struct {
 		name     string
-		parentID int
-		// maxCalls bounds the ChainLevel calls over the 2n checks; -1 skips the bound.
+		rule     corazarules.RuleMetadata
+		check    func(*Transaction, types.RulePhase, *Rule, *multiphaseMatches, types.MatchData) bool
+		wantSeen bool
+		// maxCalls bounds the ChainLevel calls over the 2n checks.
 		maxCalls int
 	}{
-		{"unchained rule", noID, 2 * n},
-		{"chained rule", 7, -1},
+		{"unchained rule", corazarules.RuleMetadata{}, isMultiphaseDoubleEvaluation, false, 2 * n},
+		{"chained rule", corazarules.RuleMetadata{ParentID_: 7}, isMultiphaseDoubleEvaluation, true, 20 * n},
+		{"chain starter", corazarules.RuleMetadata{ID_: 7}, isMultiphaseMatchedChainValue, true, 20 * n},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -128,24 +130,22 @@ func TestDoubleEvaluationManyValues(t *testing.T) {
 				collective = append(collective, wrap(0, variables.ArgsPost, fmt.Sprint("b", i)))
 			}
 			tx := doubleEvalTx(7, earlier)
-			r := &Rule{RuleMetadata: corazarules.RuleMetadata{ParentID_: tt.parentID}}
+			// HasChain is read only by isMultiphaseMatchedChainValue.
+			r := &Rule{RuleMetadata: tt.rule, HasChain: true}
+			matches := &multiphaseMatches{values: collective}
 			calls = 0
-			start := time.Now()
 			for i := 0; i < 2*n; i++ {
 				name := fmt.Sprint("q", i)
 				if i >= n {
 					name = fmt.Sprint("b", i-n)
 				}
-				got := isMultiphaseDoubleEvaluation(tx, types.PhaseRequestBody, r, &collective, wrap(1, variables.MatchedVars, name))
-				if want := tt.parentID != noID && i < n; got != want {
+				got := tt.check(tx, types.PhaseRequestBody, r, matches, wrap(1, variables.MatchedVars, name))
+				if want := tt.wantSeen && i < n; got != want {
 					t.Fatalf("value %d: got %v want %v", i, got, want)
 				}
 			}
-			if tt.maxCalls >= 0 && calls > tt.maxCalls {
+			if calls > tt.maxCalls {
 				t.Errorf("%d ChainLevel calls for %d values, want at most %d", calls, 2*n, tt.maxCalls)
-			}
-			if d := time.Since(start); d > 2*time.Second {
-				t.Errorf("took %v", d)
 			}
 		})
 	}
