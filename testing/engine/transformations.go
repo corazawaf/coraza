@@ -89,6 +89,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// bytes above 0x7f keep their value through t:lowercase
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?q=%c6%bc",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{791},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -106,6 +117,8 @@ SecRule REQUEST_FILENAME "@rx ^/xmlrpc\.php$" "id:807,phase:1,pass,capture,nolog
 SecRule TX:got "@streq /xmlrpc.php" "id:808,phase:1,pass,log"
 
 SecRule ARGS:q "!@validateNid cl ^[0-9kK.-]{8,12}$" "id:804, phase:1, pass, log"
+
+SecRule ARGS:q "@rx \xbc$" "id:791, phase:1, log, t:none, t:lowercase"
 `,
 })
 
