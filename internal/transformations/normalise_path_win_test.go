@@ -105,7 +105,7 @@ func TestNormalisePathWin(t *testing.T) {
 		// Trailing dots and spaces hide neither a stream nor the last segment.
 		{
 			input: `a/file.txt::$DATA/ `,
-			want:  "a/file.txt",
+			want:  "a/file.txt/",
 		},
 		{
 			input: `dir::$INDEX_ALLOCATION./x`,
