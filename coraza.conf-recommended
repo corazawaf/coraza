@@ -25,6 +25,15 @@ SecRxPreFilter Off
 #
 SecRequestBodyAccess On
 
+# Deny several Content-Type headers.
+# Content-Type is a single-value header (RFC 9110, section 8.3). With several,
+# rules 200000 and 200001 below may select a body processor from a different
+# value than the one the backend parses. CRS covers this with rule 920620; this
+# rule protects deployments without CRS. Remove it only for a known client.
+#
+SecRule &REQUEST_HEADERS:Content-Type "@gt 1" \
+     "id:'200013',phase:1,t:none,deny,status:400,log,msg:'Multiple Content-Type request headers'"
+
 # Enable XML request body parser.
 # Initiate XML Processor in case of xml content-type
 #

@@ -76,10 +76,11 @@ const (
 //
 //  1. Option `ruleRemoveTargetById`, `ruleRemoveTargetByMsg`, and `ruleRemoveTargetByTag` accept a collection key in two forms:
 //     - **Exact string**: `ARGS:user` — removes only the variable whose name is exactly `user`.
+//     - **Empty key**: `ARGS:` (with the colon) removes only the variable whose name is empty; `ARGS` without a colon removes the whole collection.
 //     - **Regular expression** (delimited by `/`): `ARGS:/^json\.\d+\.field$/` — removes all variables whose
 //     names match the pattern. The closing `/` must not be preceded by an odd number of backslashes
 //     (e.g. `/foo\/` is treated as the literal string `/foo\/`, not a regex). An empty pattern (`//`) is rejected.
-//     Pattern matching is always case-insensitive because variable names are lowercased before comparison.
+//     Pattern matching is always case-insensitive: names are lowercased and a pattern with a capital is compiled with `(?i)`.
 //     Users do not need to use the `!` character before the target list.
 //
 //  2. Options `ruleRemoveById`, `ruleRemoveByMsg`, and `ruleRemoveByTag` are per-transaction run-time removals
@@ -403,22 +404,37 @@ func (a *ctlFn) Type() plugintypes.ActionType {
 	return plugintypes.ActionTypeNondisruptive
 }
 
+// emptyKeyRx matches only a variable whose name is empty.
+var emptyKeyRx = regexp.MustCompile(`^$`)
+
 func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, string, variables.RuleVariable, string, *regexp.Regexp, error) {
 	action, ctlVal, ok := strings.Cut(data, "=")
 	if !ok {
 		return ctlUnknown, "", 0, "", nil, errors.New("invalid syntax")
 	}
 	value, col, ok := strings.Cut(ctlVal, ";")
+	if action == "ruleRemoveByMsg" || action == "ruleRemoveByTag" {
+		// The text may contain ";": keep it whole, as SecRuleRemoveByMsg/ByTag do.
+		value, ok = ctlVal, false
+	}
 	var colkey, colname string
+	var hasColon bool
 	if ok {
-		colname, colkey, _ = strings.Cut(col, ":")
+		colname, colkey, hasColon = strings.Cut(col, ":")
 		colkey = strings.TrimSpace(colkey)
 	}
 	collection, _ := variables.Parse(strings.TrimSpace(colname))
 	var keyRx *regexp.Regexp
-	if isRegex, rxPattern := utils.HasRegex(colkey); isRegex {
+	if hasColon && colkey == "" && collection.CanBeSelected() {
+		// "ARGS:" names the empty-named variable only; "ARGS" alone is the whole collection.
+		keyRx = emptyKeyRx
+	} else if isRegex, rxPattern := utils.HasRegex(colkey); isRegex {
 		if len(rxPattern) == 0 {
 			return ctlUnknown, "", 0, "", nil, errors.New("empty regex pattern in ctl collection key")
+		}
+		// Names are matched lowercased, so a capital (e.g. in [^X]) must fold too.
+		if rxPattern != strings.ToLower(rxPattern) {
+			rxPattern = "(?i)" + rxPattern
 		}
 		var err error
 		if memoizer != nil {
