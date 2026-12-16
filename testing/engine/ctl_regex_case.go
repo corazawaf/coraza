@@ -49,6 +49,22 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "a regex key used by ctl and by a rule still matches a line feed in the rule",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "GET",
+							URI:    "/api/selector-dotall?c1sel%0Ax=attack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{7396},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRuleEngine On
@@ -67,5 +83,9 @@ SecRule REQUEST_URI "@beginsWith /api/header-case" "id:7390,phase:1,pass,log,\
 	ctl:ruleRemoveTargetById=7392;REQUEST_HEADERS:/^[^x]/"
 SecRule REQUEST_HEADERS "@rx attack" "id:7391,phase:1,log"
 SecRule REQUEST_HEADERS "@rx attack" "id:7392,phase:1,log"
+
+# The ctl compiles the key first; the rule must still get its own dot-all compile.
+SecAction "id:7395,phase:1,pass,nolog,ctl:ruleRemoveTargetById=999;ARGS:/^c1sel.x$/"
+SecRule ARGS:/^c1sel.x$/ "@rx attack" "id:7396,phase:1,log,pass"
 `,
 })

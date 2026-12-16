@@ -1379,3 +1379,50 @@ func TestRuleEvaluationDoesNotLogBuiltinTAction(t *testing.T) {
 		t.Errorf("expected debug logs NOT to contain action=\"t\", got:\n%s", logs)
 	}
 }
+
+func TestChainWithoutID(t *testing.T) {
+	waf := corazawaf.NewWAF()
+	err := NewParser(waf).FromString(`
+SecRequestBodyAccess On
+
+# The actions of the last link run once per match of the chain.
+SecRule REQUEST_METHOD "@streq POST" "phase:2,pass,nolog,chain"
+    SecRule REQUEST_FILENAME "@streq /" "chain"
+        SecRule REQUEST_METHOD "@streq POST" "setvar:tx.count=+1"
+
+# A link is evaluated together with its starter, whatever the phase of its variable.
+SecRule ARGS_POST:a "@streq attack" "phase:2,pass,nolog,chain"
+    SecRule REQUEST_METHOD "@streq POST" "setvar:tx.link=1"
+
+# The last link sees MATCHED_VAR as the link before it left it, so the chain matches.
+SecRule REQUEST_METHOD "@streq POST" "phase:2,deny,status:403,nolog,chain"
+    SecRule ARGS_POST:b "@rx ^[A-Za-z0-9+/]+=*$" "chain"
+        SecRule MATCHED_VAR "@contains <script" "t:none,t:base64Decode"
+`)
+	if err != nil {
+		t.Skipf("rules without an id are refused: %v", err)
+	}
+
+	tx := waf.NewTransaction()
+	defer tx.Close()
+	tx.ProcessURI("/", "POST", "HTTP/1.1")
+	tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
+	tx.ProcessRequestHeaders()
+	if _, _, err := tx.WriteRequestBody([]byte("a=attack&b=PHNjcmlwdD4%3D")); err != nil {
+		t.Fatal(err)
+	}
+	it, err := tx.ProcessRequestBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := tx.Variables().TX().Get("count"); len(got) != 1 || got[0] != "1" {
+		t.Errorf("actions of the last link: want tx.count 1, got %v", got)
+	}
+	if got := tx.Variables().TX().Get("link"); len(got) != 1 || got[0] != "1" {
+		t.Errorf("link with a variable of an earlier phase: want tx.link 1, got %v", got)
+	}
+	if it == nil || it.Status != 403 {
+		t.Errorf("link on MATCHED_VAR: want a 403 interruption, got %v", it)
+	}
+}

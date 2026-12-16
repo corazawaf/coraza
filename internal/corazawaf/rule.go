@@ -87,6 +87,15 @@ type ruleVariableParams struct {
 	SplitFrom variables.RuleVariable
 }
 
+// writtenVariable returns the variable as the rule author wrote it, resolving
+// through the split (ARGS/ARGS_NAMES) when Variable is one half of it.
+func (v ruleVariableParams) writtenVariable() variables.RuleVariable {
+	if v.SplitFrom != variables.Unknown {
+		return v.SplitFrom
+	}
+	return v.Variable
+}
+
 type ruleTransformationParams struct {
 	// The transformation function to be used
 	Function plugintypes.Transformation
@@ -165,6 +174,10 @@ type Rule struct {
 	// macros of the rule are ready. Multiphase specific field.
 	macroMinPhase types.RulePhase
 
+	// chainPhase is the phase the chain is defined for, set on chained rules (their Phase_ is 0).
+	// Multiphase specific field
+	chainPhase types.RulePhase
+
 	// chainedRules containing rules with just PhaseUnknown variables, may potentially
 	// be anticipated. This boolean ensures that it happens
 	withPhaseUnknownVariable bool
@@ -219,16 +232,8 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 	ruleCol := tx.variables.rule
 	ruleCol.SetIndex("id", 0, r.LogID())
-	if r.Msg != nil {
-		// Expand the message using the current TX variables so that %{rule.msg} in setvar actions
-		// returns the fully expanded message, matching ModSecurity behavior.
-		ruleCol.SetIndex("msg", 0, r.Msg.Expand(tx))
-	}
+	r.expandRuleMessages(tx)
 	ruleCol.SetIndex("rev", 0, r.Rev_)
-	if r.LogData != nil {
-		// Same expansion for logdata, matching ModSecurity behavior for %{rule.logdata}.
-		ruleCol.SetIndex("logdata", 0, r.LogData.Expand(tx))
-	}
 	// RULE:severity is the number, absent without a severity action; a chain keeps its starter's value.
 	// The chain level tells the starter from its chained rules; ParentID_ is noID for the
 	// chained rules of a starter without an id too.
@@ -243,7 +248,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 	if r.operator == nil {
 		logger.Debug().Msg("Forcing rule to match")
 		md := &corazarules.MatchData{}
-		if r.ParentID_ != noID || r.MultiMatch {
+		if chainLevel != chainLevelZero || r.MultiMatch {
 			// In order to support Msg and LogData for inner rules, we need to expand them now
 			if r.Msg != nil {
 				md.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
@@ -266,7 +271,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		}
 		ecol := tx.ruleRemoveTargetByID[rid]
 		for _, v := range r.variables {
-			if multiphaseEvaluation && multiphaseSkipVariable(r, v.Variable, phase) {
+			if multiphaseEvaluation && multiphaseSkipVariable(r, v.Variable, phase, chainLevel != chainLevelZero) {
 				continue
 			}
 			var values []types.MatchData
@@ -274,7 +279,8 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 			// array; clip it so the append below cannot write into that array.
 			v.Exceptions = slices.Clip(v.Exceptions)
 			for _, c := range ecol {
-				if c.Variable == v.Variable {
+				if c.Variable == v.writtenVariable() {
+					// TODO shall we check the pointer?
 					v.Exceptions = append(v.Exceptions, ruleVariableException{c.KeyStr, c.KeyRx})
 				}
 			}
@@ -338,7 +344,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 						// just after the match an not just the last one. It is needed to log more than one variable matched by the same rule.
 						// The same logic applies to support Msg and LogData for inner rules. As soon as the inner rule matches, we want to expand and
 						// log the matched data.
-						if r.ParentID_ != noID || !r.HasChain {
+						if chainLevel != chainLevelZero || !r.HasChain {
 							if r.Msg != nil {
 								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 							}
@@ -362,6 +368,7 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							// time from the same variables chain.
 							tx.matchVariable(mr)
 							if !isMultiphaseMatchedChainValue(tx, phase, r, chainLevel, mr) {
+								r.expandRuleMessages(tx)
 								for _, a := range r.actions {
 									if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
 										vLog.Debug().Str("action", a.Name).Msg("Evaluating action")
@@ -393,7 +400,9 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 	// disruptive actions and rules affecting the rule flow are only evaluated by parent rules
 	// also, expansion of Msg and LogData of the parent rule is postponed after the chain evaluation (if any)
-	if r.ParentID_ == noID {
+	// The chain level tells the parent from its chained rules. ParentID_ does not: it is noID
+	// for the chained rules of a parent without an id too.
+	if chainLevel == chainLevelZero {
 		// we only run the chains for the parent rule
 		for nr := r.Chain; nr != nil; {
 			// A link that already matched ran ctl:ruleEngine=Off: as in ModSecurity v2, no
@@ -449,8 +458,9 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 			}
 			a.Function.Evaluate(r, tx)
 		}
-		if r.ID_ != noID {
-			// we avoid matching chains and secmarkers
+		if r.SecMark_ == "" {
+			// we avoid matching secmarkers. ID_ does not tell them apart: a rule without an id
+			// has noID too, and its match has to be recorded like any other.
 			tx.MatchRule(r, matchedValues)
 		}
 	}
@@ -565,6 +575,18 @@ func (r *Rule) transformArgBudget(arg types.MatchData, cache map[transformationK
 	return value, errs
 }
 
+// expandRuleMessages stores the expanded msg and logdata in the RULE collection,
+// bounded like the matched rule's own copies so a large MATCHED_VAR is not kept twice.
+func (r *Rule) expandRuleMessages(tx *Transaction) {
+	ruleCol := tx.variables.rule
+	if r.Msg != nil {
+		ruleCol.SetIndex("msg", 0, corazarules.BoundLogText(r.Msg.Expand(tx)))
+	}
+	if r.LogData != nil {
+		ruleCol.SetIndex("logdata", 0, corazarules.BoundLogText(r.LogData.Expand(tx)))
+	}
+}
+
 func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
 	rid := r.ID_
 	if rid == noID {
@@ -583,7 +605,11 @@ func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
 	// if multiphaseEvaluation is true, the non disruptive actions execution is deferred
 	// SecActions (r.operator == nil) are always executed
 	if !multiphaseEvaluation || r.operator == nil {
-		tx.matchVariable(m)
+		// A rule without an operator has no match to record; MATCHED_* keep the last operator match.
+		if r.operator != nil {
+			tx.matchVariable(m)
+			r.expandRuleMessages(tx)
+		}
 		for _, a := range r.actions {
 			if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
 				tx.DebugLogger().Debug().Str("action", a.Name).Msg("Evaluating action")
@@ -696,7 +722,7 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 			rx = utils.ToLower(rx)
 		}
 		rx = utils.KeyRegexExpr(rx)
-		if vare, err := r.memoizeDo("regexp:"+rx, func() (any, error) { return regexp.Compile(rx) }); err != nil {
+		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
 			return err
 		} else {
 			re = vare.(*regexp.Regexp)
@@ -705,10 +731,11 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 
 	// A count is one number over the whole collection, so it is not split.
 	if multiphaseEvaluation && !iscount {
-		// Splitting Args variable into ArgsGet and ArgsPost
+		// Splitting Args variable into ArgsGet, ArgsPost and ArgsPath
 		if v == variables.Args {
 			r.appendVariable(newSplitRuleVariableParams(variables.ArgsGet, variables.Args, key, re, iscount))
 			r.appendVariable(newSplitRuleVariableParams(variables.ArgsPost, variables.Args, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsPath, variables.Args, key, re, iscount))
 			return nil
 		}
 		// Splitting ArgsNames variable into ArgsGetNames and ArgsPostNames
@@ -733,16 +760,11 @@ func (r *Rule) appendVariable(rv ruleVariableParams) {
 	}
 }
 
-// needToSplitConcatenatedVariable returns true if ve is one of the variables AddVariable splits v into:
-// ArgsGet or ArgsPost for Args, ArgsGetNames or ArgsPostNames for ArgsNames.
-func needToSplitConcatenatedVariable(v variables.RuleVariable, ve variables.RuleVariable) bool {
-	switch v {
-	case variables.Args:
-		return ve == variables.ArgsGet || ve == variables.ArgsPost
-	case variables.ArgsNames:
-		return ve == variables.ArgsGetNames || ve == variables.ArgsPostNames
-	}
-	return false
+// dotAllSelector makes "." in a regex key selector match a line feed too, as
+// it does for the argument of @rx: argument and header names are attacker
+// controlled and may hold a newline, which would otherwise end the match.
+func dotAllSelector(rx string) string {
+	return "(?s)" + rx
 }
 
 // AddVariableNegation adds an exception to a variable
@@ -763,7 +785,7 @@ func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 			rx = "(?i)" + rx
 		}
 		rx = utils.KeyRegexExpr(rx)
-		if vare, err := r.memoizeDo("regexp:"+rx, func() (any, error) { return regexp.Compile(rx) }); err != nil {
+		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
 			return err
 		} else {
 			re = vare.(*regexp.Regexp)
@@ -774,14 +796,7 @@ func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 		return fmt.Errorf("cannot create a variable exception for an undefined rule")
 	}
 	for i, rv := range r.variables {
-		// Even when Args and ArgsNames are one map, the exceptions must be created for the individual maps the
-		// Concat Map contains in order for exceptions to apply in the corresponding phase.
-		if multiphaseEvaluation && needToSplitConcatenatedVariable(v, rv.Variable) {
-			rv.Exceptions = append(rv.Exceptions, ruleVariableException{key, re})
-			r.variables[i] = rv
-			continue
-		}
-		if rv.Variable == v {
+		if rv.writtenVariable() == v {
 			rv.Exceptions = append(rv.Exceptions, ruleVariableException{key, re})
 			r.variables[i] = rv
 		}

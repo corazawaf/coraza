@@ -72,6 +72,18 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "rule msg and logdata reflect the current match in setvar",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{307, 308},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecAction "id:1,pass,setvar:'tx.inbound_anomaly_score_threshold=5',setvar:'tx.blocking_paranoia_level=1'"
@@ -97,5 +109,42 @@ SecAction "id:305,pass,nolog,setvar:'tx.openers=${ %{'"
 SecRule TX:openers "@rx ^\$\{ %\{$" "id:306,log,pass"
 
 SecRule ARGS:only "@streq %{ARGS}" "id:401,phase:1,log,pass"
+
+SecRule TX:inbound_anomaly_score_threshold "@eq 5" "id:307,pass,msg:'%{MATCHED_VAR_NAME}',logdata:'%{MATCHED_VAR}',setvar:'tx.note=%{RULE.msg}=%{RULE.logdata}'"
+
+SecRule TX:note "@streq TX:inbound_anomaly_score_threshold=5" "id:308,log,pass"
+`,
+})
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "jptosso",
+		Description: "Test if rule logdata survives a SecAction in setvar",
+		Enabled:     true,
+		Name:        "macroexpansion_secaction.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "secaction keeps the previous match for rule logdata",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?file=../../etc/passwd",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{312},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRule ARGS "@contains ../" "id:310,phase:2,pass,nolog"
+
+SecAction "id:311,phase:2,pass,nolog,msg:'m',logdata:'%{MATCHED_VAR}',setvar:'tx.v=%{RULE.logdata}'"
+
+SecRule TX:v "@contains etc/passwd" "id:312,phase:2,log,pass"
 `,
 })

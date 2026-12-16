@@ -302,6 +302,7 @@ func (r *Rule) ComputeChainMinPhase() {
 	if r.ParentID_ == 0 && r.HasChain {
 		r.chainMinPhase = types.PhaseUnknown
 		for c := r.Chain; c != nil; c = c.Chain {
+			c.chainPhase = r.Phase_
 			singleChainedRuleMinPhase := types.PhaseUnknown
 			for _, v := range c.variables {
 				min := minPhaseForRule(v.Variable, r.Phase_)
@@ -326,12 +327,30 @@ func (r *Rule) ComputeChainMinPhase() {
 	}
 }
 
-func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase types.RulePhase) bool {
+// startsChainWithoutID reports whether r, a top-level rule, starts a chain and has no id.
+// isMultiphaseDoubleEvaluation finds earlier matches by ID and cannot tell those of such a chain
+// apart, so the chain is evaluated in its own phase only.
+func (r *Rule) startsChainWithoutID() bool {
+	return r.HasChain && r.ID_ == noID
+}
+
+func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase types.RulePhase, isChainLink bool) bool {
 	if r.phaseBound {
 		// Never evaluated in an earlier phase, so every variable is read in the rule's own phase.
 		return false
 	}
-	if r.ParentID_ == 0 && (!r.HasChain || phase >= r.chainMinPhase) {
+	if !isChainLink && r.startsChainWithoutID() {
+		return false
+	}
+	definedPhase := r.Phase_
+	if r.chainPhase != types.PhaseUnknown {
+		definedPhase = r.chainPhase
+	}
+	// A chain starts before its later variables are populated: skip them until their own phase.
+	if phase < definedPhase && phase < minPhase(variable) {
+		return true
+	}
+	if !isChainLink && (!r.HasChain || phase >= r.chainMinPhase) {
 		min := minPhaseForRule(variable, r.Phase_)
 		// A target is not evaluated before the variables its macros read are ready.
 		if min < r.macroMinPhase && min < r.Phase_ {
@@ -345,7 +364,7 @@ func multiphaseSkipVariable(r *Rule, variable variables.RuleVariable, phase type
 					// The variable was previously available but not evaluated yet because the
 					// chain wasn't available. We evaluate once during the chainMinPhase and
 					// skip the rest.
-					if phase != r.chainMinPhase {
+					if phase != r.chainMinPhase && phase != r.Phase_ {
 						return true
 					}
 				}
@@ -411,7 +430,9 @@ func isMultiphaseDoubleEvaluation(tx *Transaction, phase types.RulePhase, r *Rul
 	*collectiveMatchedValues = append(*collectiveMatchedValues, mr)
 
 	for _, matchedRule := range tx.matchedRules {
-		if matchedRule.Rule().ID() == r.ParentID_ && matchedChainDepth(matchedRule.MatchedDatas()) == matchedChainDepth(*collectiveMatchedValues) {
+		// noID is not a parent to look for: it is the ParentID_ of every rule that is not chained,
+		// and the ID of every matched rule that has no id.
+		if r.ParentID_ != noID && matchedRule.Rule().ID() == r.ParentID_ && matchedChainDepth(matchedRule.MatchedDatas()) == matchedChainDepth(*collectiveMatchedValues) {
 			// This might be a double match, let's generate the chains that already matched and the one that just matched
 			// let's see if all the latter already matched.
 
