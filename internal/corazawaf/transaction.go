@@ -697,7 +697,7 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 		for _, ex := range rv.Exceptions {
 			// KeyStr is only meaningful without KeyRx: a regex exception from ctl
 			// carries an empty KeyStr, which would otherwise match a key named "".
-			if (ex.KeyRx != nil && ex.KeyRx.MatchString(lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || stringsutil.ToLower(ex.KeyStr) == lkey)) {
+			if (ex.KeyRx != nil && stringsutil.MatchKeyRegex(ex.KeyRx, lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || stringsutil.ToLower(ex.KeyStr) == lkey)) {
 				isException = true
 				break
 			}

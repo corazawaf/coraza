@@ -619,6 +619,7 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 		if !caseSensitiveVariable(v) {
 			rx = utils.ToLower(rx)
 		}
+		rx = utils.KeyRegexExpr(rx)
 		if vare, err := r.memoizeDo("regexp:"+rx, func() (any, error) { return regexp.Compile(rx) }); err != nil {
 			return err
 		} else {
@@ -669,6 +670,7 @@ func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 			// Exceptions are matched against the lowercased key.
 			rx = "(?i)" + rx
 		}
+		rx = utils.KeyRegexExpr(rx)
 		if vare, err := r.memoizeDo("regexp:"+rx, func() (any, error) { return regexp.Compile(rx) }); err != nil {
 			return err
 		} else {
