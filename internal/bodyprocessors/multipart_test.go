@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -151,6 +152,37 @@ func TestMultipartTempFileRecordedOnCopyError(t *testing.T) {
 		t.Fatalf("recorded temp file %q not found on disk: %v", names[0], err)
 	}
 	t.Cleanup(func() { os.Remove(names[0]) })
+}
+
+// Not a profile: no variable holds the content of an uploaded file, only its temp file.
+func TestMultipartQuotedPrintableFileStoredDecoded(t *testing.T) {
+	if !environment.HasAccessToFS {
+		t.Skip("skipping test as it requires access to filesystem")
+	}
+	payload := "--a\r\n" +
+		"Content-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n" +
+		"Content-Transfer-Encoding: quoted-printable\r\n" +
+		"\r\n" +
+		"=3Cscript=3E\r\n" +
+		"--a--\r\n"
+	v := corazawaf.NewTransactionVariables()
+	if err := multipartProcessor(t).ProcessRequest(strings.NewReader(payload), v, plugintypes.BodyProcessorOptions{
+		Mime:        "multipart/form-data; boundary=a",
+		StoragePath: t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var contents []string
+	for _, name := range v.FilesTmpNames().(*collections.Map).Get("") {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents = append(contents, string(b))
+	}
+	if want := []string{"=3Cscript=3E", "<script>"}; !reflect.DeepEqual(contents, want) {
+		t.Errorf("stored files = %q, want %q", contents, want)
+	}
 }
 
 func TestMultipartErrorSetsMultipartStrictError(t *testing.T) {
