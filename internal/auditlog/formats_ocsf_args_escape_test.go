@@ -18,7 +18,7 @@ func TestOCSFArgsCannotForgeEntries(t *testing.T) {
 		add  [][2]string
 		want string
 	}{
-		{"a plain pair is unchanged", [][2]string{{"a", "1"}}, "a=1,"},
+		{"plain pairs are unchanged", [][2]string{{"a", "1"}, {"b", "2"}}, "a=1,b=2,"},
 		{"comma and equals in a value", [][2]string{{"comment", "hello,role=admin,approved=yes"}}, `comment=hello\,role\=admin\,approved\=yes,`},
 		{"equals in a name", [][2]string{{"a=b", "c"}}, `a\=b=c,`},
 		{"comma in a name", [][2]string{{"x,y", "1"}}, `x\,y=1,`},

@@ -28,6 +28,12 @@ type Map struct {
 	// aliases holds extra names for the same values. Key lookups and name
 	// listings see them; FindAll, sizes and limits do not.
 	aliases map[string][]keyValue
+	// keys lists the keys of data in first-insertion order, so output is deterministic.
+	keys []string
+	// totalSize tracks the summed len(key)+len(value) of every stored value
+	// incrementally, so SizeCollection (ARGS_COMBINED_SIZE) reads it in O(1)
+	// instead of walking every argument on each macro expansion.
+	totalSize int
 }
 
 // appendBuf is a value being extended; last is the string it last stored.
@@ -89,12 +95,21 @@ func (c *Map) GetFirst(key string) (string, bool) {
 	return values[0].value, true
 }
 
+// CountValues returns how many values are stored under key, without copying them.
+func (c *Map) CountValues(key string) int {
+	if !c.isCaseSensitive {
+		key = strings.ToLower(key)
+	}
+	return len(c.data[key])
+}
+
 // FindRegex returns all map elements whose key matches the regular expression.
 func (c *Map) FindRegex(key *regexp.Regexp) []types.MatchData {
 	n := 0
 	// Collect matching data slices in a single pass to avoid evaluating the regex twice per key.
 	var matched [][]keyValue
-	for k, data := range c.data {
+	for _, k := range c.keys {
+		data := c.data[k]
 		if key.MatchString(k) {
 			n += len(data)
 			matched = append(matched, data)
@@ -169,8 +184,8 @@ func (c *Map) FindAll() []types.MatchData {
 	buf := make([]corazarules.MatchData, n)
 	result := make([]types.MatchData, n)
 	i := 0
-	for _, data := range c.data {
-		for _, d := range data {
+	for _, k := range c.keys {
+		for _, d := range c.data[k] {
 			buf[i] = corazarules.MatchData{
 				Variable_: c.variable,
 				Key_:      d.key,
@@ -183,14 +198,33 @@ func (c *Map) FindAll() []types.MatchData {
 	return result
 }
 
+// Copy returns an independent deep copy of the map.
+func (c *Map) Copy() *Map {
+	cp := &Map{
+		isCaseSensitive: c.isCaseSensitive,
+		variable:        c.variable,
+		data:            make(map[string][]keyValue, len(c.data)),
+		totalValues:     c.totalValues,
+		totalSize:       c.totalSize,
+		// keys preserves insertion order: FindAll/Format walk it, not c.data.
+		keys: append([]string(nil), c.keys...),
+	}
+	for k, v := range c.data {
+		cp.data[k] = append([]keyValue(nil), v...)
+	}
+	return cp
+}
+
 // Add adds a new key-value pair to the map.
 func (c *Map) Add(key string, value string) {
 	aVal := keyValue{key: key, value: value}
 	if !c.isCaseSensitive {
 		key = strings.ToLower(key)
 	}
+	c.addKey(key)
 	c.data[key] = append(c.data[key], aVal)
 	c.totalValues++
+	c.totalSize += len(aVal.key) + len(aVal.value)
 }
 
 // AddAlias adds value under an extra name. It does not count toward
@@ -213,7 +247,13 @@ func (c *Map) Set(key string, values []string) {
 		key = strings.ToLower(key)
 	}
 	dataSlice, exists := c.data[key]
+	if !exists {
+		c.keys = append(c.keys, key)
+	}
 	oldLen := len(dataSlice)
+	for _, old := range dataSlice {
+		c.totalSize -= len(old.key) + len(old.value)
+	}
 	if !exists || cap(dataSlice) < len(values) {
 		dataSlice = make([]keyValue, len(values))
 	} else {
@@ -224,6 +264,9 @@ func (c *Map) Set(key string, values []string) {
 	}
 	c.data[key] = dataSlice
 	c.totalValues += len(values) - oldLen
+	for _, v := range values {
+		c.totalSize += len(originalKey) + len(v)
+	}
 }
 
 // Append stores the first value of key followed by rest, as Set would, but extends
@@ -263,12 +306,17 @@ func (c *Map) SetIndex(key string, index int, value string) {
 
 	switch {
 	case len(values) == 0:
+		c.addKey(key)
 		c.data[key] = []keyValue{av}
 		c.totalValues++
+		c.totalSize += len(av.key) + len(av.value)
 	case len(values) <= index:
 		c.data[key] = append(c.data[key], av)
 		c.totalValues++
+		c.totalSize += len(av.key) + len(av.value)
 	default:
+		old := c.data[key][index]
+		c.totalSize += len(av.key) + len(av.value) - len(old.key) - len(old.value)
 		c.data[key][index] = av
 	}
 }
@@ -281,9 +329,28 @@ func (c *Map) Remove(key string) {
 	if len(c.data) == 0 {
 		return
 	}
+	if _, ok := c.data[key]; !ok {
+		return
+	}
 	c.totalValues -= len(c.data[key])
+	for _, old := range c.data[key] {
+		c.totalSize -= len(old.key) + len(old.value)
+	}
 	delete(c.data, key)
 	delete(c.aliases, key)
+	for i, k := range c.keys {
+		if k == key {
+			c.keys = append(c.keys[:i], c.keys[i+1:]...)
+			break
+		}
+	}
+}
+
+// addKey records key in insertion order the first time it is seen.
+func (c *Map) addKey(key string) {
+	if _, ok := c.data[key]; !ok {
+		c.keys = append(c.keys, key)
+	}
 }
 
 // Name returns the name of the map/collection.
@@ -297,15 +364,18 @@ func (c *Map) Reset() {
 		delete(c.data, k)
 	}
 	clear(c.aliases)
+	c.keys = c.keys[:0]
 	c.totalValues = 0
 	clear(c.appends)
+	c.totalSize = 0
 }
 
 // Format updates the passed strings.Builder with the formatted map key/values.
 func (c *Map) Format(res *strings.Builder) {
 	res.WriteString(c.variable.Name())
 	res.WriteString(":\n")
-	for k, v := range c.data {
+	for _, k := range c.keys {
+		v := c.data[k]
 		res.WriteString("    ")
 		res.WriteString(k)
 		res.WriteString(": ")
@@ -340,6 +410,12 @@ func (c *Map) Len() int {
 // and a per-call walk over every distinct key made that quadratic.
 func (c *Map) TotalValues() int {
 	return c.totalValues
+}
+
+// TotalSize returns the summed length of every key and value stored, kept
+// incrementally by Add/Set/SetIndex/Remove/Reset.
+func (c *Map) TotalSize() int {
+	return c.totalSize
 }
 
 // keyValue stores the case preserved original key and value

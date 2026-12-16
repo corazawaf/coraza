@@ -994,6 +994,50 @@ func TestResponseBody(t *testing.T) {
 	}
 }
 
+// TestResponseBodyPhaseRunsForUnbufferedResponse checks that phase 4 rules on
+// the status run even when the response body is not buffered.
+func TestResponseBodyPhaseRunsForUnbufferedResponse(t *testing.T) {
+	testCases := []struct {
+		name        string
+		contentType string
+		bodyAccess  string
+		explicit    bool
+	}{
+		{"Buffered", "text/plain", "On", true},
+		{"UnbufferedMimeType", "application/json", "On", true},
+		{"BodyAccessOff", "text/plain", "Off", true},
+		{"UnbufferedWriteOnly", "application/json", "On", false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(`
+				SecRuleEngine On
+				SecResponseBodyAccess ` + tc.bodyAccess + `
+				SecResponseBodyMimeType text/plain
+				SecRule RESPONSE_STATUS "@rx ^[25]" "id:100,phase:4,deny,status:403"
+			`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				if tc.explicit {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				_, _ = w.Write([]byte("{}"))
+			}))
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, httptest.NewRequest("GET", "/", nil))
+			if got, want := res.Code, http.StatusForbidden; got != want {
+				t.Errorf("unexpected status code, got=%d, want=%d", got, want)
+			}
+			if got := res.Body.String(); got != "" {
+				t.Errorf("unexpected response body, got=%q, want empty", got)
+			}
+		})
+	}
+}
+
 // TestOutboundDataErrorVariable verifies the documented behavior of OUTBOUND_DATA_ERROR:
 //   - ProcessPartial: the variable is set to 1 and Phase 4 rules CAN inspect it.
 //   - Reject: the variable is set internally but Phase 4 rules never run because the
