@@ -878,3 +878,27 @@ func TestGlobIncludeFromSubdirectory(t *testing.T) {
 		t.Errorf("expected 2 rules from the glob, found %d", waf.Rules.Count())
 	}
 }
+
+func TestLongLine(t *testing.T) {
+	long := strings.Repeat("a", 70000)
+	tests := []struct {
+		name          string
+		data          string
+		expectedRules int
+	}{
+		{"short line", "# x\nSecRule ARGS \"@contains a\" \"id:1\"\nSecRule ARGS \"@contains b\" \"id:2\"\n", 2},
+		{"long comment before rule", "# " + long + "\nSecRule ARGS \"@contains b\" \"id:2\"\n", 1},
+		{"long rule line", "SecRule ARGS \"@contains " + long + "\" \"id:1\"\nSecRule ARGS \"@contains b\" \"id:2\"\n", 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waf := coraza.NewWAF()
+			if err := NewParser(waf).FromString(tt.data); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := waf.Rules.Count(); got != tt.expectedRules {
+				t.Errorf("expected %d rules, got %d", tt.expectedRules, got)
+			}
+		})
+	}
+}

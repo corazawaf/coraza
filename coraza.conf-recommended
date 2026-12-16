@@ -52,8 +52,9 @@ SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
 
 # Enable JSON request body parser for more subtypes.
 # Adapt this rule to engage the JSON Processor for "+json" subtypes
+# Any token character may precede the suffix; white space, ";" and "," end the type.
 #
-SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[a-z0-9.-]+[+]json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
      "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enforces strict validation for requests whose URI could not be parsed

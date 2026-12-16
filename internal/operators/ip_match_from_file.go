@@ -43,6 +43,7 @@ func newIPMatchFromFile(options plugintypes.OperatorOptions) (plugintypes.Operat
 
 	dataParsed := strings.Builder{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
 	for sc.Scan() {
 		// Text after # is a comment.
 		l, _, _ := strings.Cut(sc.Text(), "#")
@@ -52,6 +53,9 @@ func newIPMatchFromFile(options plugintypes.OperatorOptions) (plugintypes.Operat
 		}
 		dataParsed.WriteString(",")
 		dataParsed.WriteString(l)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 
 	opts := plugintypes.OperatorOptions{
