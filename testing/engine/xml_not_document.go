@@ -82,6 +82,54 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			}},
 		},
+		{
+			Title: "undeclared entity reference",
+			Stages: []profile.Stage{{
+				Stage: profile.SubStage{
+					Input: profile.StageInput{
+						URI:     "/",
+						Method:  "POST",
+						Headers: map[string]string{"content-type": "text/xml"},
+						Data:    `<a>&foo;</a>`,
+					},
+					Output: profile.ExpectedOutput{
+						TriggeredRules: []int{9101},
+					},
+				},
+			}},
+		},
+		{
+			Title: "HTML entity name in an attribute value",
+			Stages: []profile.Stage{{
+				Stage: profile.SubStage{
+					Input: profile.StageInput{
+						URI:     "/",
+						Method:  "POST",
+						Headers: map[string]string{"content-type": "text/xml"},
+						Data:    `<a b="&nbsp;">x</a>`,
+					},
+					Output: profile.ExpectedOutput{
+						TriggeredRules: []int{9101},
+					},
+				},
+			}},
+		},
+		{
+			Title: "predefined and character references, ampersand in a comment and CDATA",
+			Stages: []profile.Stage{{
+				Stage: profile.SubStage{
+					Input: profile.StageInput{
+						URI:     "/",
+						Method:  "POST",
+						Headers: map[string]string{"content-type": "text/xml"},
+						Data:    `<a b="&quot;">&lt;&#60;&#x3C;<!-- & --><![CDATA[&]]></a>`,
+					},
+					Output: profile.ExpectedOutput{
+						NonTriggeredRules: []int{9101},
+					},
+				},
+			}},
+		},
 	},
 	Rules: `
 SecRequestBodyAccess On
