@@ -24,19 +24,41 @@ import (
 	"github.com/corazawaf/coraza/v3/types"
 )
 
+// ocsfArgEscaper escapes the bytes that give the "args" field its structure, so a
+// client cannot add entries through the value of one argument. The backslash is
+// escaped too, which keeps the mapping reversible (the same reason logEscaper does).
+var ocsfArgEscaper = strings.NewReplacer(`\`, `\\`, ",", `\,`, "=", `\=`)
+
 type ocsfFormatter struct{}
+
+const (
+	// maxArgumentFieldLength cuts one argument key or value in the record.
+	maxArgumentFieldLength = 1024
+	// maxArgumentsLength stops the argument list once it reaches this size.
+	maxArgumentsLength = 64 << 10
+)
+
+func writeArgumentField(b *strings.Builder, s string) {
+	if len(s) > maxArgumentFieldLength {
+		b.WriteString(s[:maxArgumentFieldLength])
+		b.WriteString("...")
+		return
+	}
+	b.WriteString(s)
+}
 
 func (f ocsfFormatter) getRequestArguments(al plugintypes.AuditLog) string {
 	argString := &strings.Builder{}
 	if al.Transaction().Request().Args() != nil {
-		args := al.Transaction().Request().Args().FindAll()
-
-		argCount := len(args)
-		for i, arg := range al.Transaction().Request().Args().FindAll() {
-			fmt.Fprintf(argString, "%s=%s", arg.Key(), arg.Value())
-			if i < argCount {
-				argString.WriteString(",")
+		for _, arg := range al.Transaction().Request().Args().FindAll() {
+			if argString.Len() >= maxArgumentsLength {
+				argString.WriteString("...")
+				break
 			}
+			writeArgumentField(argString, ocsfArgEscaper.Replace(arg.Key()))
+			argString.WriteString("=")
+			writeArgumentField(argString, ocsfArgEscaper.Replace(arg.Value()))
+			argString.WriteString(",")
 		}
 	}
 	return argString.String()
@@ -83,12 +105,15 @@ func (f ocsfFormatter) getMatchDetails(al plugintypes.AuditLog) []*objects.Enric
 	matchDetails := []*objects.Enrichment{}
 
 	for _, match := range al.Messages() {
-		matchData, _ := json.Marshal(match.Data())
-		matchDetails = append(matchDetails, &objects.Enrichment{
-			Data:  string(matchData),
-			Name:  match.Data().Msg(),
-			Value: match.Data().Data(),
-		})
+		data := match.Data()
+		matchData, _ := json.Marshal(data)
+		enrichment := &objects.Enrichment{Data: string(matchData)}
+		// Messages built without audit part K carry a nil *MessageData.
+		if md, isMD := data.(*MessageData); data != nil && (!isMD || md != nil) {
+			enrichment.Name = data.Msg()
+			enrichment.Value = data.Data()
+		}
+		matchDetails = append(matchDetails, enrichment)
 	}
 
 	return matchDetails
@@ -105,6 +130,19 @@ func (f ocsfFormatter) getObservables(al plugintypes.AuditLog) []*objects.Observ
 			TypeId: ocsf_object_enums.OBSERVABLE_TYPE_ID_OBSERVABLE_TYPE_ID_OTHER,
 			Value:  al.Transaction().ServerID(),
 		})
+	}
+
+	if ids, ok := al.Transaction().Producer().(producerWithIDs); ok {
+		for _, o := range [][2]string{{"SensorID", ids.SensorID()}, {"WebAppID", ids.WebAppID()}} {
+			if o[1] != "" {
+				observables = append(observables, &objects.Observable{
+					Name:   o[0],
+					Type:   o[0],
+					TypeId: ocsf_object_enums.OBSERVABLE_TYPE_ID_OBSERVABLE_TYPE_ID_OTHER,
+					Value:  o[1],
+				})
+			}
+		}
 	}
 
 	for _, file := range al.Transaction().Request().Files() {

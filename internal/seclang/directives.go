@@ -419,8 +419,8 @@ func directiveUnsupported(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Sets an identifier for the web application being protected. The value is exposed
-// to rules and audit logs.
+// Description: Sets an identifier for the web application being protected. The value is written
+// to the audit log trailer (part H); it is not available to rules.
 // Syntax: SecWebAppID "NAME"
 // ---
 // Example:
@@ -436,10 +436,12 @@ func directiveSecWebAppID(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Sets the server signature Coraza reports. Surrounding quotes, if present, are
-// removed.
+// Description: Would set the server signature. Surrounding quotes, if present, are removed.
 // Syntax: SecServerSignature "SIGNATURE"
 // ---
+// **Note:** Coraza accepts this directive for compatibility with ModSecurity configurations, but
+// it has no effect. The engine does not write a Server response header.
+//
 // Example:
 // ```seclang
 // SecServerSignature "Apache/2.2.15"
@@ -767,7 +769,7 @@ func directiveSecConnWriteStateLimit(options *DirectiveOptions) error {
 }
 
 // Description: Sets an identifier for this Coraza instance, useful when several sensors write to
-// a shared log.
+// a shared log. The value is written to the audit log trailer (part H).
 // Syntax: SecSensorID "ID"
 // ---
 // Example:

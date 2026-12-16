@@ -114,3 +114,33 @@ SecRule TX:matched_times "@eq 1" "id:11, phase:1, pass, log, t:none"
 SecRule TX:matched_times2 "@eq 2" "id:12, phase:1, pass, log, t:none"
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "contributor",
+		Description: "Test that t:None in any letter case clears earlier transformations",
+		Enabled:     true,
+		Name:        "transformations_none_case.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "none in capital letters",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:     "/",
+							Headers: map[string]string{"test2": "456"},
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{779},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRule REQUEST_HEADERS:test2 "@streq 456" "id:779, phase:1, log, t:length, t:None"
+`,
+})

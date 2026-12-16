@@ -1626,6 +1626,8 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				RuleEngine_: tx.RuleEngine.String(),
 				Stopwatch_:  tx.GetStopWatch(),
 				Rulesets_:   tx.WAF.ComponentNames,
+				SensorID_:   tx.WAF.SensorID,
+				WebAppID_:   tx.WAF.WebAppID,
 			}
 		case types.AuditLogPartRulesMatched:
 			auditLogPartRulesMatchedSet = true

@@ -171,7 +171,7 @@ func (a *setvarFn) Evaluate(r plugintypes.RuleMetadata, tx plugintypes.Transacti
 		Str("var_value", value).
 		Int("rule_id", r.ID()).
 		Msg("Action evaluated")
-	a.evaluateTxCollection(r, tx, strings.ToLower(key), value)
+	a.evaluateTxCollection(r, tx, key, value)
 }
 
 // appendInPlace handles tx.x=%{tx.x}rest. When the variable already has a value, it
@@ -257,12 +257,14 @@ func (a *setvarFn) evaluateTxCollection(r plugintypes.RuleMetadata, tx plugintyp
 		if currentVal != "" {
 			currentValInt, err = strconv.Atoi(currentVal)
 			if err != nil {
-				tx.DebugLogger().Error().
+				// A non numeric current value counts as 0, as it does for the numerical
+				// operators, so the increment is applied instead of being dropped.
+				tx.DebugLogger().Warn().
 					Str("var_key", currentVal).
 					Int("rule_id", r.ID()).
 					Err(err).
-					Msg("Invalid value")
-				return
+					Msg("Current value is not an integer, using 0")
+				currentValInt = 0
 			}
 		}
 		if value[0] == '-' {

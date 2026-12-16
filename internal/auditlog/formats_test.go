@@ -33,6 +33,10 @@ func mutateSeparator(separator string, part byte) string {
 	return separator[:len(separator)-3] + string(part) + separator[len(separator)-2:]
 }
 
+// sensorFormatters are the structured formatters that must carry the sensor and
+// web app ids; formats_ocsf_test.go adds OCSF, which tinygo builds leave out.
+var sensorFormatters = map[string]plugintypes.AuditLogFormatter{"json": &jsonFormatter{}, "legacy": &legacyJSONFormatter{}}
+
 func TestNativeFormatter(t *testing.T) {
 	f := &nativeFormatter{}
 
@@ -44,6 +48,32 @@ func TestNativeFormatter(t *testing.T) {
 		}
 		if err != nil {
 			t.Error("unexpected error")
+		}
+	})
+
+	t.Run("producer ids", func(t *testing.T) {
+		al := createAuditLog()
+		al.Transaction_.Producer_.SensorID_ = "edge-eu-1"
+		al.Transaction_.Producer_.WebAppID_ = "acme-billing"
+		data, err := f.Format(al)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`Sensor-Id: "edge-eu-1"`, `WebApp-Info: "acme-billing" "-" "-"`} {
+			if !bytes.Contains(data, []byte(want)) {
+				t.Errorf("native part H misses %s", want)
+			}
+		}
+		for name, ff := range sensorFormatters {
+			out, err := ff.Format(al)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"edge-eu-1", "acme-billing"} {
+				if !bytes.Contains(out, []byte(want)) {
+					t.Errorf("%s record misses %s", name, want)
+				}
+			}
 		}
 	})
 

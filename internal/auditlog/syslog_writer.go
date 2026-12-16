@@ -10,6 +10,8 @@ import (
 	"log/syslog"
 	"net/url"
 	"path"
+	"strings"
+	"sync"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -27,7 +29,12 @@ type syslogWriter struct {
 	Syslog
 	formatter plugintypes.AuditLogFormatter
 	dialer    func(network, raddr string, p syslog.Priority, tag string) (Syslog, error)
+	mux       sync.Mutex
 }
+
+// syslogEscaper escapes the bytes that collectors use as message delimiters,
+// with the octal notation rsyslog uses for control characters.
+var syslogEscaper = strings.NewReplacer("\r", "#015", "\n", "#012", "\x00", "#000")
 
 func NewSyslogWriter() *syslogWriter {
 	s := new(syslogWriter)
@@ -63,16 +70,18 @@ func (s *syslogWriter) Write(al plugintypes.AuditLog) error {
 		return fmt.Errorf("auditlog format failure: %w", err)
 	}
 
+	send, severity := s.Info, "info"
 	if al.Transaction().IsInterrupted() {
-		if err := s.Err(string(payload)); err != nil {
-			return fmt.Errorf("error write failure: %w", err)
-		}
-
-		return nil
+		send, severity = s.Err, "error"
 	}
 
-	if err := s.Info(string(payload)); err != nil {
-		return fmt.Errorf("info write failure: %w", err)
+	// One syslog message per record. CR, LF and NUL are escaped, so request
+	// data in the record cannot start a new message on a stream transport.
+	msg := syslogEscaper.Replace(strings.TrimRight(string(payload), "\r\n"))
+	s.mux.Lock()
+	defer s.mux.Unlock()
+	if err := send(msg); err != nil {
+		return fmt.Errorf("%s write failure: %w", severity, err)
 	}
 
 	return nil
