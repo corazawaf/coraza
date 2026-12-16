@@ -24,41 +24,54 @@ import (
 func utf8ToUnicode(str string) (string, bool, error) {
 	for i, c := range str {
 		if c >= utf8.RuneSelf {
-			return doUTF8ToUnicode(str, i), true, nil
+			res, changed := doUTF8ToUnicode(str, i)
+			if !changed {
+				return str, false, nil
+			}
+			return res, true, nil
 		}
 	}
 	return str, false, nil
 }
 
-func doUTF8ToUnicode(input string, pos int) string {
+func doUTF8ToUnicode(input string, pos int) (string, bool) {
 	// Preallocate to length of input, the encoded string will be at least
 	// as long.
 	res := make([]byte, pos, len(input))
 	copy(res, input[0:pos])
+	changed := false
 
 	for i := pos; i < len(input); {
 		c, size := utf8.DecodeRuneInString(input[i:])
+		overlong := false
 		if c == utf8.RuneError && size == 1 {
-			// Overlong form: use the value it encodes.
+			// Overlong form: escape the value it encodes, the same as any
+			// other non-ASCII character, instead of passing through the
+			// bytes it would otherwise decode to.
 			if oc, osize := decodeOverlong(input[i:]); osize > 0 {
-				c, size = oc, osize
+				c, size, overlong = oc, osize, true
 			}
 		}
-		i += size
-		if c < utf8.RuneSelf && size == 1 {
+		switch {
+		case c < utf8.RuneSelf && !overlong:
 			res = append(res, byte(c))
-			continue
+		case c == utf8.RuneError && size == 1:
+			// not valid UTF-8: keep the byte as is
+			res = append(res, input[i])
+		default:
+			changed = true
+			cHexLen := numHexDigits(c)
+			res = append(res, '%', 'u')
+			// Pad to 4 characters
+			for j := 0; j < 4-cHexLen; j++ {
+				res = append(res, '0')
+			}
+			res = strconv.AppendUint(res, uint64(c), 16)
 		}
-		cHexLen := numHexDigits(c)
-		res = append(res, '%', 'u')
-		// Pad to 4 characters
-		for i := 0; i < 4-cHexLen; i++ {
-			res = append(res, '0')
-		}
-		res = strconv.AppendUint(res, uint64(c), 16)
+		i += size
 	}
 
-	return strings.WrapUnsafe(res)
+	return strings.WrapUnsafe(res), changed
 }
 
 // decodeOverlong decodes an overlong two-, three- or four-byte sequence at
