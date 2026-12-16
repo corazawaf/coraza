@@ -261,6 +261,7 @@ type httpTest struct {
 	shouldRejectOnBodyLimit bool
 	respHeaders             map[string]string
 	respTrailers            map[string]string
+	respRawHeaders          map[string]string
 	respBody                string
 	expectedProto           string
 	expectedStatus          int
@@ -327,6 +328,13 @@ func TestHttpServer(t *testing.T) {
 		"response headers blocking": {
 			reqURI:                  "/hello",
 			respHeaders:             map[string]string{"foo": "bar"},
+			expectedProto:           "HTTP/1.1",
+			expectedStatus:          401,
+			expectedRespHeadersKeys: expectedBlockingHeaders,
+		},
+		"response headers blocking with non-canonical key": {
+			reqURI:                  "/hello",
+			respRawHeaders:          map[string]string{"foo": "bar"},
 			expectedProto:           "HTTP/1.1",
 			expectedStatus:          401,
 			expectedRespHeadersKeys: expectedBlockingHeaders,
@@ -488,6 +496,9 @@ func runAgainstWAF(t *testing.T, tCase httpTest, waf coraza.WAF) {
 		w.Header().Add("coraza-middleware", "true")
 		for k, v := range tCase.respHeaders {
 			w.Header().Set(k, v)
+		}
+		for k, v := range tCase.respRawHeaders {
+			w.Header()[k] = []string{v}
 		}
 		w.WriteHeader(201)
 		if tCase.echoReqBody {

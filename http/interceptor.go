@@ -125,11 +125,9 @@ func (i *rwInterceptor) flushWriteHeader() {
 	}
 }
 
-// cleanHeaders removes all headers from the response
+// cleanHeaders removes all headers from the response, whatever the spelling of their keys.
 func (i *rwInterceptor) cleanHeaders() {
-	for k := range i.w.Header() {
-		i.w.Header().Del(k)
-	}
+	clear(i.w.Header())
 }
 
 // Write buffers the response body until the request body limit is reach or an
@@ -267,6 +265,12 @@ func wrap(w http.ResponseWriter, r *http.Request, tx types.Transaction) (
 		// we must not attempt to write to the response writer anymore.
 		if i.isHijacked {
 			return nil
+		}
+
+		// The handler returned without WriteHeader, Write or Flush: start the
+		// response as Write does so phase 3 sees the headers.
+		if !i.wroteHeader {
+			i.WriteHeader(http.StatusOK)
 		}
 
 		// We look for interruptions triggered at phase 3 (response headers)
