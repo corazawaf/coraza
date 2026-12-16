@@ -24,7 +24,6 @@ func TestURLEncode(t *testing.T) {
 		"b": "2",
 		"c": "3",
 	}
-	// m to urlencoded string
 	body := ""
 	for k, v := range m {
 		body += k + "=" + v + "&"

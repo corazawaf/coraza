@@ -34,6 +34,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 							TriggeredRules: []int{
 								100,
 								101,
+								104,
 								1100,
 								1101,
 								1102,
@@ -74,6 +75,7 @@ SecRule ARGS:json.test "@eq 456" "id:1102, phase:2, log, block"
 
 SecRule ARGS:json.test3 "@eq 3" "id: 1010, phase:2, log, block"
 SecRule RESPONSE_ARGS:json.test4 "@eq 3" "id: 1011, phase:4, log, block"
+SecRule REQUEST_BODY_LENGTH "@eq 51" "id:104, phase:2, pass"
 `,
 })
 

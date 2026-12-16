@@ -1128,7 +1128,6 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return tx.interruption, nil
 	}
 
-	// Skip body processing if disabled or empty, still running phase rules.
 	if !tx.RequestBodyAccess || tx.requestBodyBuffer.length == 0 {
 		return evalAndReturn()
 	}
@@ -1145,7 +1144,6 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 
 	tx.variables.requestBodyLength.Set(strconv.FormatInt(tx.requestBodyBuffer.Size(), 10))
 
-	// Only materialize raw bytes when REQUEST_BODY is forced; otherwise stream directly.
 	var procReader io.Reader = reader
 	if tx.ForceRequestBodyVariable {
 		rawBytes, err := io.ReadAll(reader)

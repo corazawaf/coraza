@@ -5,7 +5,6 @@ package bodyprocessors
 
 import (
 	"io"
-	"strings"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -14,11 +13,8 @@ type rawBodyProcessor struct {
 }
 
 func (*rawBodyProcessor) ProcessRequest(reader io.Reader, _ plugintypes.TransactionVariables, _ plugintypes.BodyProcessorOptions) error {
-	var buf strings.Builder
-	if _, err := io.Copy(&buf, reader); err != nil {
-		return err
-	}
-	return nil
+	_, err := io.Copy(io.Discard, reader)
+	return err
 }
 
 func (*rawBodyProcessor) ProcessResponse(io.Reader, plugintypes.TransactionVariables, plugintypes.BodyProcessorOptions) error {

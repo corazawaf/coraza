@@ -2844,57 +2844,15 @@ func TestProcessRequestBodyPopulatesRequestBodyVariables(t *testing.T) {
 		body               string
 		wantRequestBody    string
 		wantLength         string
-		wantRuleMatch      bool
 	}{
 		{
-			name:               "XML XXE parse error still populates REQUEST_BODY when forced",
+			name:               "XML XXE parse error populates REQUEST_BODY when forced",
 			forceRequestBody:   true,
 			processorDirective: "XML",
 			contentType:        "text/xml",
 			body:               xxePayload,
 			wantRequestBody:    xxePayload,
-			wantLength:         "90",
-			wantRuleMatch:      true,
-		},
-		{
-			name:               "valid XML populates REQUEST_BODY when forced",
-			forceRequestBody:   true,
-			processorDirective: "XML",
-			contentType:        "text/xml",
-			body:               validXML,
-			wantRequestBody:    validXML,
-			wantLength:         "33",
-			wantRuleMatch:      false,
-		},
-		{
-			name:               "JSON populates REQUEST_BODY when forced",
-			forceRequestBody:   true,
-			processorDirective: "JSON",
-			contentType:        "application/json",
-			body:               jsonPayload,
-			wantRequestBody:    jsonPayload,
-			wantLength:         "15",
-			wantRuleMatch:      false,
-		},
-		{
-			name:               "URLENCODED populates REQUEST_BODY when forced",
-			forceRequestBody:   true,
-			processorDirective: "URLENCODED",
-			contentType:        "application/x-www-form-urlencoded",
-			body:               formPayload,
-			wantRequestBody:    formPayload,
-			wantLength:         "7",
-			wantRuleMatch:      false,
-		},
-		{
-			name:               "XML without ForceRequestBodyVariable keeps REQUEST_BODY empty",
-			forceRequestBody:   false,
-			processorDirective: "XML",
-			contentType:        "text/xml",
-			body:               xxePayload,
-			wantRequestBody:    "",
-			wantLength:         "90",
-			wantRuleMatch:      false,
+			wantLength:         strconv.Itoa(len(xxePayload)),
 		},
 		{
 			name:               "valid XML populates REQUEST_BODY when forced",
@@ -2904,27 +2862,24 @@ func TestProcessRequestBodyPopulatesRequestBodyVariables(t *testing.T) {
 			body:               validXML,
 			wantRequestBody:    validXML,
 			wantLength:         strconv.Itoa(len(validXML)),
-			wantRuleMatch:      false,
 		},
 		{
-			name:               "JSON without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH and keeps REQUEST_BODY empty",
-			forceRequestBody:   false,
+			name:               "JSON populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
 			processorDirective: "JSON",
 			contentType:        "application/json",
 			body:               jsonPayload,
-			wantRequestBody:    "",
+			wantRequestBody:    jsonPayload,
 			wantLength:         strconv.Itoa(len(jsonPayload)),
-			wantRuleMatch:      false,
 		},
 		{
-			name:               "URLENCODED without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH and keeps REQUEST_BODY empty",
-			forceRequestBody:   false,
+			name:               "URLENCODED populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
 			processorDirective: "URLENCODED",
 			contentType:        "application/x-www-form-urlencoded",
 			body:               formPayload,
-			wantRequestBody:    "",
+			wantRequestBody:    formPayload,
 			wantLength:         strconv.Itoa(len(formPayload)),
-			wantRuleMatch:      false,
 		},
 		{
 			name:               "RAW populates REQUEST_BODY when forced",
@@ -2936,22 +2891,49 @@ func TestProcessRequestBodyPopulatesRequestBodyVariables(t *testing.T) {
 			wantLength:         strconv.Itoa(len(rawPayload)),
 		},
 		{
-			name:               "RAW without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH and keeps REQUEST_BODY empty",
-			forceRequestBody:   false,
-			processorDirective: "RAW",
-			contentType:        "text/plain",
-			body:               rawPayload,
-			wantRequestBody:    "",
-			wantLength:         strconv.Itoa(len(rawPayload)),
-		},
-		{
-			name:               "invalid JSON still populates REQUEST_BODY when forced",
+			name:               "invalid JSON populates REQUEST_BODY when forced",
 			forceRequestBody:   true,
 			processorDirective: "JSON",
 			contentType:        "application/json",
 			body:               `{"broken":`,
 			wantRequestBody:    `{"broken":`,
 			wantLength:         strconv.Itoa(len(`{"broken":`)),
+		},
+		{
+			name:               "XML without ForceRequestBodyVariable keeps REQUEST_BODY empty",
+			forceRequestBody:   false,
+			processorDirective: "XML",
+			contentType:        "text/xml",
+			body:               xxePayload,
+			wantRequestBody:    "",
+			wantLength:         strconv.Itoa(len(xxePayload)),
+		},
+		{
+			name:               "JSON without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH only",
+			forceRequestBody:   false,
+			processorDirective: "JSON",
+			contentType:        "application/json",
+			body:               jsonPayload,
+			wantRequestBody:    "",
+			wantLength:         strconv.Itoa(len(jsonPayload)),
+		},
+		{
+			name:               "URLENCODED without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH only",
+			forceRequestBody:   false,
+			processorDirective: "URLENCODED",
+			contentType:        "application/x-www-form-urlencoded",
+			body:               formPayload,
+			wantRequestBody:    "",
+			wantLength:         strconv.Itoa(len(formPayload)),
+		},
+		{
+			name:               "RAW without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH only",
+			forceRequestBody:   false,
+			processorDirective: "RAW",
+			contentType:        "text/plain",
+			body:               rawPayload,
+			wantRequestBody:    "",
+			wantLength:         strconv.Itoa(len(rawPayload)),
 		},
 	}
 
@@ -2967,14 +2949,6 @@ func TestProcessRequestBodyPopulatesRequestBodyVariables(t *testing.T) {
 			tx.ForceRequestBodyVariable = tc.forceRequestBody
 			tx.variables.reqbodyProcessor.Set(tc.processorDirective)
 
-			// Add a phase 2 rule inspecting REQUEST_BODY for DOCTYPE/ENTITY declarations
-			rule := NewRule()
-			rule.ID_ = 1001
-			rule.Phase_ = types.PhaseRequestBody
-			if err := rule.AddVariable(variables.RequestBody, "", false); err != nil {
-				t.Fatalf("failed to add REQUEST_BODY variable: %v", err)
-			}
-			// Use a simple substring/contains check or compiled operator matching your internal/corazawaf helpers
 			tx.AddRequestHeader("Content-Type", tc.contentType)
 			tx.ProcessRequestHeaders()
 

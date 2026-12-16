@@ -21,11 +21,7 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 		return err
 	}
 
-	b := buf.String()
-	// ParseQuery itself stops once options.ArgumentLimit total pairs have
-	// been parsed (see GHSA-3ww9-vw83-9w5x): the copy below never needs to
-	// re-enforce the cap, since values can never hold more than the limit.
-	values, truncated := urlutil.ParseQuery(b, '&', options.ArgumentLimit)
+	values, truncated := urlutil.ParseQuery(buf.String(), '&', options.ArgumentLimit)
 	argsCol := v.ArgsPost()
 	for k, vs := range values {
 		argsCol.Set(k, vs)

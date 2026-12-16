@@ -369,6 +369,37 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "forceRequestBodyVariable with body processor",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "POST",
+							URI:    "/force-body?force=1",
+							Data:   "pineapple=pizza",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{500, 501, 502},
+							NonTriggeredRules: []int{503},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "POST",
+							URI:    "/force-body",
+							Data:   "pineapple=pizza",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{502},
+							NonTriggeredRules: []int{501, 503},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecDebugLogLevel 9
@@ -480,5 +511,10 @@ SecRule REQUEST_URI "@beginsWith /engine-test" "id:404,phase:2,deny,status:403,l
 # Off set in the logging phase stops the rest of that phase too.
 SecRule ARGS_GET:log_off "@streq 1" "id:420,phase:5,pass,log,ctl:ruleEngine=Off"
 SecRule REQUEST_URI "@beginsWith /engine-log" "id:421,phase:5,pass,log"
+
+SecRule REQUEST_URI "@beginsWith /force-body" "id:500,phase:1,pass,ctl:requestBodyProcessor=URLENCODED,ctl:forceRequestBodyVariable=On"
+SecRule REQUEST_BODY "@contains pineapple=pizza" "id:501,phase:2,pass"
+SecRule REQUEST_BODY_LENGTH "@eq 15" "id:502,phase:2,pass"
+SecRule REQUEST_BODY_LENGTH "@eq 999" "id:503,phase:2,pass"
 `,
 })
