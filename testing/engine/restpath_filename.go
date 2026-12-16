@@ -35,6 +35,8 @@ var _ = profile.RegisterProfile(profile.Profile{
 		restpathFilenameTest("REQUEST_FILENAME keeps the segment before a literal", "/users/1%3Fx/posts/2", []int{858}, nil),
 		restpathFilenameTest("REQUEST_URI still ends at the query string", "/users/1%3Fx?page=2", []int{860}, nil),
 		restpathFilenameTest("REQUEST_URI ends at the first raw question mark", "/users/1?x=2", []int{860}, []int{861}),
+		restpathFilenameTest("REQUEST_FILENAME is decoded once without placeholders", "/adm%2569n", []int{863}, []int{862}),
+		restpathFilenameTest("REQUEST_FILENAME keeps an encoded slash in the placeholder", "/users/a%2Fb", []int{864}, nil),
 	},
 	Rules: "SecRuleEngine On\n" +
 		"SecRule REQUEST_FILENAME \"@restpath /users/{id}\" \"id:853,phase:1,pass,nolog\"\n" +
@@ -44,6 +46,9 @@ var _ = profile.RegisterProfile(profile.Profile{
 		"SecRule REQUEST_FILENAME \"@restpath /users/{uid}/posts/{pid}\" \"id:857,phase:1,pass,nolog\"\n" +
 		"SecRule ARGS_PATH:uid \"@streq 1?x\" \"id:858,phase:2,pass,log\"\n" +
 		"SecRule REQUEST_URI \"@restpath /users/{raw}\" \"id:859,phase:1,pass,nolog\"\n" +
-		"SecRule ARGS_PATH:raw \"@rx ^1(?:%3F)?x?$|^1$\" \"id:860,phase:2,pass,log\"\n" +
-		"SecRule ARGS_PATH:raw \"@contains ?\" \"id:861,phase:2,pass,log\"\n",
+		"SecRule ARGS_PATH:raw \"@rx ^1[?]?x?$|^1$\" \"id:860,phase:2,pass,log\"\n" +
+		"SecRule ARGS_PATH:raw \"@contains ?\" \"id:861,phase:2,pass,log\"\n" +
+		"SecRule REQUEST_FILENAME \"@restpath /admin\" \"id:862,phase:1,pass,log\"\n" +
+		"SecRule REQUEST_FILENAME \"@streq /adm%69n\" \"id:863,phase:1,pass,log\"\n" +
+		"SecRule ARGS_PATH:id \"@streq a/b\" \"id:864,phase:2,pass,log\"\n",
 })
