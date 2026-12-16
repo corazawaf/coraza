@@ -46,19 +46,8 @@ func (rg *RuleGroup) Add(rule *Rule) error {
 		}
 	}
 
-	numInferred := 0
+	// Phases inferred from the variables are set by Rule.AddVariable
 	rule.set(rule.Phase_)
-	for _, v := range rule.variables {
-		min := minPhase(v.Variable)
-		if min != types.PhaseUnknown {
-			// We infer the earliest phase a variable used by the rule may be evaluated for use when
-			// multiphase evaluation is enabled
-			rule.set(min)
-			numInferred++
-		} else {
-			rule.withPhaseUnknownVariable = true
-		}
-	}
 
 	rg.rules = append(rg.rules, *rule)
 
