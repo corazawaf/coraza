@@ -151,7 +151,7 @@ func readJSON(s string, maxRecursion int, argumentLimit int) (res map[string][]s
 	// lenCount counts array-length entries apart from argCount, so they do
 	// not use up SecArgumentsLimit.
 	lenCount := 0
-	truncated, err = readItems(json, key, maxRecursion, argumentLimit, byteBudget, &usedBytes, &argCount, &lenCount, res)
+	truncated, err = readItemsShared(json, &key, maxRecursion, argumentLimit, byteBudget, &usedBytes, &argCount, &lenCount, res)
 	if errors.Is(err, errFlattenBudget) {
 		return res, truncated, fmt.Errorf("flattened form exceeds the %d byte budget for a %d byte body", byteBudget, len(s))
 	}
@@ -232,7 +232,14 @@ func jsonNestingExceedsLimit(s string, limit int) bool {
 // Java class names used in deserialization attacks) as a substring of the
 // generated key, and escaping would break that detection for the common,
 // non-colliding case.
-func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit int, byteBudget int, usedBytes *int, argCount *int, lenCount *int, res map[string][]string) (truncated bool, err error) {
+// readItems walks json with its own copy of the key buffer.
+func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit int, byteBudget int, usedBytes *int, argCount *int, lenCount *int, res map[string][]string) (bool, error) {
+	return readItemsShared(json, &objKey, maxRecursion, argumentLimit, byteBudget, usedBytes, argCount, lenCount, res)
+}
+
+// readItemsShared grows one key buffer for the whole walk; a nested call
+// keeps the growth, so a full buffer is not recopied per container.
+func readItemsShared(json gjson.Result, objKey *[]byte, maxRecursion int, argumentLimit int, byteBudget int, usedBytes *int, argCount *int, lenCount *int, res map[string][]string) (truncated bool, err error) {
 	if argumentLimit > 0 && *argCount >= argumentLimit {
 		// Already at the configured SecArgumentsLimit: every recursive call
 		// rechecks this up front, so once the limit is hit no further level
@@ -254,12 +261,12 @@ func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit
 			return false
 		}
 		// Avoid string concatenation to maintain a single buffer for key aggregation.
-		prevParentLength := len(objKey)
-		objKey = append(objKey, '.')
+		prevParentLength := len(*objKey)
+		*objKey = append(*objKey, '.')
 		if key.Type == gjson.String {
-			objKey = append(objKey, key.Str...)
+			*objKey = append(*objKey, key.Str...)
 		} else {
-			objKey = strconv.AppendInt(objKey, int64(key.Num), 10)
+			*objKey = strconv.AppendInt(*objKey, int64(key.Num), 10)
 			arrayLen++
 		}
 
@@ -268,12 +275,12 @@ func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit
 		case gjson.JSON:
 			// call recursively with one less item to avoid doing infinite recursion
 			var nestedTruncated bool
-			nestedTruncated, iterationError = readItems(value, objKey, maxRecursion-1, argumentLimit, byteBudget, usedBytes, argCount, lenCount, res)
+			nestedTruncated, iterationError = readItemsShared(value, objKey, maxRecursion-1, argumentLimit, byteBudget, usedBytes, argCount, lenCount, res)
 			iterationTruncated = iterationTruncated || nestedTruncated
 			if iterationError != nil {
 				return false
 			}
-			objKey = objKey[:prevParentLength]
+			*objKey = (*objKey)[:prevParentLength]
 			return true
 		case gjson.String:
 			val = value.Str
@@ -287,17 +294,17 @@ func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit
 		// Checked per leaf, not only on entry to readItems: a wide object is
 		// walked entirely inside one ForEach, so a guard at the top of the
 		// function is never re-evaluated while these writes accumulate.
-		if byteBudget > 0 && *usedBytes+len(objKey)+len(val) > byteBudget {
+		if byteBudget > 0 && *usedBytes+len(*objKey)+len(val) > byteBudget {
 			// The flattened form has outgrown its budget; see flattenBytesFactor.
 			iterationError = errFlattenBudget
 			return false
 		}
 
-		k := string(objKey)
+		k := string(*objKey)
 		res[k] = append(res[k], val)
-		*usedBytes += len(objKey) + len(val)
+		*usedBytes += len(*objKey) + len(val)
 		*argCount++
-		objKey = objKey[:prevParentLength]
+		*objKey = (*objKey)[:prevParentLength]
 
 		return true
 	})
@@ -313,12 +320,12 @@ func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit
 			iterationTruncated = true
 		} else {
 			lenStr := strconv.Itoa(arrayLen)
-			if byteBudget > 0 && *usedBytes+len(objKey)+len(lenStr) > byteBudget {
+			if byteBudget > 0 && *usedBytes+len(*objKey)+len(lenStr) > byteBudget {
 				iterationError = errFlattenBudget
 			} else {
-				k := string(objKey)
+				k := string(*objKey)
 				res[k] = append(res[k], lenStr)
-				*usedBytes += len(objKey) + len(lenStr)
+				*usedBytes += len(*objKey) + len(lenStr)
 				*lenCount++
 			}
 		}

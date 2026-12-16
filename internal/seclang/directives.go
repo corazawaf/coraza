@@ -1038,6 +1038,8 @@ func directiveSecAuditLog(options *DirectiveOptions) error {
 //   - HTTPS : Audit log entries will be sent to the target URL, specified by SecAuditLog.
 //   - Syslog : Audit log entries will be sent to the syslog server, specified by SecAuditLog
 //     in one of formats: "ADDRESS:PORT" (TCP), "udp://ADDRESS:PORT", or "unixgram:///var/run/syslog".
+//     An entry larger than a datagram transport accepts is sent as several consecutive messages,
+//     each starting with `[coraza audit log tx_id="ID" part N/M]`.
 //
 // Example:
 // ```seclang
