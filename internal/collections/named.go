@@ -152,6 +152,10 @@ func (c *NamedCollectionNames) Get(key string) []string {
 	return c.collection.Get(key)
 }
 
+func (c *NamedCollectionNames) GetFirst(key string) (string, bool) {
+	return c.collection.GetFirst(key)
+}
+
 func (c *NamedCollectionNames) FindAll() []types.MatchData {
 	n := 0
 	for _, data := range c.collection.data {

@@ -71,6 +71,21 @@ func (c *Map) Get(key string) []string {
 	return result
 }
 
+// GetFirst returns the first value stored for key without copying the others.
+func (c *Map) GetFirst(key string) (string, bool) {
+	if len(c.data) == 0 {
+		return "", false
+	}
+	if !c.isCaseSensitive {
+		key = strings.ToLower(key)
+	}
+	values := c.data[key]
+	if len(values) == 0 {
+		return "", false
+	}
+	return values[0].value, true
+}
+
 // FindRegex returns all map elements whose key matches the regular expression.
 func (c *Map) FindRegex(key *regexp.Regexp) []types.MatchData {
 	n := 0
