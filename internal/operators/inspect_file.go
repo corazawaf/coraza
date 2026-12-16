@@ -7,8 +7,10 @@ package operators
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,14 +20,17 @@ import (
 // Description:
 // Executes an external program for every variable in the target list. Useful for integrating
 // external validation tools (virus scanners, content analyzers, etc.). The program receives
-// the variable value as a command-line argument and has a 10-second timeout.
+// the variable value as a command-line argument and has a 10-second timeout,
+// which also ends the processes the program started (where the system supports it).
 //
 // Arguments:
 // Path to the external program/script to execute. The program should return '1' in the first
 // byte of output to indicate a match, any other output indicates no match.
+// Only standard output counts; what the program writes to standard error is ignored.
 //
 // Returns:
-// true if the external program indicates a match (non-'1' output), false on timeout or '1' output
+// true if the external program indicates a match (non-'1' output), false on timeout, start failure or '1' output.
+// The exit status is ignored.
 //
 // Example:
 // ```seclang
@@ -36,26 +41,59 @@ import (
 // SecRule REQUEST_BODY "@inspectFile /opt/waf/scripts/validate-content.py" "id:204,deny"
 // ```
 type inspectFile struct {
-	path string
+	path    string
+	timeout time.Duration
 }
+
+// pipeWaitDelay bounds the wait for the output pipe after the program ended or was killed.
+const pipeWaitDelay = time.Second
 
 var _ plugintypes.Operator = (*inspectFile)(nil)
 
 func newInspectFile(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
-	return &inspectFile{path: options.Arguments}, nil
+	p := options.Arguments
+	if p == "" {
+		return nil, errors.New("@inspectFile requires the path of a program")
+	}
+	if strings.EqualFold(filepath.Ext(p), ".lua") {
+		return nil, errors.New("@inspectFile does not support Lua scripts, use an executable program")
+	}
+	if !filepath.IsAbs(p) {
+		// A relative program is looked up in the config directory first, as the file operators do.
+		for _, dir := range options.Path {
+			if cand := filepath.Join(dir, p); fileExists(cand) {
+				p = cand
+				break
+			}
+		}
+	}
+	return &inspectFile{path: p, timeout: 10 * time.Second}, nil
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }
 
 func (o *inspectFile) Evaluate(tx plugintypes.TransactionState, value string) bool {
-	// TODO parametrize timeout
 	// TODO add relative path capabilities
 	// TODO add lua special support
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), o.timeout)
 	defer cancel()
 	// Add /bin/bash to context?
 	cmd := exec.CommandContext(ctx, o.path, value)
 	cmd.Env = withTransactionEnv(os.Environ(), tx)
-	output, err := cmd.CombinedOutput()
-	if ctx.Err() == context.DeadlineExceeded || err != nil {
+	killProcessGroupOnCancel(cmd)
+	cmd.WaitDelay = pipeWaitDelay
+	// Only stdout is the answer; what the program writes to stderr must not change it.
+	output, err := cmd.Output()
+	if ctx.Err() == context.DeadlineExceeded {
+		return false
+	}
+	// The verdict is the output; a non-zero exit status, or a process left behind holding
+	// the output pipe, does not discard it.
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) {
 		return false
 	}
 	return len(output) > 0 && output[0] != '1'

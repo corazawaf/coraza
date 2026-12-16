@@ -139,6 +139,16 @@ type Transaction struct {
 	transformationCache map[transformationKey]transformationValue
 }
 
+// OperatorCache returns a map where an operator can keep, until the transaction
+// is closed, a result that does not depend on the value being evaluated.
+// Operators key their entries with their own pointer.
+func (tx *Transaction) OperatorCache() map[any]any {
+	if tx.variables.operatorCache == nil {
+		tx.variables.operatorCache = map[any]any{}
+	}
+	return tx.variables.operatorCache
+}
+
 func (tx *Transaction) ID() string {
 	return tx.id
 }
@@ -1844,6 +1854,8 @@ func (tx *Transaction) setTimeVariables() {
 
 // TransactionVariables has pointers to all the variables of the transaction
 type TransactionVariables struct {
+	// operatorCache holds results operators keep until the variables are reset.
+	operatorCache                map[any]any
 	args                         *collections.ConcatKeyed
 	argsCombinedSize             *collections.SizeCollection
 	argsGet                      *collections.NamedCollection
@@ -2671,6 +2683,7 @@ type resettable interface {
 }
 
 func (v *TransactionVariables) reset() {
+	v.operatorCache = nil
 	v.All(func(_ variables.RuleVariable, col collection.Collection) bool {
 		if r, ok := col.(resettable); ok {
 			r.Reset()

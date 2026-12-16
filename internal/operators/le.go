@@ -6,8 +6,6 @@
 package operators
 
 import (
-	"strconv"
-
 	"github.com/corazawaf/coraza/v3/experimental/plugins/macro"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -32,6 +30,7 @@ import (
 // ```
 type le struct {
 	data macro.Macro
+	arg  intArg
 }
 
 var _ plugintypes.Operator = (*le)(nil)
@@ -46,9 +45,8 @@ func newLE(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 }
 
 func (o *le) Evaluate(tx plugintypes.TransactionState, value string) bool {
-	d, _ := strconv.Atoi(o.data.Expand(tx))
-	v, _ := strconv.Atoi(value)
-	return v <= d
+	bv, bd := o.arg.parse(o.data.Expand(tx))
+	return compareParsed(atoi(value), integerDigits(value), bv, bd) <= 0
 }
 
 func init() {
