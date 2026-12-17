@@ -975,7 +975,7 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 			audit:          true,
 			wantInAuditLog: true,
 			wantInErrorLog: true,
-			desc:           "log sets both flags: rule appears in error log and audit log",
+			desc:           "log,auditlog: rule appears in error log and audit log",
 		},
 		{
 			name:           "nolog action (log=false, audit=false)",
@@ -997,9 +997,9 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 			name:           "log,noauditlog (log=true, audit=false)",
 			log:            true,
 			audit:          false,
-			wantInAuditLog: false,
+			wantInAuditLog: true,
 			wantInErrorLog: true,
-			desc:           "log,noauditlog: rule appears in error log only",
+			desc:           "log,noauditlog: noauditlog only affects relevance, the record still lists the rule (ADR-0035)",
 		},
 	}
 
@@ -1041,8 +1041,8 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 }
 
 func TestAuditLogHPartMessageFiltering(t *testing.T) {
-	// When only H (AuditLogTrailer) is set without K (RulesMatched),
-	// error messages should still be filtered by the Audit flag.
+	// When only H (AuditLogTrailer) is set without K (RulesMatched), the error messages
+	// of rules that log or carry auditlog are still listed (ADR-0035).
 	tests := []struct {
 		name           string
 		log            bool
@@ -1056,10 +1056,10 @@ func TestAuditLogHPartMessageFiltering(t *testing.T) {
 			wantInAuditLog: true,
 		},
 		{
-			name:           "log,noaudit: excluded from H-only messages",
+			name:           "log,noaudit: appears in H-only messages",
 			log:            true,
 			audit:          false,
-			wantInAuditLog: false,
+			wantInAuditLog: true,
 		},
 		{
 			name:           "nolog,audit: appears in H-only messages",

@@ -25,8 +25,9 @@ func (a *logFn) Init(r plugintypes.RuleMetadata, data string) error {
 		return ErrUnexpectedArguments
 	}
 
+	// log does not change the audit mark: only auditlog, noauditlog and nolog do,
+	// so an inherited noauditlog still applies (see the seclang parser's auditMark).
 	r.(*corazawaf.Rule).Log = true
-	r.(*corazawaf.Rule).Audit = true
 	return nil
 }
 

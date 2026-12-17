@@ -1905,14 +1905,11 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		case types.AuditLogPartRulesMatched:
 			auditLogPartRulesMatchedSet = true
 			for _, mr := range tx.matchedRules {
-				// Audit flag controls whether a matched rule appears in the audit log.
-				// This aligns with ModSecurity behavior where:
-				// - log: sets both Log and Audit (appears in error log AND audit log)
-				// - nolog: clears both (appears in neither)
-				// - nolog,auditlog: Log=false, Audit=true (audit log only)
-				// - log,noauditlog: Log=true, Audit=false (error log only)
+				// A record lists every matched rule that logs or carries auditlog. noauditlog
+				// only keeps the rule from making the transaction relevant, so a log,noauditlog
+				// rule is still listed; a nolog rule without auditlog is not (seclang-spec ADR-0035).
 				mrWithlog, ok := mr.(*corazarules.MatchedRule)
-				if ok && mrWithlog.Audit() {
+				if ok && (mrWithlog.Log() || mrWithlog.Audit()) {
 					r := mr.Rule()
 					// Built once per rule and kept on its first message only.
 					var errorLog string
@@ -1950,11 +1947,11 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 	}
 
 	// If AuditLogPartRulesMatched (K) is not set, but AuditLogPartAuditLogTrailer (H) is set, we still expect to
-	// log the error messages emitted by the rules (if the rule has Audit set to true)
+	// log the error messages emitted by the rules that log or carry auditlog (ADR-0035)
 	if !auditLogPartRulesMatchedSet && auditLogPartAuditLogTrailerSet {
 		for _, mr := range tx.matchedRules {
 			mrWithlog, ok := mr.(*corazarules.MatchedRule)
-			if ok && mrWithlog.Audit() {
+			if ok && (mrWithlog.Log() || mrWithlog.Audit()) {
 				al.Messages_ = append(al.Messages_, auditlog.Message{
 					ErrorMessage_: mr.ErrorLog(),
 				})
