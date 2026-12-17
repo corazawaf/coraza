@@ -168,8 +168,9 @@ func TestMultipartQuotedPrintableFileStoredDecoded(t *testing.T) {
 		"--a--\r\n"
 	v := corazawaf.NewTransactionVariables()
 	if err := multipartProcessor(t).ProcessRequest(strings.NewReader(payload), v, plugintypes.BodyProcessorOptions{
-		Mime:        "multipart/form-data; boundary=a",
-		StoragePath: t.TempDir(),
+		Mime:              "multipart/form-data; boundary=a",
+		StoragePath:       t.TempDir(),
+		SaveUploadedFiles: true,
 	}); err != nil {
 		t.Fatal(err)
 	}

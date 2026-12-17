@@ -1,4 +1,4 @@
-# ADR-0072: `SecTmpSaveUploadedFiles` directive
+# ADR-0075: `SecTmpSaveUploadedFiles` directive
 
 - **Status:** proposed
 - **Date:** 2026-12-04
