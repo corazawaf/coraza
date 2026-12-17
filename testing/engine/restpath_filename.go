@@ -37,6 +37,12 @@ var _ = profile.RegisterProfile(profile.Profile{
 		restpathFilenameTest("REQUEST_URI ends at the first raw question mark", "/users/1?x=2", []int{860}, []int{861}),
 		restpathFilenameTest("REQUEST_FILENAME is decoded once without placeholders", "/adm%2569n", []int{863}, []int{862}),
 		restpathFilenameTest("REQUEST_FILENAME keeps an encoded slash in the placeholder", "/users/a%2Fb", []int{864}, nil),
+		restpathFilenameTest("REQUEST_URI keeps an encoded slash in an absolute-form target with a raw #", "http://example.com/users/a%2Fb#x", []int{864, 865}, nil),
+		func() profile.Test {
+			t := restpathFilenameTest("REQUEST_URI keeps an encoded slash in a CONNECT target with a path", "shop.example:443/users/a%2Fb", []int{864, 865}, nil)
+			t.Stages[0].Stage.Input.Method = "CONNECT"
+			return t
+		}(),
 	},
 	Rules: "SecRuleEngine On\n" +
 		"SecRule REQUEST_FILENAME \"@restpath /users/{id}\" \"id:853,phase:1,pass,nolog\"\n" +
@@ -50,5 +56,6 @@ var _ = profile.RegisterProfile(profile.Profile{
 		"SecRule ARGS_PATH:raw \"@contains ?\" \"id:861,phase:2,pass,log\"\n" +
 		"SecRule REQUEST_FILENAME \"@restpath /admin\" \"id:862,phase:1,pass,log\"\n" +
 		"SecRule REQUEST_FILENAME \"@streq /adm%69n\" \"id:863,phase:1,pass,log\"\n" +
-		"SecRule ARGS_PATH:id \"@streq a/b\" \"id:864,phase:2,pass,log\"\n",
+		"SecRule ARGS_PATH:id \"@streq a/b\" \"id:864,phase:2,pass,log\"\n" +
+		"SecRule ARGS_PATH:raw \"@streq a/b\" \"id:865,phase:2,pass,log\"\n",
 })

@@ -200,7 +200,7 @@ const (
 	// is based on the actual body buffer size, not on the content-length header.
 	RequestBodyLength
 	// Description: Holds the relative request URL without the query string part
-	// (e.g., /index.php).
+	// (e.g., /index.php), percent-decoded the same way as REQUEST_URI.
 	// ---
 	// ```seclang
 	// SecRule REQUEST_FILENAME "^/cgi-bin/login\.php$" phase:2,id:46,t:none,t:normalizePath
@@ -229,18 +229,24 @@ const (
 	// SecRule REQUEST_PROTOCOL "!^HTTP/(0\.9|1\.0|1\.1)$" "id:51,t:none,deny,log,msg:'Suspicious HTTP protocol version used'"
 	// ```
 	RequestProtocol
-	// Description: Holds the full request URL including the query string data. It is
-	// REQUEST_URI_RAW with a raw "#" stripped from the path only (the query, if any, is kept):
-	// path and query are otherwise kept as received, neither URL-decoded nor re-encoded.
+	// Description: Holds the request path and query string, without scheme and host (an
+	// authority-form CONNECT target is kept as sent), after
+	// URI percent-decoding: every '%' followed by two hexadecimal digits becomes the byte
+	// they encode, once (%2526 becomes %26). '+', a '%' not followed by two hexadecimal
+	// digits and %u sequences are kept as sent; unlike t:urlDecode, '+' is not a space.
+	// Scheme and host are removed and a raw "#" is stripped from the path before decoding.
+	// The value is set before phase 1 and is the same in every phase. Decoding can produce
+	// any byte, including NUL, '/', '?' and '#': rules that depend on the request's own
+	// delimiters or on its encoding read REQUEST_URI_RAW or QUERY_STRING.
 	// ---
 	// ```seclang
-	// SecRule REQUEST_URI "attack" "phase:1,id:52,t:none,t:urlDecode,t:lowercase,t:normalizePath,deny"
+	// SecRule REQUEST_URI "attack" "phase:1,id:52,t:none,t:lowercase,t:normalizePath,deny"
 	// ```
 	//
-	// **Note**: Anti-evasion transformations are not used on REQUEST_URI. You will have to specify them in the rules that use this variable.
+	// **Note**: Apart from the percent-decoding above, anti-evasion transformations are not used on REQUEST_URI. You will have to specify them in the rules that use this variable.
 	RequestURI
 	// Description: Holds the raw request URI exactly as received on the request line, before
-	// any parsing or normalization. This includes the domain name if the client sent an
+	// any parsing, normalization or decoding. This includes the domain name if the client sent an
 	// absolute URI (e.g., http://www.example.com/index.php?p=X).
 	// ---
 	// ```seclang

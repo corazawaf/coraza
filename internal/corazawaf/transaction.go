@@ -971,42 +971,6 @@ func (tx *Transaction) AddResponseArgument(key string, value string) {
 	tx.variables.responseArgs.Add(key, value)
 }
 
-// originFormTarget returns an absolute-form target ("scheme://authority/path?query")
-// in origin form ("/path?query"), and any other target unchanged. It works on the
-// text, so a target that url.ParseRequestURI rejects is cut the same way.
-func originFormTarget(uri string) string {
-	scheme, rest, ok := strings.Cut(uri, "://")
-	if !ok || !isURIScheme(scheme) {
-		return uri
-	}
-	i := strings.IndexAny(rest, "/?")
-	if i < 0 {
-		return "/"
-	}
-	if rest[i] != '/' {
-		// No path before the query: origin form has at least "/" (RFC 9112, 3.2.1).
-		return "/" + rest[i:]
-	}
-	return rest[i:]
-}
-
-// isURIScheme reports whether s is a URI scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-func isURIScheme(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
-		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // ProcessURI Performs the analysis on the URI and all the query string variables.
 // This method should be called at very beginning of a request process, it is
 // expected to be executed prior to the virtual host resolution, when the
@@ -1028,18 +992,37 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 
 	// A raw "#" is not valid in a request-target and servers read it differently.
 	// Drop it from the path only, keep the whole query, and flag the URI.
-	if in := strings.Index(uri, "#"); in != -1 {
+	if stripped, found := urlutil.StripRawFragment(uri); found {
 		tx.variables.uriParseError.Set("1")
-		if posRawQuery := strings.Index(uri, "?"); posRawQuery == -1 {
-			uri = uri[:in]
-		} else if in < posRawQuery {
-			uri = uri[:in] + uri[posRawQuery:]
-		}
+		uri = stripped
 	}
+	// REQUEST_URI is the path and query, percent-decoded once like REQUEST_FILENAME
+	// (see ADR-0075). Scheme and host are removed from the target as sent, before
+	// decoding, so an encoded "//" is never read as the start of a host. The target
+	// as sent stays in REQUEST_URI_RAW and REQUEST_LINE.
+	authorityForm := false
+	if method == "CONNECT" {
+		// Read as Go's net/http reads it; a bare "host:port" has no path and stays as sent.
+		uri, authorityForm = urlutil.ConnectTarget(uri)
+	}
+	target := uri
+	if !authorityForm {
+		target = urlutil.OriginFormTarget(uri)
+	}
+	tx.variables.requestURI.Set(urlutil.PercentDecode(target))
 	path := ""
-	parsedURL, err := url.ParseRequestURI(uri)
 	query := ""
-	if err != nil {
+	var parsedURL *url.URL
+	if !authorityForm {
+		parsedURL, err = url.ParseRequestURI(uri)
+	}
+	switch {
+	case authorityForm:
+		// "host:port" has no path or query; flag it when Go's net/http would reject it.
+		if _, err := url.ParseRequestURI("http://" + uri); err != nil {
+			tx.variables.uriParseError.Set("1")
+		}
+	case err != nil:
 		// url.ParseRequestURI rejects raw control bytes (NUL, bare CR/LF, tab, etc.)
 		// that some non-net/http integrations (coraza-spoa, coraza-proxy-wasm) forward
 		// as-is. Falling back to a plain split on "?" still recovers QUERY_STRING and
@@ -1047,33 +1030,24 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		// GHSA-x26q-wvhg-fh4m. REQUEST_URI_RAW (set above, before the parse) always
 		// has the untouched URI regardless of this fallback.
 		tx.variables.uriParseError.Set("1")
-		// As below, an absolute-form target loses its scheme and host here.
-		target := originFormTarget(uri)
-		tx.variables.requestURI.Set(target)
-		if before, after, ok := strings.Cut(target, "?"); ok {
-			path = before
+		// The split on "?" is done on the target as sent, before decoding.
+		before, after, ok := strings.Cut(target, "?")
+		path = urlutil.PercentDecode(before)
+		if ok {
 			query = after
 			tx.ExtractGetArguments(query)
-		} else {
-			path = target
 		}
-	} else {
+	default:
 		tx.ExtractGetArguments(parsedURL.RawQuery)
-		// REQUEST_URI is the path and query as received; an absolute-form target keeps
-		// its scheme and host only in REQUEST_URI_RAW and REQUEST_LINE. The text is not
-		// re-encoded: String() would escape the path when one byte needs it.
-		tx.variables.requestURI.Set(originFormTarget(uri))
+		// Go decodes the path the same way: %XX only, '+' kept.
 		path = parsedURL.Path
 		query = parsedURL.RawQuery
 		switch {
-		case parsedURL.Opaque != "" && method != "CONNECT":
+		case parsedURL.Opaque != "":
 			// "scheme:rest" parses without error but leaves Path empty. Flag it and
-			// expose the decoded rest; CONNECT (host:port) has no path.
+			// expose the decoded rest.
 			tx.variables.uriParseError.Set("1")
-			path = parsedURL.Opaque
-			if unescaped, err := url.PathUnescape(path); err == nil {
-				path = unescaped
-			}
+			path = urlutil.PercentDecode(parsedURL.Opaque)
 		case parsedURL.Opaque == "" && path == "":
 			// An empty path in absolute form means "/" (RFC 9110, section 4.2.3).
 			path = "/"
@@ -1832,7 +1806,7 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		ServerID_:      tx.variables.serverName.Get(), // TODO check
 		Request_: &auditlog.TransactionRequest{
 			Method_:      tx.variables.requestMethod.Get(),
-			URI_:         tx.variables.requestURI.Get(),
+			URI_:         tx.variables.requestURIRaw.Get(),
 			Protocol_:    tx.variables.requestProtocol.Get(),
 			HTTPVersion_: tx.variables.requestProtocol.Get(),
 			// Body arguments are only recorded together with the body (parts C or I).
