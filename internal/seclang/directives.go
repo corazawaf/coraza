@@ -1572,9 +1572,8 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 						},
 						defaultActions: map[types.RulePhase][]ruleAction{},
 					}
-					inputVars := removeArgumentQuotes(variables)
-					if err := rp.ParseVariables(inputVars); err != nil {
-						return fmt.Errorf("parsing variables %q: %w", inputVars, err)
+					if err := rp.ParseVariables(removeArgumentQuotes(variables)); err != nil {
+						return err
 					}
 				}
 			}
@@ -1601,11 +1600,7 @@ func updateTargetBySingleID(id int, variables string, options *DirectiveOptions)
 		},
 		defaultActions: map[types.RulePhase][]ruleAction{},
 	}
-	inputVars := removeArgumentQuotes(variables)
-	if err := rp.ParseVariables(inputVars); err != nil {
-		return fmt.Errorf("parsing variables %q: %w", inputVars, err)
-	}
-	return nil
+	return rp.ParseVariables(removeArgumentQuotes(variables))
 }
 
 // hasDisruptiveActions checks if any of the parsed actions are disruptive.
@@ -1850,7 +1845,7 @@ func directiveSecRuleUpdateTargetByTag(options *DirectiveOptions) error {
 			}
 			inputVars := removeArgumentQuotes(tagAndvars[1])
 			if err := rp.ParseVariables(inputVars); err != nil {
-				return fmt.Errorf("parsing variables %q: %w", inputVars, err)
+				return err
 			}
 		}
 	}

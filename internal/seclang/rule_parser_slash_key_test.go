@@ -23,11 +23,30 @@ func TestVariableKeyWithSlashKeepsTargets(t *testing.T) {
 		{"ARGS|!ARGS:foo/bar|REQUEST_HEADERS:User-Agent", 2},
 		{"ARGS:'a/b'", 1},
 		{`ARGS:/^a\/b$/|ARGS:x`, 2},
+		// a key that starts with a slash and has no closing slash after it is literal (#1880);
+		// 0 means the list does not load
+		{"ARGS:/abc|ARGS:zzz", 2},
+		{"ARGS:/abc|REQUEST_URI", 2},
+		{"TX:/^a/|ARGS:/abc|ARGS:x", 3},
+		{"ARGS:'/abc'|ARGS:x", 2},
+		{`ARGS:/a|ARGS:b\/`, 2},
+		{"ARGS:/a|b", 0},
+		{"REQUEST_URI:/abc", 0},
+		// a closing slash keeps the regex
+		{"ARGS:/a|b/", 1},
+		{`ARGS:/\d|b\\/`, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.vars, func(t *testing.T) {
 			rp := RuleParser{rule: corazawaf.NewRule()}
-			if err := rp.ParseVariables(tt.vars); err != nil {
+			err := rp.ParseVariables(tt.vars)
+			if tt.want == 0 {
+				if err == nil {
+					t.Fatal("want an error")
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			got := reflect.ValueOf(rp.rule).Elem().FieldByName("variables").Len()
