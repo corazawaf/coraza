@@ -6,6 +6,7 @@
 package operators
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/foxcpp/go-mockdns"
@@ -86,4 +87,32 @@ func TestRbl(t *testing.T) {
 			t.Errorf("Unexpected result for valid hostname: want %q, have %q", want, have)
 		}
 	})
+}
+
+func TestRblQueryableName(t *testing.T) {
+	label63 := strings.Repeat("a", 63)
+	// 4 labels of 63 plus 3 dots is 255 bytes; trimming one label to 61 gives 253.
+	name253 := label63 + "." + label63 + "." + label63 + "." + strings.Repeat("a", 61)
+	tests := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"reversed IPv4 and service", "4.3.2.1.xbl.spamhaus.org", true},
+		{"trailing dot", "4.3.2.1.xbl.spamhaus.org.", true},
+		{"253 bytes", name253, true},
+		{"254 bytes", name253 + "a", false},
+		{"63-byte label", label63 + ".example", true},
+		{"64-byte label", label63 + "a.example", false},
+		{"empty label", "a..example", false},
+		{"empty name", "", false},
+		{"long input", strings.Repeat("a.", 200) + "xbl.spamhaus.org", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isQueryableName(tt.in); got != tt.want {
+				t.Errorf("isQueryableName(%d bytes) = %v, want %v", len(tt.in), got, tt.want)
+			}
+		})
+	}
 }

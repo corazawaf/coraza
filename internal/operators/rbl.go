@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -55,7 +56,6 @@ func newRBL(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 // https://github.com/mrichman/godnsbl
 // https://github.com/SpiderLabs/ModSecurity/blob/b66224853b4e9d30e0a44d16b29d5ed3842a6b11/src/operators/rbl.cc
 func (o *rbl) Evaluate(tx plugintypes.TransactionState, ipAddr string) bool {
-	// TODO validate address
 	// Buffered so a late goroutine can send and exit; it never touches tx.
 	resC := make(chan rblAnswer, 1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -65,6 +65,11 @@ func (o *rbl) Evaluate(tx plugintypes.TransactionState, ipAddr string) bool {
 	}()
 
 	addr := fmt.Sprintf("%s.%s", reverseIPv4(ipAddr), o.service)
+	// A name DNS cannot carry is not looked up: no goroutine is started and
+	// the system resolver never sees it.
+	if !isQueryableName(addr) {
+		return false
+	}
 	// "fe80::1%eth0" + service parses as an IP literal that LookupHost returns without a query.
 	if _, err := netip.ParseAddr(addr); err == nil {
 		return false
@@ -114,6 +119,22 @@ func reverseIPv4(s string) string {
 	}
 	b := ip.As4()
 	return fmt.Sprintf("%d.%d.%d.%d", b[3], b[2], b[1], b[0])
+}
+
+// isQueryableName reports whether name fits in a DNS query: at most 253
+// bytes without the trailing dot, and every label 1 to 63 bytes (RFC 1035,
+// section 2.3.4).
+func isQueryableName(name string) bool {
+	name = strings.TrimSuffix(name, ".")
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+	}
+	return true
 }
 
 func init() {
