@@ -118,6 +118,40 @@ func TestParseCookies(t *testing.T) {
 			args: args{rawCookies: "\ftest1\v = \tvalue1\r; test2=value2"},
 			want: map[string][]string{"test1": {"value1"}, "test2": {"value2"}},
 		},
+		{
+			name: "UnicodeWhitespaceInNameAndValueKeptAndTrimmed",
+			args: args{rawCookies: "a=1; \u00a0lang=x; role=\u00a0admin"},
+			want: map[string][]string{
+				"a":          {"1"},
+				"\u00a0lang": {"x"},
+				"lang":       {"x"},
+				"role":       {"\u00a0admin", "admin"},
+			},
+		},
+		{
+			name: "UnicodeWhitespaceNELAndIdeographicSpace",
+			args: args{rawCookies: "\u0085lang\u3000=\u3000en_US.templates.admin\u0085"},
+			want: map[string][]string{
+				"\u0085lang\u3000": {"\u3000en_US.templates.admin\u0085"},
+				"lang":             {"en_US.templates.admin"},
+			},
+		},
+		{
+			name: "UnicodeWhitespaceInterleavedWithASCII",
+			args: args{rawCookies: "\u00a0 \tlang = \u00a0 admin"},
+			want: map[string][]string{
+				"\u00a0 \tlang": {"\u00a0 admin", " \u00a0 admin"},
+				"lang":          {"admin"},
+			},
+		},
+		{
+			name: "UnicodeWhitespaceOnlyNameKeepsValueUnderEmptyKey",
+			args: args{rawCookies: "\u00a0=payload"},
+			want: map[string][]string{
+				"\u00a0": {"payload"},
+				"":       {"payload"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

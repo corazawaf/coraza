@@ -5,6 +5,8 @@ package cookies
 
 import (
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ParseCookies parses cookies and splits in name, value pairs. Won't check for valid names nor values.
@@ -49,6 +51,18 @@ func ParseCookies(rawCookies string) map[string][]string {
 		if keepsLeadingSpace(rawVal) {
 			cookies[name] = append(cookies[name], rawVal)
 		}
+		// Python/Django backends strip Unicode whitespace (e.g. U+00A0, U+0085,
+		// U+3000) via str.strip() while Go net/http and PHP keep those bytes.
+		// Keep the Unicode-trimmed reading alongside the raw one so rules
+		// selecting by cookie name or matching cookie values inspect both.
+		uName := trimUnicodeSpaceAndCTL(name)
+		uVal := trimUnicodeSpaceAndCTL(val)
+		if (uName != name || uVal != val) && (uName != "" || uVal != "") {
+			cookies[uName] = append(cookies[uName], uVal)
+			if !found && uName != "" && uName != name {
+				cookies[""] = append(cookies[""], uName)
+			}
+		}
 	}
 	return cookies
 }
@@ -65,6 +79,53 @@ func keepsLeadingSpace(v string) bool {
 		}
 	}
 	return true
+}
+
+// trimUnicodeSpaceAndCTL trims leading and trailing Unicode whitespace as well
+// as ASCII CTL/space bytes. Callers pass strings already trimmed by
+// trimCTLAndSpace, so ASCII-bounded strings exit in O(1) without decoding runes.
+func trimUnicodeSpaceAndCTL(s string) string {
+	if len(s) == 0 || (s[0] < utf8.RuneSelf && s[len(s)-1] < utf8.RuneSelf) {
+		return s
+	}
+	for len(s) > 0 {
+		if s[0] < utf8.RuneSelf {
+			if s[0] <= 0x20 || s[0] == 0x7f {
+				s = s[1:]
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if unicode.IsSpace(r) {
+			s = s[size:]
+			continue
+		}
+		break
+	}
+	for len(s) > 0 {
+		last := s[len(s)-1]
+		if last < utf8.RuneSelf {
+			if last <= 0x20 || last == 0x7f {
+				s = s[:len(s)-1]
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeLastRuneInString(s)
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if unicode.IsSpace(r) {
+			s = s[:len(s)-size]
+			continue
+		}
+		break
+	}
+	return s
 }
 
 // trimCTLAndSpace trims leading/trailing ASCII control characters (RFC 2616
