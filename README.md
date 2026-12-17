@@ -100,7 +100,7 @@ have compatibility guarantees across minor versions - use with care.
 * `coraza.disabled_operators.*` - excludes the specified operator from compilation. Particularly useful if overriding
 the operator with `plugins.RegisterOperator` to reduce binary size / startup overhead.
 * `coraza.rule.multiphase_evaluation` - enables evaluation of rule variables in the phases that they are ready, not
-only the phase the rule is defined for.
+only the phase the rule is defined for. Intended for TinyGo builds such as coraza-proxy-wasm.
 * `coraza.no_memoize` - disables the default memoization of regex and aho-corasick builders.
 Memoization is enabled by default and uses a global cache to reuse compiled patterns across WAF
 instances, reducing memory consumption and startup overhead. In long-lived processes that perform

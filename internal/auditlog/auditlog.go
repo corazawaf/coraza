@@ -203,6 +203,8 @@ type TransactionProducer struct {
 	RuleEngine_ string   `json:"rule_engine"`
 	Stopwatch_  string   `json:"stopwatch"`
 	Rulesets_   []string `json:"rulesets"`
+	SensorID_   string   `json:"sensor_id,omitempty"`
+	WebAppID_   string   `json:"webapp_id,omitempty"`
 }
 
 var _ plugintypes.AuditLogTransactionProducer = (*TransactionProducer)(nil)
@@ -253,6 +255,25 @@ func (tp *TransactionProducer) Rulesets() []string {
 	}
 
 	return tp.Rulesets_
+}
+
+// SensorID returns the configured SecSensorID. It is not part of
+// plugintypes.AuditLogTransactionProducer yet; formatters read it through an optional interface.
+func (tp *TransactionProducer) SensorID() string {
+	if tp == nil {
+		return ""
+	}
+
+	return tp.SensorID_
+}
+
+// WebAppID returns the configured SecWebAppID (see SensorID).
+func (tp *TransactionProducer) WebAppID() string {
+	if tp == nil {
+		return ""
+	}
+
+	return tp.WebAppID_
 }
 
 // TransactionRequest contains request specific

@@ -55,6 +55,12 @@ type logLegacyData struct {
 	Producer              []string           `json:"producer"`
 	Server                string             `json:"server"`
 	EngineMode            string             `json:"engine_mode"`
+	SensorID              string             `json:"sensor_id,omitempty"`
+	WebAppInfo            *logLegacyWebApp   `json:"webapp_info,omitempty"`
+}
+
+type logLegacyWebApp struct {
+	ID string `json:"id"`
 }
 
 type logLegacyStopwatch struct {

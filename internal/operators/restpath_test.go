@@ -34,7 +34,6 @@ func TestRestPath(t *testing.T) {
 
 func TestRestPathQueryShouldNotBeGreedy(t *testing.T) {
 	waf := corazawaf.NewWAF()
-	tx := waf.NewTransaction()
 
 	exp := "/some-random/url/{id}"
 	testCases := map[string]string{
@@ -43,6 +42,8 @@ func TestRestPathQueryShouldNotBeGreedy(t *testing.T) {
 	}
 
 	for path, want := range testCases {
+		// One transaction per path: a second match adds a value to ARGS_PATH.
+		tx := waf.NewTransaction()
 
 		rp, err := newRESTPath(plugintypes.OperatorOptions{
 			Arguments: exp,

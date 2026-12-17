@@ -33,13 +33,13 @@ func TestRemoveComments(t *testing.T) {
 		{
 			name:    "c-style comment only",
 			input:   "/* comment */",
-			want:    "\x00",
+			want:    "",
 			changed: true,
 		},
 		{
 			name:    "html comment only",
 			input:   "<!-- comment -->",
-			want:    "\x00",
+			want:    "",
 			changed: true,
 		},
 		{
@@ -55,6 +55,42 @@ func TestRemoveComments(t *testing.T) {
 			changed: true,
 		},
 		{
+			name:    "double dash comment ends at line feed",
+			input:   "1 -- x\nUNION",
+			want:    "1 \nUNION",
+			changed: true,
+		},
+		{
+			name:    "hash comment ends at line feed",
+			input:   "1 # x\nUNION",
+			want:    "1 \nUNION",
+			changed: true,
+		},
+		{
+			name:    "line comment then block comment",
+			input:   "a -- x\nb/**/c",
+			want:    "a \nbc",
+			changed: true,
+		},
+		{
+			name:    "second line comment",
+			input:   "a#x\nb--y\nc",
+			want:    "a\nb\nc",
+			changed: true,
+		},
+		{
+			name:    "carriage return does not end a line comment",
+			input:   "a -- x\rb",
+			want:    "a ",
+			changed: true,
+		},
+		{
+			name:    "comment marker inside block comment is skipped",
+			input:   "a/* -- */b\nc",
+			want:    "ab\nc",
+			changed: true,
+		},
+		{
 			name:    "double dash",
 			input:   "hello -- rest",
 			want:    "hello ",
@@ -64,6 +100,36 @@ func TestRemoveComments(t *testing.T) {
 			name:    "hash comment",
 			input:   "hello # rest",
 			want:    "hello ",
+			changed: true,
+		},
+		{
+			name:    "two c-style comments in a row",
+			input:   "1 UNION/**//**/SELECT x",
+			want:    "1 UNIONSELECT x",
+			changed: true,
+		},
+		{
+			name:    "hash inside a second comment",
+			input:   "a/**//*#*/b",
+			want:    "ab",
+			changed: true,
+		},
+		{
+			name:    "two html comments in a row",
+			input:   "a<!--x--><!--y-->b",
+			want:    "ab",
+			changed: true,
+		},
+		{
+			name:    "hash comment right after a comment",
+			input:   "a/*x*/# rest",
+			want:    "a",
+			changed: true,
+		},
+		{
+			name:    "comment at the end",
+			input:   "a/**/",
+			want:    "a",
 			changed: true,
 		},
 		{

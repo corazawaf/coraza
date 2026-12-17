@@ -5,6 +5,7 @@ package auditlog
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -70,6 +71,54 @@ func TestLegacyFormatter(t *testing.T) {
 	}
 	if legacyAl.AuditData.Messages[0] != "some message" {
 		t.Errorf("failed to match legacy formatter, \ngot: %s\nexpected: %s", legacyAl.AuditData.Messages[0], "some message")
+	}
+}
+
+func TestLegacyFormatterErrorMessages(t *testing.T) {
+	tests := []struct {
+		name         string
+		msgs         []plugintypes.AuditLogMessage
+		wantMessages []string
+		wantErrors   []string
+	}{
+		{
+			name:         "error line only",
+			msgs:         []plugintypes.AuditLogMessage{&Message{ErrorMessage_: "error line"}},
+			wantMessages: nil,
+			wantErrors:   []string{"error line"},
+		},
+		{
+			name:         "message and error line",
+			msgs:         []plugintypes.AuditLogMessage{&Message{Message_: "msg", ErrorMessage_: "error line"}},
+			wantMessages: []string{"msg"},
+			wantErrors:   []string{"error line"},
+		},
+		{
+			name:         "message only",
+			msgs:         []plugintypes.AuditLogMessage{&Message{Message_: "msg"}},
+			wantMessages: []string{"msg"},
+			wantErrors:   nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			al := createAuditLog()
+			al.Messages_ = tc.msgs
+			data, err := (&legacyJSONFormatter{}).Format(al)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out logLegacy
+			if err := json.Unmarshal(data, &out); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(out.AuditData.Messages, tc.wantMessages) {
+				t.Errorf("messages: got %q, want %q", out.AuditData.Messages, tc.wantMessages)
+			}
+			if !reflect.DeepEqual(out.AuditData.ErrorMessages, tc.wantErrors) {
+				t.Errorf("error_messages: got %q, want %q", out.AuditData.ErrorMessages, tc.wantErrors)
+			}
+		})
 	}
 }
 

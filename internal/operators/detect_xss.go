@@ -37,8 +37,13 @@ func newDetectXSS(plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 	return &detectXSS{}, nil
 }
 
-func (o *detectXSS) Evaluate(_ plugintypes.TransactionState, value string) bool {
-	return libinjection.IsXSS(value)
+func (o *detectXSS) Evaluate(tx plugintypes.TransactionState, value string) bool {
+	if !libinjection.IsXSS(value) {
+		return false
+	}
+	// Store the flagged input in TX:0 under capture, as ModSecurity does.
+	tx.CaptureField(0, value)
+	return true
 }
 
 func init() {
