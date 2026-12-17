@@ -3062,7 +3062,7 @@ func TestProcessRequestBodyPopulatesRequestBodyVariables(t *testing.T) {
 			processorDirective: "RAW",
 			contentType:        "text/plain",
 			body:               rawPayload,
-			wantRequestBody:    "",
+			wantRequestBody:    rawPayload,
 			wantLength:         strconv.Itoa(len(rawPayload)),
 		},
 	}

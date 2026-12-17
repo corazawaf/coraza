@@ -1372,6 +1372,16 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, err
 	}
 
+	if tx.ForceRequestBodyVariable && tx.variables.reqbodyProcessor.Get() == "" {
+		tx.variables.reqbodyProcessor.Set("URLENCODED")
+	}
+
+	rbp := tx.variables.reqbodyProcessor.Get()
+	if tx.ForceRequestBodyVariable && rbp == "" {
+		rbp = "URLENCODED"
+		tx.variables.reqbodyProcessor.Set(rbp)
+	}
+
 	tx.variables.requestBodyLength.Set(strconv.FormatInt(tx.requestBodyBuffer.Size(), 10))
 
 	var procReader io.Reader = reader
@@ -1384,12 +1394,6 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		}
 		tx.variables.requestBody.Set(string(rawBytes))
 		procReader = bytes.NewReader(rawBytes)
-	}
-
-	rbp := tx.variables.reqbodyProcessor.Get()
-	if tx.ForceRequestBodyVariable && rbp == "" {
-		rbp = "URLENCODED"
-		tx.variables.reqbodyProcessor.Set(rbp)
 	}
 
 	rbp = strings.ToLower(rbp)
