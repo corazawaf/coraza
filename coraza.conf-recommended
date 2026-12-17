@@ -79,7 +79,7 @@ SecRequestBodyJsonDepthLimit 1024
 
 # Maximum number of arguments Coraza keeps from each source, counted
 # separately: the query string (ARGS_GET), the path (ARGS_PATH), and
-# urlencoded or JSON request bodies (ARGS_POST). JSON response bodies
+# urlencoded, multipart or JSON request bodies (ARGS_POST). JSON response bodies
 # (RESPONSE_ARGS) use the same limit.
 # Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set. A dropped
 # request-body argument also sets REQBODY_ERROR. Rules 200002, 200004 and

@@ -1971,8 +1971,8 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // Default: 1000
 // Syntax: SecArgumentsLimit [LIMIT]
 // ---
-// The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded or JSON request
-// bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
+// The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded, multipart or JSON
+// request bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
 // use the same limit. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
 // is set to 1, so a rule can reject the request (see rules 200004 and 200005 in
 // coraza.conf-recommended) or the parsed response (rule 200012). A dropped request body

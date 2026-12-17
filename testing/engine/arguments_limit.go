@@ -70,6 +70,35 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
+			Title: "multipart body over the limit is rejected by rule 200002",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/",
+							Method: "POST",
+							Headers: map[string]string{
+								"content-type": "multipart/form-data; boundary=B",
+							},
+							Data: "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n" +
+								"--B\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2\r\n" +
+								"--B\r\nContent-Disposition: form-data; name=\"c\"\r\n\r\n3\r\n--B--\r\n",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{200002},
+							NonTriggeredRules: []int{2},
+							LogContains:       `[data "MULTIPART: SecArgumentsLimit exceeded"]`,
+							Interruption: &profile.ExpectedInterruption{
+								RuleID: 200002,
+								Action: "deny",
+								Status: 400,
+							},
+						},
+					},
+				},
+			},
+		},
+		{
 			Title: "JSON body over the limit that also fails to parse reports both reasons",
 			Stages: []profile.Stage{
 				{
