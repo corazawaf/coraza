@@ -1378,7 +1378,9 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 	if tx.ForceRequestBodyVariable {
 		rawBytes, err := io.ReadAll(reader)
 		if err != nil {
-			return nil, err
+			tx.debugLogger.Error().Err(err).Msg("Failed to read request body")
+			tx.generateRequestBodyError(err)
+			return evalAndReturn()
 		}
 		tx.variables.requestBody.Set(string(rawBytes))
 		procReader = bytes.NewReader(rawBytes)

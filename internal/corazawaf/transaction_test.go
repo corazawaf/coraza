@@ -3053,7 +3053,7 @@ func TestProcessRequestBodyPopulatesRequestBodyVariables(t *testing.T) {
 			processorDirective: "URLENCODED",
 			contentType:        "application/x-www-form-urlencoded",
 			body:               formPayload,
-			wantRequestBody:    "",
+			wantRequestBody:    formPayload,
 			wantLength:         strconv.Itoa(len(formPayload)),
 		},
 		{

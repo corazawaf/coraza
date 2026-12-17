@@ -22,7 +22,10 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 		return err
 	}
 
-	pairs, truncated := urlutil.ParseQueryOrdered(buf.String(), '&', options.ArgumentLimit)
+	body := buf.String()
+	v.RequestBody().(*collections.Single).Set(body)
+
+	pairs, truncated := urlutil.ParseQueryOrdered(body, '&', options.ArgumentLimit)
 	argsCol := v.ArgsPost()
 
 	for _, kv := range pairs {
