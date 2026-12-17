@@ -15,7 +15,8 @@ import (
 
 // Description:
 // Performs IPv4/IPv6 address matching like @ipMatch but loads IP addresses from file(s).
-// Supports CIDR notation. Lines starting with # are treated as comments and empty lines are ignored.
+// Supports CIDR notation. Text after # on a line is a comment and empty lines are ignored.
+// A line that is not an address or CIDR block makes the rule fail to load.
 // Also available as @ipMatchF (shorthand alias).
 //
 // Arguments:
@@ -42,17 +43,19 @@ func newIPMatchFromFile(options plugintypes.OperatorOptions) (plugintypes.Operat
 
 	dataParsed := strings.Builder{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
 	for sc.Scan() {
-		l := sc.Text()
+		// Text after # is a comment.
+		l, _, _ := strings.Cut(sc.Text(), "#")
 		l = strings.TrimSpace(l)
 		if len(l) == 0 {
 			continue
 		}
-		if l[0] == '#' {
-			continue
-		}
 		dataParsed.WriteString(",")
 		dataParsed.WriteString(l)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 
 	opts := plugintypes.OperatorOptions{

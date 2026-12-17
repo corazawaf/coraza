@@ -6,8 +6,6 @@
 package operators
 
 import (
-	"strings"
-
 	"github.com/corazawaf/coraza/v3/experimental/plugins/macro"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -48,8 +46,8 @@ func newStrmatch(options plugintypes.OperatorOptions) (plugintypes.Operator, err
 }
 
 func (o *strmatch) Evaluate(tx plugintypes.TransactionState, value string) bool {
-	data := o.data.Expand(tx)
-	return strings.Contains(value, data)
+	data, ok := expandFitting(o.data, tx, len(value), false)
+	return ok && containsLinear(value, data)
 }
 
 func init() {

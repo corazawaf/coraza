@@ -117,6 +117,23 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
+			Title: "ruleRemoveTargetById regex key dot matches a line feed",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "GET",
+							URI:    "/api/dotall?k%0Al=attack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{380},
+							NonTriggeredRules: []int{381},
+						},
+					},
+				},
+			},
+		},
+		{
 			Title: "ruleRemoveTargetById regex key (POST JSON body)",
 			Stages: []profile.Stage{
 				{
@@ -415,6 +432,11 @@ SecRule ARGS_GET "@rx attack" "id:301,phase:1,log"
 # name trims to "" must still reach rule 371.
 SecRule REQUEST_URI "@beginsWith /api/cookie-test" "id:370,phase:1,pass,log,ctl:ruleRemoveTargetById=371;REQUEST_COOKIES:/^__utm/"
 SecRule REQUEST_COOKIES "@rx attack" "id:371,phase:1,log"
+
+# ruleRemoveTargetById regex key test (line feed): the dot matches a line feed in
+# the name, as in a rule's own regex selector.
+SecRule REQUEST_URI "@beginsWith /api/dotall" "id:380,phase:1,pass,log,ctl:ruleRemoveTargetById=381;ARGS_GET:/^k.l$/"
+SecRule ARGS_GET "@rx attack" "id:381,phase:1,log"
 
 # ruleRemoveTargetById regex key test (POST JSON body):
 # Rule 310 activates JSON body processor for application/json requests.

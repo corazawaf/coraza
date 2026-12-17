@@ -16,6 +16,7 @@ var (
 	_ directive = directiveSecRequestBodyJsonDepthLimit
 	_ directive = directiveSecResponseBodyJsonDepthLimit
 	_ directive = directiveSecRuleEngine
+	_ directive = directiveSecRuleScript
 	_ directive = directiveSecWebAppID
 	_ directive = directiveSecServerSignature
 	_ directive = directiveSecRuleRemoveByTag
@@ -64,6 +65,7 @@ var (
 	_ directive = directiveSecRuleUpdateTargetByID
 	_ directive = directiveSecRuleUpdateActionByID
 	_ directive = directiveSecRuleUpdateTargetByTag
+	_ directive = directiveSecRuleUpdateTargetByMsg
 	_ directive = directiveSecIgnoreRuleCompilationErrors
 	_ directive = directiveSecDataset
 	_ directive = directiveSecArgumentsLimit
@@ -81,6 +83,7 @@ var directivesMap = map[string]directive{
 	"secrequestbodyjsondepthlimit":   directiveSecRequestBodyJsonDepthLimit,
 	"secresponsebodyjsondepthlimit":  directiveSecResponseBodyJsonDepthLimit,
 	"secruleengine":                  directiveSecRuleEngine,
+	"secrulescript":                  directiveSecRuleScript,
 	"secwebappid":                    directiveSecWebAppID,
 	"secserversignature":             directiveSecServerSignature,
 	"secruleremovebytag":             directiveSecRuleRemoveByTag,
@@ -129,17 +132,16 @@ var directivesMap = map[string]directive{
 	"secruleupdatetargetbyid":        directiveSecRuleUpdateTargetByID,
 	"secruleupdateactionbyid":        directiveSecRuleUpdateActionByID,
 	"secruleupdatetargetbytag":       directiveSecRuleUpdateTargetByTag,
+	"secruleupdatetargetbymsg":       directiveSecRuleUpdateTargetByMsg,
 	"secignorerulecompilationerrors": directiveSecIgnoreRuleCompilationErrors,
 	"secdataset":                     directiveSecDataset,
 	"secargumentslimit":              directiveSecArgumentsLimit,
 	"secrxprefilter":                 directiveSecRxPreFilter,
 
 	// Unsupported directives
-	"secargumentseparator":     directiveUnsupported,
-	"seccookieformat":          directiveUnsupported,
-	"secruleupdatetargetbymsg": directiveUnsupported,
-	"secrulescript":            directiveUnsupported,
-	"secruleperftime":          directiveUnsupported,
-	"secunicodemap":            directiveUnsupported,
-	"sectmpdir":                directiveUnsupported,
+	"secargumentseparator": directiveUnsupported,
+	"seccookieformat":      directiveUnsupported,
+	"secruleperftime":      directiveUnsupported,
+	"secunicodemap":        directiveUnsupported,
+	"sectmpdir":            directiveUnsupported,
 }

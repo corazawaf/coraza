@@ -227,6 +227,36 @@ func Test_syslogWriter_Write(t *testing.T) {
 			},
 		},
 		{
+			name: "MultiLineRecord",
+			fields: fields{
+				formatter: linesFormatter("a\n<34>b\nc\n"),
+			},
+			args: args{
+				al: &Log{},
+			},
+			want: want{
+				priority: syslog.LOG_INFO,
+				message:  "a#012<34>b#012c",
+			},
+		},
+		{
+			name: "MultiLineRecordInterrupted",
+			fields: fields{
+				formatter: linesFormatter("a\r\n<34>b\x00c\r\n"),
+			},
+			args: args{
+				al: &Log{
+					Transaction_: Transaction{
+						IsInterrupted_: true,
+					},
+				},
+			},
+			want: want{
+				priority: syslog.LOG_ERR,
+				message:  "a#015#012<34>b#000c",
+			},
+		},
+		{
 			name: "FailureDefault",
 			fields: fields{
 				formatter: new(noopFormatter),
@@ -312,6 +342,12 @@ func (s *syslogDialerStub) Lock() {
 	s.dialed = false
 	s.Mutex.Lock()
 }
+
+// linesFormatter returns a fixed payload.
+type linesFormatter string
+
+func (f linesFormatter) Format(plugintypes.AuditLog) ([]byte, error) { return []byte(f), nil }
+func (linesFormatter) MIME() string                                  { return "" }
 
 type syslogMock func(syslog.Priority, string) error
 

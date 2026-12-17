@@ -76,6 +76,12 @@ func (legacyJSONFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 			Producer:   producers,
 			EngineMode: al.Transaction().Producer().RuleEngine(),
 		}
+		if ids, ok := al.Transaction().Producer().(producerWithIDs); ok {
+			al2.AuditData.SensorID = ids.SensorID()
+			if id := ids.WebAppID(); id != "" {
+				al2.AuditData.WebAppInfo = &logLegacyWebApp{ID: id}
+			}
+		}
 	}
 
 	if len(al.Messages()) > 0 {
@@ -83,7 +89,13 @@ func (legacyJSONFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 			al2.AuditData = &logLegacyData{}
 		}
 		for _, m := range al.Messages() {
-			al2.AuditData.Messages = append(al2.AuditData.Messages, m.Message())
+			if msg := m.Message(); msg != "" {
+				al2.AuditData.Messages = append(al2.AuditData.Messages, msg)
+			}
+			// Entries from part H without K carry only the error log line.
+			if e, ok := m.(auditLogWithErrMesg); ok && e.ErrorMessage() != "" {
+				al2.AuditData.ErrorMessages = append(al2.AuditData.ErrorMessages, e.ErrorMessage())
+			}
 		}
 	}
 

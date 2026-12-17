@@ -4,7 +4,9 @@
 package operators
 
 import (
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
@@ -137,4 +139,19 @@ func BenchmarkPmShortInput(b *testing.B) {
 			p.Evaluate(tx, "select * from users where 1=1")
 		}
 	})
+}
+
+func TestPmFromFileLongLine(t *testing.T) {
+	data := "first\n" + strings.Repeat("x", 70000) + "\nlast\n"
+	pmf, err := newPMFromFile(plugintypes.OperatorOptions{
+		Arguments: "list.data",
+		Path:      []string{"."},
+		Root:      fstest.MapFS{"list.data": {Data: []byte(data)}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !pmf.Evaluate(corazawaf.NewWAF().NewTransaction(), "the last word") {
+		t.Error("entry after a long line was not loaded")
+	}
 }

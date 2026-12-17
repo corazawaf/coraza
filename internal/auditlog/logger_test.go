@@ -6,6 +6,7 @@
 package auditlog
 
 import (
+	"io/fs"
 	"reflect"
 	"testing"
 
@@ -20,6 +21,25 @@ func TestDefaultWriters(t *testing.T) {
 		} else if w == nil {
 			t.Errorf("invalid %s writer", writer)
 		}
+	}
+}
+
+func TestNewConfigDefaultModes(t *testing.T) {
+	cfg := NewConfig()
+	tests := []struct {
+		name string
+		got  fs.FileMode
+		want fs.FileMode
+	}{
+		{"file mode", cfg.FileMode, 0600},
+		{"dir mode", cfg.DirMode, 0700},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Errorf("got %o, want %o", tc.got, tc.want)
+			}
+		})
 	}
 }
 
