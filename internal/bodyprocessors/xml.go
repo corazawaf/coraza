@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/collections"
 )
@@ -24,26 +25,39 @@ type xmlBodyProcessor struct {
 var errNotXMLDocument = errors.New("body is not an XML document")
 
 func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
-	// Only a body cut by SecRequestBodyLimit under ProcessPartial
-	// (INBOUND_DATA_ERROR=1) may end before the document does.
-	values, contents, truncated, err := readXMLCut(reader, options.RequestBodyRecursionLimit, options.ArgumentLimit, v.InboundDataError().Get() == "1")
+	cutByLimit := false
+	if ide := v.InboundDataError(); ide != nil {
+		cutByLimit = ide.Get() == "1"
+	}
+	return processXML(reader, v, options.RequestBodyRecursionLimit, options.ArgumentLimit, cutByLimit, v.RequestXML())
+}
+
+func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
+	cutByLimit := false
+	if ode := v.OutboundDataError(); ode != nil {
+		cutByLimit = ode.Get() == "1"
+	}
+	return processXML(reader, v, options.ResponseBodyRecursionLimit, options.ArgumentLimit, cutByLimit, v.ResponseXML())
+}
+
+func processXML(reader io.Reader, v plugintypes.TransactionVariables, maxDepth, limit int, cutByLimit bool, col collection.Map) error {
+	// Only a body cut by SecRequestBodyLimit/SecResponseBodyLimit under ProcessPartial
+	// (INBOUND_DATA_ERROR=1 / OUTBOUND_DATA_ERROR=1) may end before the document does.
+	values, contents, truncated, err := readXMLCut(reader, maxDepth, limit, cutByLimit)
 	if err != nil && !errors.Is(err, errNotXMLDocument) {
 		return err
 	}
 	// A body that is not an XML document keeps what was read, as invalid JSON does.
-	col := v.RequestXML()
 	col.Set("//@*", values)
 	col.Set("/*", contents)
 	if truncated {
 		// The values past the limit were dropped, as arguments of the other body
 		// processors are; the transaction turns this into REQBODY_ERROR too.
-		v.ArgumentsLimitReached().(*collections.Single).Set("1")
+		if alr := v.ArgumentsLimitReached(); alr != nil {
+			alr.(*collections.Single).Set("1")
+		}
 	}
 	return err
-}
-
-func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
-	return nil
 }
 
 // readXML returns the attribute values as encoding/xml reads them and, when a value holds
