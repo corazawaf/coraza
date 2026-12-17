@@ -168,8 +168,9 @@ func TestMultipartQuotedPrintableFileStoredDecoded(t *testing.T) {
 		"--a--\r\n"
 	v := corazawaf.NewTransactionVariables()
 	if err := multipartProcessor(t).ProcessRequest(strings.NewReader(payload), v, plugintypes.BodyProcessorOptions{
-		Mime:        "multipart/form-data; boundary=a",
-		StoragePath: t.TempDir(),
+		Mime:              "multipart/form-data; boundary=a",
+		StoragePath:       t.TempDir(),
+		SaveUploadedFiles: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1066,7 +1067,7 @@ func TestMultipartSaveUploadedFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if names := v.FilesTmpNames().(*collections.Map).Get(""); len(names) != 0 {
+		if names := v.FilesTmpNames().FindAll(); len(names) != 0 {
 			t.Fatalf("expected FILES_TMPNAMES to be empty, got %v", names)
 		}
 		entries, err := os.ReadDir(storageDir)
@@ -1076,8 +1077,8 @@ func TestMultipartSaveUploadedFiles(t *testing.T) {
 		if len(entries) != 0 {
 			t.Fatalf("expected no temp files in %s, got %d", storageDir, len(entries))
 		}
-		if got := v.Files().(*collections.Map).Get(""); len(got) != 1 || got[0] != "test.txt" {
-			t.Fatalf("expected FILES=[test.txt], got %v", got)
+		if got := v.Files().(*collections.Map).Get("upload"); len(got) != 1 || got[0] != "test.txt" {
+			t.Fatalf("expected FILES:upload=[test.txt], got %v", got)
 		}
 		if got := v.FilesCombinedSize().Get(); got != "15" {
 			t.Fatalf("expected FILES_COMBINED_SIZE=15, got %q", got)
@@ -1096,7 +1097,7 @@ func TestMultipartSaveUploadedFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			names := v.FilesTmpNames().(*collections.Map).Get("")
+			names := v.FilesTmpNames().(*collections.Map).Get("upload")
 			if len(names) != 1 {
 				t.Fatalf("expected 1 entry in FILES_TMPNAMES, got %v", names)
 			}

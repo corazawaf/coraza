@@ -2694,7 +2694,7 @@ func TestTmpSaveUploadedFiles(t *testing.T) {
 		if logMatched {
 			tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: true})
 		}
-		tmpNames := append([]string(nil), tx.Variables().FilesTmpNames().(*collections.Map).Get("")...)
+		tmpNames := append([]string(nil), tx.Variables().FilesTmpNames().(*collections.Map).Get("file")...)
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
 		}
