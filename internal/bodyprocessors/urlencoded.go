@@ -24,8 +24,7 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 
 	pairs, truncated := urlutil.ParseQueryOrdered(buf.String(), '&', options.ArgumentLimit)
 	argsCol := v.ArgsPost()
-	// Add, not Set: ARGS_POST folds key case, so "user" and "User" share an
-	// entry and a Set would discard the other's values.
+
 	for _, kv := range pairs {
 		argsCol.Add(kv.Key, kv.Value)
 		addPHPAlias(argsCol, kv.Key, kv.Value)
