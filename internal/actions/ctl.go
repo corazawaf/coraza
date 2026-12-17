@@ -434,6 +434,7 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 		if len(rxPattern) == 0 {
 			return ctlUnknown, "", 0, "", nil, errors.New("empty regex pattern in ctl collection key")
 		}
+		rxPattern = utils.PCRESpaceClasses(rxPattern)
 		rxPattern = corazawaf.FoldKeyRegex(collection, rxPattern)
 		// As in a rule's own regex selector, the dot matches a line feed in a name too.
 		rxPattern = "(?s)" + rxPattern
