@@ -1516,6 +1516,7 @@ func directiveSecDebugLogLevel(options *DirectiveOptions) error {
 // This directive will append variables to the specified rule with the targets provided in the second parameter.
 // The rule ID can be single IDs or ranges of IDs. The targets are separated by a pipe character.
 // An ID that matches no rule is skipped with a warning, and a range may match no rules.
+// ModSecurity's replacement-target form, with a second target argument, is rejected.
 //
 // Example:
 // ```seclang
@@ -1526,14 +1527,14 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 		return errEmptyOptions
 	}
 
-	idsOrRanges := strings.Fields(options.Opts)
-	length := len(idsOrRanges)
-	if length < 2 {
+	idsOrRanges, variables, err := splitUpdateTargetArguments(options.Opts)
+	if err != nil {
+		return err
+	}
+	if len(idsOrRanges) == 0 {
 		return errors.New("syntax error: SecRuleUpdateTargetById id \"VARIABLES\"")
 	}
-	// The last element is expected to be the variable(s)
-	variables := idsOrRanges[length-1]
-	for _, idOrRange := range idsOrRanges[:length-1] {
+	for _, idOrRange := range idsOrRanges {
 		if idx := strings.Index(idOrRange, "-"); idx == -1 {
 			id, err := strconv.Atoi(idOrRange)
 			if err != nil {
@@ -1588,6 +1589,42 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 	return nil
 }
 
+var errUpdateTargetReplacement = errors.New("SecRuleUpdateTargetById: the replacement-target form (a second target argument) is not supported")
+
+// splitUpdateTargetArguments splits the options of SecRuleUpdateTargetById into its ids and ranges
+// and its target list. A target list in double quotes is one argument, blanks inside it included,
+// as the action list of SecRuleUpdateActionById. ModSecurity's replacement-target form, a second
+// target argument after the list, is rejected rather than half applied.
+func splitUpdateTargetArguments(opts string) ([]string, string, error) {
+	var ids []string
+	var variables string
+	if q := strings.IndexByte(opts, '"'); q > 0 && (opts[q-1] == ' ' || opts[q-1] == '\t') {
+		ids = strings.Fields(opts[:q])
+		variables = strings.TrimSpace(opts[q:])
+		if list, after, err := cutQuotedString(variables); err == nil {
+			if strings.TrimSpace(after) != "" {
+				return nil, "", errUpdateTargetReplacement
+			}
+			variables = list
+		}
+	} else {
+		ids = strings.Fields(opts)
+		if len(ids) > 0 {
+			// The last element is expected to be the variable(s)
+			variables = ids[len(ids)-1]
+			ids = ids[:len(ids)-1]
+		}
+	}
+	// An id or range starts with a digit, or with '-' (rejected later as a negative id).
+	// Anything else just before the target list is a target: the replacement-target form.
+	if n := len(ids); n > 0 {
+		if c := ids[n-1][0]; c != '-' && (c < '0' || c > '9') {
+			return nil, "", errUpdateTargetReplacement
+		}
+	}
+	return ids, variables, nil
+}
+
 // removeArgumentQuotes trims double quotes and removes a matched pair of single quotes.
 func removeArgumentQuotes(arg string) string {
 	return utils.MaybeRemoveQuotes(strings.Trim(arg, "\""))
@@ -1606,7 +1643,7 @@ func updateTargetBySingleID(id int, variables string, options *DirectiveOptions)
 			},
 			defaultActions: map[types.RulePhase][]ruleAction{},
 		}
-		if err := rp.ParseVariables(strings.Trim(variables, "\"")); err != nil {
+		if err := rp.ParseVariables(removeArgumentQuotes(variables)); err != nil {
 			return err
 		}
 		options.WAF.Logger.Warn().Int("rule_id", id).Msg("SecRuleUpdateTargetById: rule not found, skipping")

@@ -200,6 +200,7 @@ func TestSecRuleUpdateActionByID(t *testing.T) {
 
 }
 
+// Not a profile: the warning is logged at load, and a profile's LogContains reads only matched rules' error logs.
 func TestSecRuleUpdateByIDSkipsMissingID(t *testing.T) {
 	// A missing id is skipped with a warning, wherever it is in the list, and the other ids are still looked up.
 	for directive, arg := range map[string]string{
@@ -249,6 +250,15 @@ func TestSecRuleUpdateTargetByID(t *testing.T) {
 		t.Error(err)
 	}
 
+	// ModSecurity's replacement-target form is rejected at load with a plain error, quoted or not.
+	for _, opts := range []string{`181 "REQUEST_COOKIES" "ARGS"`, `181 REQUEST_COOKIES ARGS`} {
+		t.Run(opts, func(t *testing.T) {
+			err := directiveSecRuleUpdateTargetByID(&DirectiveOptions{WAF: waf, Opts: opts})
+			if err == nil || !strings.Contains(err.Error(), "replacement-target form") {
+				t.Errorf("expected the replacement-target form to be rejected, got %v", err)
+			}
+		})
+	}
 }
 
 func TestInvalidBooleanForDirectives(t *testing.T) {
@@ -446,6 +456,10 @@ func TestDirectives(t *testing.T) {
 			{"1 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
 			{"1 \"ARGS:/(/\"", expectErrorOnDirective},
 			{"1-1 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
+			{"1 'ARGS:wp_post'", expectNoErrorOnDirective},
+			// a quoted target list is one argument, blanks inside it included; a second target argument is rejected
+			{"1 \"ARGS:wp_post|REQUEST_HEADERS:/user agent/\"", expectNoErrorOnDirective},
+			{"1002 \"REQUEST_COOKIES\" \"ARGS\"", expectErrorOnDirective},
 			{"1 2 3-4 \"ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"1 \"REQUEST_BODY|ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"1 2 3-4 \"ARGS:wp_post|RESPONSE_HEADERS\"", expectNoErrorOnDirective},
