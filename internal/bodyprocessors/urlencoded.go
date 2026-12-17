@@ -22,7 +22,7 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 		return err
 	}
 
-	values, truncated := urlutil.ParseQuery(buf.String(), '&', options.ArgumentLimit)
+	pairs, truncated := urlutil.ParseQueryOrdered(buf.String(), '&', options.ArgumentLimit)
 	argsCol := v.ArgsPost()
 	// Add, not Set: ARGS_POST folds key case, so "user" and "User" share an
 	// entry and a Set would discard the other's values.
