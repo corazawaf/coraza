@@ -1347,6 +1347,12 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, nil
 	}
 
+	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n")+len("\n\n")) + tx.requestBodyBuffer.length
+	for _, h := range tx.variables.requestHeaders.FindAll() {
+		fullRequestLength += int64(len(h.Key()) + len(": ") + len(h.Value()) + len("\n"))
+	}
+	tx.variables.fullRequestLength.Set(strconv.FormatInt(fullRequestLength, 10))
+
 	evalAndReturn := func() (*types.Interruption, error) {
 		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
 		return tx.interruption, nil
