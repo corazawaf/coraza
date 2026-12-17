@@ -187,8 +187,9 @@ func ParseAuditLogParts(opts string) (AuditLogParts, error) {
 
 	// Validate the middle parts (everything between A and Z)
 	middleParts := opts[1 : len(opts)-1]
-	for _, p := range middleParts {
-		if !slices.Contains(orderedAuditLogParts, AuditLogPart(p)) {
+	// Compare bytes: converting a multi-byte rune to AuditLogPart would keep only its low byte
+	for i := 0; i < len(middleParts); i++ {
+		if !slices.Contains(orderedAuditLogParts, AuditLogPart(middleParts[i])) {
 			return AuditLogParts(""), fmt.Errorf("invalid audit log parts %q", opts)
 		}
 	}

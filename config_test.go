@@ -61,6 +61,25 @@ func TestConfigRulesImmutable(t *testing.T) {
 	}
 }
 
+func TestConfigResponseBodyMimeTypesImmutable(t *testing.T) {
+	// One spare slot, so each append below writes into the same backing array.
+	common := make([]string, 1, 2)
+	common[0] = "text/html"
+
+	w1, err := NewWAF(NewWAFConfig().WithResponseBodyMimeTypes(append(common, "application/json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewWAF(NewWAFConfig().WithResponseBodyMimeTypes(append(common, "text/csv"))); err != nil {
+		t.Fatal(err)
+	}
+
+	got := w1.(wafWrapper).waf.ResponseBodyMimeTypes
+	if len(got) != 2 || got[0] != "text/html" || got[1] != "application/json" {
+		t.Errorf("waf1: response mime types changed by a later config: %v", got)
+	}
+}
+
 func TestConfigSetters(t *testing.T) {
 	changed := false
 	c := func(_ types.MatchedRule) {

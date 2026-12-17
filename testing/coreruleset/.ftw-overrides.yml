@@ -52,10 +52,10 @@ test_overrides:
       status: 505
   - rule_id: 920290
     test_ids: [1]
-    reason: "TODO"
+    reason: "Apache answers an empty Host header with 400 before CRS runs; Coraza passes it to the rules, so 920290 matches"
     output:
       log:
-        expect_ids: [920280] # TODO: understand why 920280 (Missing Host Header) is triggered and not 920290 (Empty Host header). See what go-ftw sends.
+        expect_ids: [920290]
   - rule_id: 920290
     test_ids: [4]
     reason: "TODO"

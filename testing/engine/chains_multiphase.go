@@ -464,3 +464,42 @@ SecRule REQUEST_URI "@rx ^/" "id:1,phase:2,deny,status:403,chain"
 	SecRule REQUEST_BODY "@rx ^$"
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Description: "A chain starter on a request variable still lets a later chained target (RESPONSE_BODY) be inspected",
+		Enabled:     true,
+		Name:        "chains_multiphase_late_target.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "marker_in_response_body",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/export/salaries.txt",
+						},
+						Output: profile.ExpectedOutput{
+							Headers:        map[string]string{"content-type": "text/plain"},
+							Data:           "salaries 2026, INTERNAL-ONLY",
+							TriggeredRules: []int{1000},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 1000,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecResponseBodyAccess On
+SecResponseBodyMimeType text/plain
+
+SecRule REQUEST_FILENAME "@beginsWith /export/" "id:1000, phase:4, deny, status:403, log, chain"
+	SecRule RESPONSE_HEADERS|RESPONSE_BODY "@contains INTERNAL-ONLY" "t:none"
+`,
+})
