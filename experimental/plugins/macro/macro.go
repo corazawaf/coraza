@@ -10,6 +10,7 @@ import (
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/corazawaf/coraza/v3/types"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
@@ -65,28 +66,79 @@ func (m *macro) Expand(tx plugintypes.TransactionState) string {
 	return res.String()
 }
 
+// firstGetter is implemented by collections that can return one value without copying all of them.
+type firstGetter interface {
+	GetFirst(key string) (string, bool)
+}
+
 func expandToken(tx plugintypes.TransactionState, token macroToken) string {
-	if token.variable == variables.Unknown {
-		return token.text
-	}
-	switch col := tx.Collection(token.variable).(type) {
-	case collection.Keyed:
-		if c := col.Get(token.key); len(c) > 0 {
-			return c[0]
-		}
-	case collection.Single:
-		return col.Get()
-	case nil:
-		// The transaction has no collection for this variable (e.g. JSON)
-	default:
-		if c := col.FindAll(); len(c) > 0 {
-			return c[0].Value()
-		}
+	if v, ok := lookupToken(tx, token); ok {
+		return v
 	}
 
 	// An unset variable expands to the empty string, as in ModSecurity v2 and v3
 	tx.DebugLogger().Debug().Str("variable", token.variable.Name()).Str("key", token.key).Msg("key not found in collection, expanding to the empty string")
 	return ""
+}
+
+// lookupToken returns the value of a token, and false if its key is not found.
+func lookupToken(tx plugintypes.TransactionState, token macroToken) (string, bool) {
+	if token.variable == variables.Unknown {
+		return token.text, true
+	}
+	switch col := tx.Collection(token.variable).(type) {
+	case firstGetter:
+		if v, ok := col.GetFirst(token.key); ok {
+			return v, true
+		}
+		// No key given and no first value: fall back to the first member, if any.
+		if token.key == "" {
+			return firstMember(col)
+		}
+	case collection.Keyed:
+		if c := col.Get(token.key); len(c) > 0 {
+			return c[0], true
+		}
+		// No key given: use the first member of the collection.
+		if token.key == "" {
+			return firstMember(col)
+		}
+	case collection.Single:
+		return col.Get(), true
+	case nil:
+		// The transaction has no collection for this variable (e.g. JSON)
+	default:
+		if c := col.FindAll(); len(c) > 0 {
+			return c[0].Value(), true
+		}
+	}
+	return "", false
+}
+
+// firstMember returns the first value of col. It avoids FindAll, which copies
+// every member, when the collection can give its first value directly.
+func firstMember(col any) (string, bool) {
+	switch c := col.(type) {
+	case interface{ First() (string, bool) }:
+		return c.First()
+	case interface{ FindAll() []types.MatchData }:
+		if all := c.FindAll(); len(all) > 0 {
+			return all[0].Value(), true
+		}
+	}
+	return "", false
+}
+
+// ExpandedLen returns len(m.Expand(tx)) without building the string.
+func (m *macro) ExpandedLen(tx plugintypes.TransactionState) int {
+	n := 0
+	for _, token := range m.tokens {
+		// An unset variable expands to the empty string and adds nothing.
+		if v, ok := lookupToken(tx, token); ok {
+			n += len(v)
+		}
+	}
+	return n
 }
 
 // compile is used to parse the input and generate the corresponding token
@@ -108,7 +160,8 @@ func (m *macro) compile(input string) error {
 	for i := 0; i < l; i++ {
 		c := input[i]
 
-		if c == '%' && i+1 < l && input[i+1] == '{' {
+		// A macro starts at "%{" followed by more input; a trailing "%{" is text.
+		if !isMacro && c == '%' && i+2 < l && input[i+1] == '{' {
 			if currentToken.Len() > 0 {
 				m.tokens = append(m.tokens, macroToken{
 					text:     currentToken.String(),
@@ -128,6 +181,7 @@ func (m *macro) compile(input string) error {
 				if input[i-1] == '.' {
 					return fmt.Errorf("empty variable name")
 				}
+				// The key keeps its case; each collection folds it or not.
 				varName, key, _ := strings.Cut(currentToken.String(), ".")
 				v, err := variables.Parse(varName)
 				if err != nil {
@@ -136,7 +190,7 @@ func (m *macro) compile(input string) error {
 				m.tokens = append(m.tokens, macroToken{
 					text:     currentToken.String(),
 					variable: v,
-					key:      strings.ToLower(key),
+					key:      key,
 				})
 				currentToken.Reset()
 				continue
@@ -176,8 +230,12 @@ func (m *macro) String() string {
 	return m.original
 }
 
-// IsExpandable return true if there are macro expanadable tokens
-// TODO(jcchavezs): this is used only in a commented out section
+// IsExpandable returns true if the macro has at least one variable token.
 func (m *macro) IsExpandable() bool {
-	return len(m.tokens) > 1
+	for _, t := range m.tokens {
+		if t.variable != variables.Unknown {
+			return true
+		}
+	}
+	return false
 }

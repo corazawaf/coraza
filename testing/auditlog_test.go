@@ -557,3 +557,42 @@ func TestAuditLogRelevantOnlyDetectionOnly(t *testing.T) {
 		t.Errorf("Expected audit log to contain %q, got %q", expected, alWithErrMsg.ErrorMessage())
 	}
 }
+
+func TestAuditLogRecordCarriesSeverityAndHTTPVersion(t *testing.T) {
+	waf := corazawaf.NewWAF()
+	parser := seclang.NewParser(waf)
+	if err := parser.FromString(`
+		SecRuleEngine DetectionOnly
+		SecAuditEngine On
+		SecAuditLogFormat json
+		SecAuditLogType serial
+		SecRule REQUEST_URI "@unconditionalMatch" "id:1,phase:1,pass,log,severity:'NOTICE'"
+	`); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
+		t.Fatal(err)
+	}
+	tx := waf.NewTransaction()
+	tx.ProcessURI("/some-url", "GET", "HTTP/1.1")
+	tx.ProcessRequestHeaders()
+	if _, err := file.Seek(0, 0); err != nil {
+		t.Error(err)
+	}
+	tx.ProcessLogging()
+	var al auditlog.Log
+	if err := json.NewDecoder(file).Decode(&al); err != nil {
+		t.Fatal(err)
+	}
+	if got := al.Transaction().HighestSeverity(); got != "5" {
+		t.Errorf("Expected highest severity 5, got %q", got)
+	}
+	if got := al.Transaction().Request().HTTPVersion(); got != "HTTP/1.1" {
+		t.Errorf("Expected HTTP/1.1 http version, got %q", got)
+	}
+}

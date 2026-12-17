@@ -156,3 +156,73 @@ func TestErrorLogMessagesSizesWithExtraRuleDetails(t *testing.T) {
 		t.Errorf("Expected \"%s\" in log string, got %s", extraDataLine, extraDataLine)
 	}
 }
+
+func TestLogsLimitExtraRuleDetails(t *testing.T) {
+	const total, limit = 100, 16
+	datas := make([]types.MatchData, total)
+	for i := range datas {
+		datas[i] = &MatchData{Variable_: variables.RequestURI, Key_: "k", Value_: "v", Message_: "m", Data_: "d"}
+	}
+	mr := &MatchedRule{Rule_: &RuleMetadata{ID_: 1}, MatchedDatas_: datas}
+
+	for name, logLine := range map[string]string{"error": mr.ErrorLog(), "audit": mr.AuditLog()} {
+		t.Run(name, func(t *testing.T) {
+			if got := strings.Count(logLine, "[data_match_"); name == "error" && got != limit {
+				t.Errorf("expected %d extra details, got %d", limit, got)
+			}
+			if got := strings.Count(logLine, "[id "); got > limit+1 {
+				t.Errorf("expected at most %d records, got %d", limit+1, got)
+			}
+			want := `[matches_omitted "83"]`
+			if !strings.HasSuffix(logLine, want) {
+				t.Errorf("expected suffix %s, got %.200s", want, logLine[max(0, len(logLine)-200):])
+			}
+		})
+	}
+}
+
+func TestErrorLogMessageIsSingleLine(t *testing.T) {
+	testCases := map[string]string{
+		"line breaks and fake fields": "HPP (user\n[client \"x\"] forged [id \"9\"]\n)",
+		"carriage return":             "a\r[client \"x\"] b",
+		"same line fake field":        "x [id \"9\"] y",
+		"ends with a quote":           "tail\"",
+	}
+	for name, msg := range testCases {
+		t.Run(name, func(t *testing.T) {
+			matchedRule := &MatchedRule{
+				ClientIPAddress_: "198.51.100.7",
+				Rule_:            &RuleMetadata{ID_: 1234},
+				MatchedDatas_: []types.MatchData{
+					&MatchData{Variable_: variables.RequestURI, Key_: "REQUEST_URI", Value_: "/", Message_: msg},
+				},
+			}
+			logLine := matchedRule.ErrorLog()
+			if strings.ContainsAny(logLine, "\r\n") {
+				t.Errorf("Expected a single line, got %q", logLine)
+			}
+			if n := strings.Count(logLine, "[client \""); n != 1 {
+				t.Errorf("Expected one [client \" field, got %d in %q", n, logLine)
+			}
+			// The id field is the genuine one only; the msg copies hold it escaped.
+			if n := strings.Count(logLine, "[id \""); n != 1 {
+				t.Errorf("Expected one [id \" field, got %d in %q", n, logLine)
+			}
+		})
+	}
+}
+
+// Not a profile: LogContains reads ErrorLog, which does not name the matched
+// variable. Under multiphase evaluation ARGS is split into ARGS_GET and
+// ARGS_POST, and the audit log line names the variable the rule used.
+func TestAuditLogNamesSplitVariableAsUsed(t *testing.T) {
+	matchedRule := &MatchedRule{
+		Rule_: &RuleMetadata{ID_: 1234, Operator_: "@rx"},
+		MatchedDatas_: []types.MatchData{
+			&MatchData{Variable_: variables.ArgsGet, NameAs_: variables.Args, Key_: "id", Value_: "1"},
+		},
+	}
+	if logLine := matchedRule.AuditLog(); !strings.Contains(logLine, " at ARGS:id.") {
+		t.Errorf("Expected the match at ARGS:id, got %q", logLine)
+	}
+}

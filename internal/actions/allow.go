@@ -71,3 +71,8 @@ var (
 	_ plugintypes.Action = (*allowFn)(nil)
 	_ ruleActionWrapper  = allow
 )
+
+// PhaseBound reports that the action acts only within the phase of its rule.
+func (a *allowFn) PhaseBound() bool {
+	return true
+}

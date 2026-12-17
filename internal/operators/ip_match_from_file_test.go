@@ -5,7 +5,9 @@ package operators
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/io"
@@ -38,5 +40,20 @@ func TestFromFile(t *testing.T) {
 				t.Errorf("Invalid result for single CIDR IpMatchFromFile")
 			}
 		})
+	}
+}
+
+func TestFromFileLongLine(t *testing.T) {
+	data := "# " + strings.Repeat("x", 70000) + "\n10.0.0.1\n"
+	ipm, err := newIPMatchFromFile(plugintypes.OperatorOptions{
+		Arguments: "list.dat",
+		Path:      []string{"."},
+		Root:      fstest.MapFS{"list.dat": {Data: []byte(data)}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !ipm.Evaluate(nil, "10.0.0.1") {
+		t.Error("entry after a long line was not loaded")
 	}
 }

@@ -186,3 +186,38 @@ SecRule REQUEST_URI "@streq /chain-no-starter" "id:1, phase:1, log, chain"
 SecRule HIGHEST_SEVERITY "@eq 255" "id:2, phase:1, log"
 `,
 })
+
+// RULE:severity holds the number, is absent without a severity action, and a chain keeps the starter's value.
+// The chain of a starter without an id lives in rulemetadata_idless.go.
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "contributor",
+		Description: "Test RULE:severity is numeric and unset when no severity action",
+		Enabled:     true,
+		Name:        "rulemetadata_rule_severity.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "rule_severity_numeric",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{1, 2, 3, 4, 5, 6},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecAction "id:1, log, severity:CRITICAL, setvar:tx.hits_severity_%{rule.severity}=+1"
+SecRule TX:hits_severity_2 "@eq 1" "id:2, log"
+SecRule RULE:severity "@streq 4" "id:3, log, severity:WARNING"
+SecRule REQUEST_METHOD "@unconditionalMatch" "id:4, log, severity:3, chain"
+  SecRule RULE:severity "@streq 3" "chain"
+    SecRule RULE:severity "@streq 3" "setvar:tx.chain_severity=%{rule.severity}"
+SecRule TX:chain_severity "@streq 3" "id:5, log"
+SecRule &RULE:severity "@eq 0" "id:6, log"
+`,
+})

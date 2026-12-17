@@ -25,10 +25,10 @@
       "input" : "/* TestCase */",
       "name" : "removeComments",
       "type" : "tfn",
-      "output" : "\\x00"
+      "output" : ""
    },
    {
-      "output" : "\\x00",
+      "output" : "",
       "ret" : 1,
       "type" : "tfn",
       "input" : "/*TestCase*/",
@@ -39,10 +39,10 @@
       "type" : "tfn",
       "name" : "removeComments",
       "ret" : 1,
-      "output" : "\\x00"
+      "output" : ""
    },
    {
-      "output" : "\\x00",
+      "output" : "",
       "ret" : 1,
       "name" : "removeComments",
       "input" : "/*TestCase */",
@@ -67,28 +67,28 @@
       "input" : "/* Test\\nCase */",
       "name" : "removeComments",
       "ret" : 1,
-      "output" : "\\x00"
+      "output" : ""
    },
    {
       "name" : "removeComments",
       "input" : "/* Test\r\nCase */",
       "type" : "tfn",
       "ret" : 1,
-      "output" : "\\x00"
+      "output" : ""
    },
    {
       "ret" : 1,
       "input" : "/* Test\nCase */",
       "type" : "tfn",
       "name" : "removeComments",
-      "output" : "\\x00"
+      "output" : ""
    },
    {
       "ret" : 1,
       "name" : "removeComments",
       "input" : "/* Test\rCase */",
       "type" : "tfn",
-      "output" : "\\x00"
+      "output" : ""
    },
    {
       "ret" : 1,

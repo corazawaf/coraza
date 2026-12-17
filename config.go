@@ -5,6 +5,7 @@ package coraza
 
 import (
 	"io/fs"
+	"slices"
 
 	"github.com/corazawaf/coraza/v3/debuglog"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -52,6 +53,7 @@ type WAFConfig interface {
 	WithResponseBodyLimit(limit int) WAFConfig
 
 	// WithResponseBodyMimeTypes sets the mime types of responses that will be processed.
+	// Default: text/plain and text/html.
 	WithResponseBodyMimeTypes(mimeTypes []string) WAFConfig
 
 	// WithDebugLogger configures a debug logger.
@@ -197,7 +199,8 @@ func (c *wafConfig) WithResponseBodyLimit(limit int) WAFConfig {
 
 func (c *wafConfig) WithResponseBodyMimeTypes(mimeTypes []string) WAFConfig {
 	ret := c.clone()
-	ret.responseBodyMimeTypes = mimeTypes
+	// The slice belongs to the caller, who may reuse its backing array.
+	ret.responseBodyMimeTypes = slices.Clone(mimeTypes)
 	return ret
 }
 
