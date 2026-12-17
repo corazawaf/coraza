@@ -14,7 +14,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/corazawaf/coraza/v3/internal/collections"
 )
 
 type xmlBodyProcessor struct {
@@ -23,51 +25,72 @@ type xmlBodyProcessor struct {
 var errNotXMLDocument = errors.New("body is not an XML document")
 
 func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
-	// Only a body cut by SecRequestBodyLimit under ProcessPartial
-	// (INBOUND_DATA_ERROR=1) may end before the document does.
-	values, contents, err := readXMLCut(reader, options.RequestBodyRecursionLimit, v.InboundDataError().Get() == "1")
+	cutByLimit := false
+	if ide := v.InboundDataError(); ide != nil {
+		cutByLimit = ide.Get() == "1"
+	}
+	return processXML(reader, v, options, options.RequestBodyRecursionLimit, cutByLimit, v.RequestXML())
+}
+
+func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
+	cutByLimit := false
+	if ode := v.OutboundDataError(); ode != nil {
+		cutByLimit = ode.Get() == "1"
+	}
+	return processXML(reader, v, options, options.ResponseBodyRecursionLimit, cutByLimit, v.ResponseXML())
+}
+
+func processXML(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions, maxDepth int, cutByLimit bool, col collection.Map) error {
+	// Only a body cut at the body limit under ProcessPartial may end before the document does.
+	values, contents, truncated, err := readXMLCutLimit(reader, maxDepth, cutByLimit, options.ArgumentLimit)
 	if err != nil && !errors.Is(err, errNotXMLDocument) {
 		return err
 	}
 	// A body that is not an XML document keeps what was read, as invalid JSON does.
-	col := v.RequestXML()
 	col.Set("//@*", values)
 	col.Set("/*", contents)
+	if truncated {
+		if alr := v.ArgumentsLimitReached(); alr != nil {
+			alr.(*collections.Single).Set("1")
+		}
+	}
 	return err
-}
-
-func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
-	return nil
 }
 
 // readXML returns the attribute values as encoding/xml reads them and, when a value holds
 // tab, CR or LF, the values as XML 1.0 3.3.3 reads them (white space becomes one space).
 func readXML(reader io.Reader) ([]string, []string, error) {
-	return readXMLCut(reader, 0, true)
+	attrs, content, _, err := readXMLCutLimit(reader, 0, true, 0)
+	return attrs, content, err
 }
 
-// readXMLCut fails once more than maxDepth elements are open at once (a maxDepth
-// of zero or less means no limit). An early end of input is accepted only when
-// cutByLimit is set, as the decoder drops the token it was reading at that point.
-func readXMLCut(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []string, error) {
+// readXMLCutLimit fails once more than maxDepth elements are open at once (a maxDepth
+// of zero or less means no limit), and stops collecting items once limit is reached.
+// An early end of input is accepted only when cutByLimit is set, as the decoder drops
+// the token it was reading at that point.
+func readXMLCutLimit(reader io.Reader, maxDepth int, cutByLimit bool, limit int) ([]string, []string, bool, error) {
 	var raw bytes.Buffer
-	attrs, content, err := decodeXML(io.TeeReader(reader, &raw), maxDepth, cutByLimit)
+	attrs, content, truncated, err := decodeXML(io.TeeReader(reader, &raw), maxDepth, cutByLimit, limit)
 	if err == nil {
-		err = checkXMLRefs(raw.Bytes(), cutByLimit)
+		err = checkXMLRefs(raw.Bytes(), cutByLimit || truncated)
 	}
 	if err != nil || !slices.ContainsFunc(attrs, func(v string) bool { return strings.ContainsAny(v, "\t\r\n") }) {
-		return attrs, content, err
+		return attrs, content, truncated, err
 	}
-	normalized, _, err := decodeXML(&normalizeSpaceReader{r: &raw}, maxDepth, cutByLimit)
+	normalized, _, _, err := decodeXML(&normalizeSpaceReader{r: &raw}, maxDepth, cutByLimit, limit)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	for i, v := range normalized {
 		if i >= len(attrs) || v != attrs[i] {
+			if limit > 0 && len(attrs)+len(content) >= limit {
+				truncated = true
+				break
+			}
 			attrs = append(attrs, v)
 		}
 	}
-	return attrs, content, nil
+	return attrs, content, truncated, nil
 }
 
 // normalizeSpaceReader turns each tab, CR, LF and CRLF into one space.
@@ -98,10 +121,14 @@ func (n *normalizeSpaceReader) Read(p []byte) (int, error) {
 	}
 }
 
-func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []string, error) {
+func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool, limit int) ([]string, []string, bool, error) {
 	depth := 0
 	var attrs []string
 	var content []string
+	truncated := false
+	atLimit := func() bool {
+		return limit > 0 && len(attrs)+len(content) >= limit
+	}
 	// Text directly inside each open element, given joined too when markup cut a word.
 	type ownText struct {
 		sb      strings.Builder
@@ -131,7 +158,11 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 		if j != "" && strings.TrimSpace(j) != "" &&
 			(tokens > 1 || strings.ContainsAny(lead, "\r\n")) &&
 			(len(content) == 0 || content[len(content)-1] != j) {
-			content = append(content, j)
+			if atLimit() {
+				truncated = true
+			} else {
+				content = append(content, j)
+			}
 		}
 		text.Reset()
 		tokens = 0
@@ -139,7 +170,7 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 	for {
 		token, err := dec.Token()
 		if err != nil && err != io.EOF && (!cutByLimit || !isUnexpectedEOFXMLSyntaxError(err)) {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		if token == nil {
 			break
@@ -148,26 +179,40 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 		case xml.ProcInst:
 			if tok.Target == "xml" {
 				if err := checkXMLDecl(string(tok.Inst)); err != nil {
-					return nil, nil, err
+					return nil, nil, false, err
 				}
 			}
 		case xml.StartElement:
 			flushText()
+			if truncated {
+				break
+			}
 			sawRoot = true
 			open = append(open, &ownText{})
 			depth++
 			if maxDepth > 0 && depth > maxDepth {
-				return nil, nil, errors.New("max recursion reached while reading xml object")
+				return nil, nil, false, errors.New("max recursion reached while reading xml object")
 			}
 			for _, attr := range tok.Attr {
+				if atLimit() {
+					truncated = true
+					break
+				}
 				attrs = append(attrs, attr.Value)
 			}
 		case xml.EndElement:
 			flushText()
+			if truncated {
+				break
+			}
 			if n := len(open); n > 0 {
 				if o := open[n-1]; o.pieces > 1 && o.tight {
-					if s := strings.TrimSpace(o.sb.String()); content[len(content)-1] != s {
-						content = append(content, s)
+					if s := strings.TrimSpace(o.sb.String()); len(content) == 0 || content[len(content)-1] != s {
+						if atLimit() {
+							truncated = true
+						} else {
+							content = append(content, s)
+						}
 					}
 				}
 				open = open[:n-1]
@@ -178,6 +223,10 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 			tokens++
 			c := strings.TrimSpace(string(tok))
 			if c != "" {
+				if atLimit() {
+					truncated = true
+					break
+				}
 				content = append(content, c)
 				if depth <= 0 && c != "\ufeff" {
 					textOutside = true
@@ -205,15 +254,18 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 				subsetErr = errors.New("xml: DOCTYPE with an internal subset is not supported")
 			}
 		}
+		if truncated {
+			break
+		}
 	}
 	flushText()
 	if subsetErr != nil {
-		return attrs, content, subsetErr
+		return attrs, content, truncated, subsetErr
 	}
 	if !sawRoot || textOutside {
-		return attrs, content, errNotXMLDocument
+		return attrs, content, truncated, errNotXMLDocument
 	}
-	return attrs, content, nil
+	return attrs, content, truncated, nil
 }
 
 // checkXMLDecl refuses a declaration naming an encoding other than UTF-8,
