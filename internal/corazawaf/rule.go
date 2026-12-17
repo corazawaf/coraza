@@ -6,7 +6,8 @@ package corazawaf
 import (
 	"fmt"
 	"regexp"
-	"strings"
+	"slices"
+	"strconv"
 	"sync"
 	"unsafe"
 
@@ -40,6 +41,14 @@ type ruleOperatorParams struct {
 	Data string
 	// If true, rule will match if op.Evaluate returns false
 	Negation bool
+	// Set when the operator wants to know the variable the value was read from.
+	variableOperator variableOperator
+}
+
+// variableOperator is implemented by operators whose result depends on the variable
+// they inspect (for example @restpath).
+type variableOperator interface {
+	EvaluateVariable(tx plugintypes.TransactionState, variable variables.RuleVariable, value string) bool
 }
 
 type ruleVariableException struct {
@@ -72,6 +81,19 @@ type ruleVariableParams struct {
 
 	// A slice of key exceptions
 	Exceptions []ruleVariableException
+
+	// The variable the rule was written with when Variable is one half of a split
+	// (multiphase build); matches are named after it. Unknown otherwise.
+	SplitFrom variables.RuleVariable
+}
+
+// writtenVariable returns the variable as the rule author wrote it, resolving
+// through the split (ARGS/ARGS_NAMES) when Variable is one half of it.
+func (v ruleVariableParams) writtenVariable() variables.RuleVariable {
+	if v.SplitFrom != variables.Unknown {
+		return v.SplitFrom
+	}
+	return v.Variable
 }
 
 type ruleTransformationParams struct {
@@ -148,9 +170,22 @@ type Rule struct {
 	// match.
 	chainMinPhase types.RulePhase
 
+	// macroMinPhase is the latest phase in which the variables read by the
+	// macros of the rule are ready. Multiphase specific field.
+	macroMinPhase types.RulePhase
+
+	// chainPhase is the phase the chain is defined for, set on chained rules (their Phase_ is 0).
+	// Multiphase specific field
+	chainPhase types.RulePhase
+
 	// chainedRules containing rules with just PhaseUnknown variables, may potentially
 	// be anticipated. This boolean ensures that it happens
 	withPhaseUnknownVariable bool
+
+	// phaseBound is true when an action acts relative to the phase it runs in
+	// (allow, skip, skipAfter). With multiphase evaluation such a rule runs only
+	// in its own phase.
+	phaseBound bool
 
 	memoizer plugintypes.Memoizer
 }
@@ -170,7 +205,7 @@ const chainLevelZero = 0
 // the matched variables, keys and values (MatchData)
 func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, cache map[transformationKey]transformationValue) {
 	// collectiveMatchedValues lives across recursive calls of doEvaluate
-	var collectiveMatchedValues []types.MatchData
+	var collectiveMatchedValues multiphaseMatches
 
 	logger := tx.DebugLogger()
 
@@ -187,12 +222,8 @@ func (r *Rule) Evaluate(phase types.RulePhase, tx plugintypes.TransactionState, 
 
 const noID = 0
 
-func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, collectiveMatchedValues *[]types.MatchData, chainLevel int, cache map[transformationKey]transformationValue) []types.MatchData {
+func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, collectiveMatchedValues *multiphaseMatches, chainLevel int, cache map[transformationKey]transformationValue) []types.MatchData {
 	tx.Capture = r.Capture
-
-	if multiphaseEvaluation {
-		computeRuleChainMinPhase(r)
-	}
 
 	var matchedValues []types.MatchData
 	// we log if we are the parent rule
@@ -201,33 +232,34 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 	ruleCol := tx.variables.rule
 	ruleCol.SetIndex("id", 0, r.LogID())
-	if r.Msg != nil {
-		// Expand the message using the current TX variables so that %{rule.msg} in setvar actions
-		// returns the fully expanded message, matching ModSecurity behavior.
-		ruleCol.SetIndex("msg", 0, r.Msg.Expand(tx))
-	}
+	r.expandRuleMessages(tx)
 	ruleCol.SetIndex("rev", 0, r.Rev_)
-	if r.LogData != nil {
-		// Same expansion for logdata, matching ModSecurity behavior for %{rule.logdata}.
-		ruleCol.SetIndex("logdata", 0, r.LogData.Expand(tx))
+	// RULE:severity is the number, absent without a severity action; a chain keeps its starter's value.
+	// The chain level tells the starter from its chained rules; ParentID_ is noID for the
+	// chained rules of a starter without an id too.
+	if chainLevel == chainLevelZero {
+		if r.Severity_ != types.RuleSeverityUnset {
+			ruleCol.SetIndex("severity", 0, strconv.Itoa(r.Severity_.Int()))
+		} else {
+			ruleCol.Remove("severity")
+		}
 	}
-	ruleCol.SetIndex("severity", 0, r.Severity_.String())
 	// SecMark and SecAction uses nil operator
 	if r.operator == nil {
 		logger.Debug().Msg("Forcing rule to match")
 		md := &corazarules.MatchData{}
-		if r.ParentID_ != noID || r.MultiMatch {
+		if chainLevel != chainLevelZero || r.MultiMatch {
 			// In order to support Msg and LogData for inner rules, we need to expand them now
 			if r.Msg != nil {
-				md.Message_ = r.Msg.Expand(tx)
+				md.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 			}
 			if r.LogData != nil {
-				md.Data_ = r.LogData.Expand(tx)
+				md.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 			}
 		}
 		matchedValues = append(matchedValues, md)
 		if multiphaseEvaluation {
-			*collectiveMatchedValues = append(*collectiveMatchedValues, md)
+			collectiveMatchedValues.values = append(collectiveMatchedValues.values, md)
 		}
 		r.matchVariable(tx, md)
 	} else {
@@ -239,12 +271,15 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		}
 		ecol := tx.ruleRemoveTargetByID[rid]
 		for _, v := range r.variables {
-			if multiphaseEvaluation && multiphaseSkipVariable(r, v.Variable, phase) {
+			if multiphaseEvaluation && multiphaseSkipVariable(tx, r, v.Variable, phase, chainLevel != chainLevelZero) {
 				continue
 			}
 			var values []types.MatchData
+			// v is a copy, but its Exceptions still share the rule's backing
+			// array; clip it so the append below cannot write into that array.
+			v.Exceptions = slices.Clip(v.Exceptions)
 			for _, c := range ecol {
-				if c.Variable == v.Variable {
+				if c.Variable == v.writtenVariable() {
 					// TODO shall we check the pointer?
 					v.Exceptions = append(v.Exceptions, ruleVariableException{c.KeyStr, c.KeyRx})
 				}
@@ -258,15 +293,20 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 			}
 			vLog.Debug().Msg("Expanding arguments for rule")
 
+			useCache := transformationCacheable(v)
 			args := make([]string, 1)
 			var errs []error
 			var argsLen int
-			for i, arg := range values {
-				if r.MultiMatch {
+			for _, arg := range values {
+				switch {
+				case r.MultiMatch:
 					args, errs = r.transformMultiMatchArg(arg)
 					argsLen = len(args)
-				} else {
-					args[0], errs = r.transformArg(arg, i, cache)
+				case useCache:
+					args[0], errs = r.transformArgBudget(arg, cache, &tx.variables.transformationCacheBytes)
+					argsLen = 1
+				default:
+					args[0], errs = r.executeTransformations(arg.Value())
 					argsLen = 1
 				}
 				if len(errs) > 0 {
@@ -287,11 +327,13 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 						Str("operator_data", r.operator.Data).
 						Str("arg", carg)
 
-					match := r.executeOperator(carg, tx)
+					match := r.executeOperator(carg, arg.Variable(), tx)
 					if match {
 						mr := &corazarules.MatchData{
 							Variable_:   arg.Variable(),
+							NameAs_:     v.SplitFrom,
 							Key_:        arg.Key(),
+							Count_:      v.Count,
 							Value_:      carg,
 							ChainLevel_: chainLevel,
 						}
@@ -303,12 +345,12 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 						// just after the match an not just the last one. It is needed to log more than one variable matched by the same rule.
 						// The same logic applies to support Msg and LogData for inner rules. As soon as the inner rule matches, we want to expand and
 						// log the matched data.
-						if r.ParentID_ != noID || !r.HasChain {
+						if chainLevel != chainLevelZero || !r.HasChain {
 							if r.Msg != nil {
-								mr.Message_ = r.Msg.Expand(tx)
+								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 							}
 							if r.LogData != nil {
-								mr.Data_ = r.LogData.Expand(tx)
+								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 							}
 						}
 
@@ -326,18 +368,21 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							// part of the last rule of the chain if the evaluated chained variables already matched. This avoids incrementing the CRS anomaly score multiple
 							// time from the same variables chain.
 							tx.matchVariable(mr)
-							for _, a := range r.actions {
-								if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
-									vLog.Debug().Str("action", a.Name).Msg("Evaluating action")
-									a.Function.Evaluate(r, tx)
+							if !isMultiphaseMatchedChainValue(tx, phase, r, collectiveMatchedValues, mr) {
+								r.expandRuleMessages(tx)
+								for _, a := range r.actions {
+									if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
+										vLog.Debug().Str("action", a.Name).Msg("Evaluating action")
+										a.Function.Evaluate(r, tx)
+									}
 								}
 							}
 							// Msg and LogData have to be expanded again because actions execution might have changed them
 							if r.Msg != nil {
-								mr.Message_ = r.Msg.Expand(tx)
+								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 							}
 							if r.LogData != nil {
-								mr.Data_ = r.LogData.Expand(tx)
+								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 							}
 						}
 
@@ -356,9 +401,18 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 
 	// disruptive actions and rules affecting the rule flow are only evaluated by parent rules
 	// also, expansion of Msg and LogData of the parent rule is postponed after the chain evaluation (if any)
-	if r.ParentID_ == noID {
+	// The chain level tells the parent from its chained rules. ParentID_ does not: it is noID
+	// for the chained rules of a parent without an id too.
+	if chainLevel == chainLevelZero {
 		// we only run the chains for the parent rule
 		for nr := r.Chain; nr != nil; {
+			// A link that already matched ran ctl:ruleEngine=Off: as in ModSecurity v2, no
+			// further link is evaluated, so the chain does not match and its disruptive
+			// actions and logging do not run. Off set by the last link still matches.
+			if tx.IsRuleEngineOff() {
+				logger.Debug().Msg("Skipping remaining chain links because the rule engine is off")
+				return nil
+			}
 			chainLevel++
 
 			var nrLogger debuglog.Logger
@@ -380,10 +434,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		// matches and to rely on MATCHED_* variables updated by the chain, not just by the first rule.
 		if r.HasChain || r.operator == nil {
 			if r.Msg != nil {
-				matchedValues[0].(*corazarules.MatchData).Message_ = r.Msg.Expand(tx)
+				matchedValues[0].(*corazarules.MatchData).Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
 			}
 			if r.LogData != nil {
-				matchedValues[0].(*corazarules.MatchData).Data_ = r.LogData.Expand(tx)
+				matchedValues[0].(*corazarules.MatchData).Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 			}
 		}
 
@@ -405,8 +459,9 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 			}
 			a.Function.Evaluate(r, tx)
 		}
-		if r.ID_ != noID {
-			// we avoid matching chains and secmarkers
+		if r.SecMark_ == "" {
+			// we avoid matching secmarkers. ID_ does not tell them apart: a rule without an id
+			// has noID too, and its match has to be recorded like any other.
 			tx.MatchRule(r, matchedValues)
 		}
 	}
@@ -420,65 +475,116 @@ func (r *Rule) transformMultiMatchArg(arg types.MatchData) ([]string, []error) {
 	return r.executeTransformationsMultimatch(arg.Value())
 }
 
-func (r *Rule) transformArg(arg types.MatchData, argIdx int, cache map[transformationKey]transformationValue) (string, []error) {
-	switch {
-	case len(r.transformations) == 0:
-		return arg.Value(), nil
-	case arg.Variable().Name() == "TX":
-		// no cache for TX
-		arg, errs := r.executeTransformations(arg.Value())
-		return arg, errs
-	default:
-		// NOTE: See comment on transformationKey struct to understand this hacky code
-		argKey := arg.Key()
-		argKeyPtr := unsafe.StringData(argKey)
+// transformationCacheable reports whether the values of rv are worth sending through
+// the transformation cache. This is about usefulness, not safety: a value that is a
+// fresh string every time is still keyed correctly (see transformationKey), but its
+// entries are never read again. Counts (&VARIABLE) and ARGS_COMBINED_SIZE are a new
+// string on every lookup, and setvar keeps replacing TX values mid-phase.
+// MATCHED_VAR, MATCHED_VAR_NAME, MATCHED_VARS_NAMES and RULE also change during a
+// phase, but rules rarely transform them, so they are left in.
+func transformationCacheable(rv ruleVariableParams) bool {
+	if rv.Count {
+		return false
+	}
+	switch rv.Variable {
+	case variables.TX, variables.ArgsCombinedSize:
+		return false
+	}
+	return true
+}
 
-		// Search from longest prefix (full chain) backwards for a cache hit.
-		// Best case: full chain cached → single map lookup, done.
-		// Typical case: shared prefix cached → start computing from there.
-		startIdx := 0
-		value := arg.Value()
-		var errs []error
+// maxTransformationCacheBytes bounds what the per-phase cache may hold.
+// Entries past it are not stored; rules that need them recompute.
+const maxTransformationCacheBytes = 4 << 20
 
-		for i := len(r.transformationPrefixIDs) - 1; i >= 0; i-- {
-			key := transformationKey{
-				argKey:            argKeyPtr,
-				argIndex:          argIdx,
-				argVariable:       arg.Variable(),
-				transformationsID: r.transformationPrefixIDs[i],
+// transformArg runs the rule's transformations on arg through the per-phase cache.
+// Callers skip it for variables that are not transformationCacheable.
+func (r *Rule) transformArg(arg types.MatchData, cache map[transformationKey]transformationValue) (string, []error) {
+	var spent int
+	return r.transformArgBudget(arg, cache, &spent)
+}
+
+// transformArgBudget is transformArg with a running count of cached bytes, shared by
+// a rule's arguments within a phase so a handful of large values cannot grow the
+// cache without bound.
+func (r *Rule) transformArgBudget(arg types.MatchData, cache map[transformationKey]transformationValue, spent *int) (string, []error) {
+	argValue := arg.Value()
+	if len(r.transformations) == 0 {
+		return argValue, nil
+	}
+
+	// NOTE: See comment on transformationKey struct to understand this hacky code
+	argValuePtr := unsafe.StringData(argValue)
+	argValueLen := len(argValue)
+
+	// Search from longest prefix (full chain) backwards for a cache hit.
+	// Best case: full chain cached → single map lookup, done.
+	// Typical case: shared prefix cached → start computing from there.
+	startIdx := 0
+	value := argValue
+	var errs []error
+
+	for i := len(r.transformationPrefixIDs) - 1; i >= 0; i-- {
+		key := transformationKey{
+			argValue:          argValuePtr,
+			argValueLen:       argValueLen,
+			transformationsID: r.transformationPrefixIDs[i],
+		}
+		if cached, ok := cache[key]; ok {
+			if i == len(r.transformationPrefixIDs)-1 {
+				// Full chain cached — nothing more to compute
+				return cached.arg, cached.errs
 			}
-			if cached, ok := cache[key]; ok {
-				if i == len(r.transformationPrefixIDs)-1 {
-					// Full chain cached — nothing more to compute
-					return cached.arg, cached.errs
-				}
-				value = cached.arg
-				errs = cached.errs
-				startIdx = i + 1
-				break
-			}
+			value = cached.arg
+			// Cap the slice so that the appends below copy it instead of writing
+			// into the backing array it shares with other cache entries.
+			errs = cached.errs[:len(cached.errs):len(cached.errs)]
+			startIdx = i + 1
+			break
+		}
+	}
+
+	// Execute remaining transformations, caching each intermediate step
+	// so later rules sharing a prefix can reuse our work.
+	prev := value
+	for i := startIdx; i < len(r.transformations); i++ {
+		v, _, err := r.transformations[i].Function(value)
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			value = v
 		}
 
-		// Execute remaining transformations, caching each intermediate step
-		// so later rules sharing a prefix can reuse our work.
-		for i := startIdx; i < len(r.transformations); i++ {
-			v, _, err := r.transformations[i].Function(value)
-			if err != nil {
-				errs = append(errs, err)
-			} else {
-				value = v
-			}
-
-			key := transformationKey{
-				argKey:            argKeyPtr,
-				argIndex:          argIdx,
-				argVariable:       arg.Variable(),
-				transformationsID: r.transformationPrefixIDs[i],
-			}
-			cache[key] = transformationValue{arg: value, errs: errs}
+		key := transformationKey{
+			argValue:          argValuePtr,
+			argValueLen:       argValueLen,
+			transformationsID: r.transformationPrefixIDs[i],
 		}
+		// Charge the entry, plus the value unless it is the string of the last stored entry.
+		cost := 64
+		if len(value) != len(prev) || unsafe.StringData(value) != unsafe.StringData(prev) {
+			cost += len(value)
+		}
+		if *spent+cost > maxTransformationCacheBytes {
+			continue
+		}
+		*spent += cost
+		prev = value
+		cache[key] = transformationValue{arg: value, errs: errs}
+	}
 
-		return value, errs
+	return value, errs
+}
+
+// expandRuleMessages stores the expanded msg and logdata in the RULE collection,
+// bounded like the matched rule's own copies so a large MATCHED_VAR is not kept twice.
+func (r *Rule) expandRuleMessages(tx *Transaction) {
+	ruleCol := tx.variables.rule
+	if r.Msg != nil {
+		ruleCol.SetIndex("msg", 0, corazarules.BoundLogText(r.Msg.Expand(tx)))
+	}
+	if r.LogData != nil {
+		ruleCol.SetIndex("logdata", 0, corazarules.BoundLogText(r.LogData.Expand(tx)))
 	}
 }
 
@@ -500,7 +606,11 @@ func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
 	// if multiphaseEvaluation is true, the non disruptive actions execution is deferred
 	// SecActions (r.operator == nil) are always executed
 	if !multiphaseEvaluation || r.operator == nil {
-		tx.matchVariable(m)
+		// A rule without an operator has no match to record; MATCHED_* keep the last operator match.
+		if r.operator != nil {
+			tx.matchVariable(m)
+			r.expandRuleMessages(tx)
+		}
 		for _, a := range r.actions {
 			if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
 				tx.DebugLogger().Debug().Str("action", a.Name).Msg("Evaluating action")
@@ -517,7 +627,20 @@ func (r *Rule) AddAction(name string, action plugintypes.Action) error {
 		Name:     name,
 		Function: action,
 	})
+	if isPhaseBound(action) {
+		r.phaseBound = true
+	}
 	return nil
+}
+
+// phaseBoundAction is implemented by actions that act only within the phase of their rule.
+type phaseBoundAction interface {
+	PhaseBound() bool
+}
+
+func isPhaseBound(a plugintypes.Action) bool {
+	pb, ok := a.(phaseBoundAction)
+	return ok && pb.PhaseBound()
 }
 
 // ClearDisruptiveActions removes all disruptive actions from the rule.
@@ -534,6 +657,12 @@ func (r *Rule) ClearDisruptiveActions() {
 		}
 	}
 	r.actions = filtered
+	r.phaseBound = false
+	for _, action := range r.actions {
+		if isPhaseBound(action.Function) {
+			r.phaseBound = true
+		}
+	}
 }
 
 // hasRegex checks the received key to see if it is between forward slashes.
@@ -549,11 +678,35 @@ func caseSensitiveVariable(v variables.RuleVariable) bool {
 	res := false
 	switch v {
 	case variables.Args, variables.ArgsNames,
-		variables.ArgsGet, variables.ArgsPost,
+		variables.ArgsGet, variables.ArgsPost, variables.ArgsPath,
 		variables.ArgsGetNames, variables.ArgsPostNames:
-		res = true
+		// These keep key case only when the collections are built case sensitive.
+		res = shouldUseCaseSensitiveNamedCollection
 	}
 	return res
+}
+
+// caseSensitiveKeys returns true when the variable's collection compares keys
+// case-sensitively, so exclusions must do the same.
+func caseSensitiveKeys(v variables.RuleVariable) bool {
+	return shouldUseCaseSensitiveNamedCollection && caseSensitiveVariable(v)
+}
+
+// foldRegexKey makes a key regex ignore case without editing its text, so escapes like \S keep their meaning.
+func foldRegexKey(rx string) string {
+	if rx == utils.ToLower(rx) {
+		return rx
+	}
+	return "(?i)" + rx
+}
+
+// FoldKeyRegex returns a key regex for v that compares case as v's collection
+// does: as written when its keys keep case, ignoring case otherwise.
+func FoldKeyRegex(v variables.RuleVariable, rx string) string {
+	if caseSensitiveKeys(v) {
+		return rx
+	}
+	return foldRegexKey(rx)
 }
 
 // newRuleVariableParams creates a new ruleVariableParams
@@ -561,7 +714,7 @@ func caseSensitiveVariable(v variables.RuleVariable) bool {
 // but the knowledge of the type of the Map it not here also, so let's start with this.
 func newRuleVariableParams(v variables.RuleVariable, key string, re *regexp.Regexp, iscount bool) ruleVariableParams {
 	if !caseSensitiveVariable(v) {
-		key = strings.ToLower(key)
+		key = utils.ToLower(key)
 	}
 	return ruleVariableParams{
 		Count:      iscount,
@@ -570,6 +723,14 @@ func newRuleVariableParams(v variables.RuleVariable, key string, re *regexp.Rege
 		KeyRx:      re,
 		Exceptions: []ruleVariableException{},
 	}
+}
+
+// newSplitRuleVariableParams creates the params of one half of a split variable,
+// remembering the variable the rule was written with.
+func newSplitRuleVariableParams(half, from variables.RuleVariable, key string, re *regexp.Regexp, iscount bool) ruleVariableParams {
+	p := newRuleVariableParams(half, key, re, iscount)
+	p.SplitFrom = from
+	return p
 }
 
 // AddVariable adds a variable to the rule
@@ -583,39 +744,52 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 	var re *regexp.Regexp
 	if isRegex, rx := hasRegex(key); isRegex {
 		if !caseSensitiveVariable(v) {
-			rx = strings.ToLower(rx)
+			rx = foldRegexKey(rx)
 		}
-		if vare, err := r.memoizeDo(rx, func() (any, error) { return regexp.Compile(rx) }); err != nil {
+		rx = utils.KeyRegexExpr(rx)
+		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
 			return err
 		} else {
 			re = vare.(*regexp.Regexp)
 		}
 	}
 
-	if multiphaseEvaluation {
-		// Splitting Args variable into ArgsGet and ArgsPost
+	// A count is one number over the whole collection, so it is not split.
+	if multiphaseEvaluation && !iscount {
+		// Splitting Args variable into ArgsGet, ArgsPost and ArgsPath
 		if v == variables.Args {
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsGet, key, re, iscount))
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsPost, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsGet, variables.Args, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsPost, variables.Args, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsPath, variables.Args, key, re, iscount))
 			return nil
 		}
 		// Splitting ArgsNames variable into ArgsGetNames and ArgsPostNames
 		if v == variables.ArgsNames {
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsGetNames, key, re, iscount))
-			r.variables = append(r.variables, newRuleVariableParams(variables.ArgsPostNames, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsGetNames, variables.ArgsNames, key, re, iscount))
+			r.appendVariable(newSplitRuleVariableParams(variables.ArgsPostNames, variables.ArgsNames, key, re, iscount))
 			return nil
 		}
 	}
-	r.variables = append(r.variables, newRuleVariableParams(v, key, re, iscount))
+	r.appendVariable(newRuleVariableParams(v, key, re, iscount))
 	return nil
 }
 
-// needToSplitConcatenatedVariable returns true if the variable v is Args or ArgsNames and the
-// variable ve is ArgsGet, ArgsPost, ArgsGetNames or ArgsPostNames
-func needToSplitConcatenatedVariable(v variables.RuleVariable, ve variables.RuleVariable) bool {
-	return (v == variables.Args || v == variables.ArgsNames) &&
-		(ve == variables.ArgsGet || ve == variables.ArgsPost ||
-			ve == variables.ArgsGetNames || ve == variables.ArgsPostNames)
+// appendVariable adds the variable and infers the earliest phase it may be evaluated in,
+// so targets added to stored rules (SecRuleUpdateTarget*) are covered too.
+func (r *Rule) appendVariable(rv ruleVariableParams) {
+	r.variables = append(r.variables, rv)
+	if min := minPhase(rv.Variable); min != types.PhaseUnknown {
+		r.set(min)
+	} else {
+		r.withPhaseUnknownVariable = true
+	}
+}
+
+// dotAllSelector makes "." in a regex key selector match a line feed too, as
+// it does for the argument of @rx: argument and header names are attacker
+// controlled and may hold a newline, which would otherwise end the match.
+func dotAllSelector(rx string) string {
+	return "(?s)" + rx
 }
 
 // AddVariableNegation adds an exception to a variable
@@ -629,10 +803,9 @@ func needToSplitConcatenatedVariable(v variables.RuleVariable, ve variables.Rule
 func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 	var re *regexp.Regexp
 	if isRegex, rx := hasRegex(key); isRegex {
-		if !caseSensitiveVariable(v) {
-			rx = strings.ToLower(rx)
-		}
-		if vare, err := r.memoizeDo(rx, func() (any, error) { return regexp.Compile(rx) }); err != nil {
+		rx = FoldKeyRegex(v, rx)
+		rx = utils.KeyRegexExpr(rx)
+		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
 			return err
 		} else {
 			re = vare.(*regexp.Regexp)
@@ -643,14 +816,7 @@ func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 		return fmt.Errorf("cannot create a variable exception for an undefined rule")
 	}
 	for i, rv := range r.variables {
-		// Even when Args and ArgsNames are one map, the exceptions must be created for the individual maps the
-		// Concat Map contains in order for exceptions to apply in the corresponding phase.
-		if multiphaseEvaluation && needToSplitConcatenatedVariable(v, rv.Variable) {
-			rv.Exceptions = append(rv.Exceptions, ruleVariableException{key, re})
-			r.variables[i] = rv
-			continue
-		}
-		if rv.Variable == v {
+		if rv.writtenVariable() == v {
 			rv.Exceptions = append(rv.Exceptions, ruleVariableException{key, re})
 			r.variables[i] = rv
 		}
@@ -702,16 +868,27 @@ func (r *Rule) ClearTransformations() {
 // There can be only one operator per rule
 // functionName and params are used for logging
 func (r *Rule) SetOperator(operator plugintypes.Operator, functionName string, params string) {
+	vo, _ := operator.(variableOperator)
+	negation := len(functionName) > 0 && functionName[0] == '!'
+	if c, ok := operator.(interface{ CharMatchOnly() }); ok && negation {
+		// !@rx negates the character match, not the bytewise retry of @rx.
+		c.CharMatchOnly()
+	}
 	r.operator = &ruleOperatorParams{
-		Operator: operator,
-		Function: functionName,
-		Data:     params,
-		Negation: len(functionName) > 0 && functionName[0] == '!',
+		Operator:         operator,
+		Function:         functionName,
+		Data:             params,
+		Negation:         negation,
+		variableOperator: vo,
 	}
 }
 
-func (r *Rule) executeOperator(data string, tx *Transaction) (result bool) {
-	result = r.operator.Operator.Evaluate(tx, data)
+func (r *Rule) executeOperator(data string, variable variables.RuleVariable, tx *Transaction) (result bool) {
+	if r.operator.variableOperator != nil {
+		result = r.operator.variableOperator.EvaluateVariable(tx, variable, data)
+	} else {
+		result = r.operator.Operator.Evaluate(tx, data)
+	}
 	if r.operator.Negation {
 		result = !result
 	}

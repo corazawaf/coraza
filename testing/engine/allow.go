@@ -28,9 +28,11 @@ var _ = profile.RegisterProfile(profile.Profile{
 						Output: profile.ExpectedOutput{
 							TriggeredRules: []int{
 								1,
+								3,
 							},
 							NonTriggeredRules: []int{
 								2,
+								4,
 							},
 						},
 					},
@@ -149,6 +151,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/allow_then_log",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{80, 85},
+							NonTriggeredRules: []int{81, 86},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -159,6 +172,9 @@ SecDefaultAction "phase:1,log,pass"
 
 SecRule REQUEST_URI "/allow_me" "id:1,phase:1,allow,log,msg:'ALLOWED'"
 SecRule REQUEST_URI "/allow_me" "id:2,phase:1,deny,log,msg:'DENIED'"
+# A plain allow skips the remaining request and response phases (rule 4), but the logging phase always runs (rule 3).
+SecRule REQUEST_URI "/allow_me" "id:3,phase:5,pass,log,msg:'Logging phase still runs'"
+SecRule REQUEST_URI "/allow_me" "id:4,phase:3,pass,log,msg:'Response phase skipped'"
 
 # Rule 11 allows phase 1, so rule 12 and 13, being both phase 1, are not triggered. Rule 22 is then triggered in phase 2.
 SecRule REQUEST_URI "/partial_allow" "id:11,phase:1,allow:phase,msg:'Allowed in this phase only'"
@@ -192,5 +208,12 @@ SecRule REQUEST_URI "/allow_only_response" "id:62,phase:4,deny,log,msg:'Deny res
 # Suitable for testing multiphase evaluation combined with allow actions.
 SecRule REQUEST_BODY "response_allow" "id:70,phase:2,deny,log,status:500,msg:'Denied request'"
 SecRule REQUEST_URI "/response_allow" "id:71,phase:3,allow,log,msg:'Allowed Response not triggered'"
+
+# Rule 80 allows the whole transaction, rule 81 is skipped. The logging phase still runs, so rule 85 triggers.
+# Rule 85 allows too, so rule 86 in the same phase is skipped.
+SecRule REQUEST_URI "/allow_then_log" "id:80,phase:1,allow,log,msg:'ALLOWED'"
+SecRule REQUEST_URI "/allow_then_log" "id:81,phase:2,deny,log,msg:'NOT DENIED'"
+SecRule REQUEST_URI "/allow_then_log" "id:85,phase:5,allow,log,msg:'Logging phase runs'"
+SecRule REQUEST_URI "/allow_then_log" "id:86,phase:5,pass,log,msg:'Skipped by rule 85'"
 `,
 })

@@ -31,6 +31,10 @@ type OperatorOptions struct {
 	// RxPreFilterEnabled controls whether the @rx operator uses
 	// literal pre-filtering. Set by the SecRxPreFilter directive.
 	RxPreFilterEnabled bool
+
+	// ArgumentLimit is the configured SecArgumentsLimit. Operators that parse
+	// structured data themselves use it to bound their work. Zero means unset.
+	ArgumentLimit int
 }
 
 // Operator interface is used to define rule @operators

@@ -46,6 +46,12 @@ type nativeFormatter struct{}
 
 type auditLogWithErrMesg interface{ ErrorMessage() string }
 
+// producerWithIDs is implemented by producers that carry SecSensorID and SecWebAppID.
+type producerWithIDs interface {
+	SensorID() string
+	WebAppID() string
+}
+
 func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 	if len(al.Parts()) == 0 {
 		return nil, nil
@@ -131,6 +137,14 @@ func (nativeFormatter) Format(al plugintypes.AuditLog) ([]byte, error) {
 			}
 		case types.AuditLogPartAuditLogTrailer:
 			// Part H: Audit log trailer
+			if ids, ok := al.Transaction().Producer().(producerWithIDs); ok {
+				if id := ids.WebAppID(); id != "" {
+					res.WriteString("WebApp-Info: " + strconv.Quote(id) + ` "-" "-"` + "\n")
+				}
+				if id := ids.SensorID(); id != "" {
+					res.WriteString("Sensor-Id: " + strconv.Quote(id) + "\n")
+				}
+			}
 			for _, alEntry := range al.Messages() {
 				alWithErrMsg, ok := alEntry.(auditLogWithErrMesg)
 				if ok && alWithErrMsg.ErrorMessage() != "" {

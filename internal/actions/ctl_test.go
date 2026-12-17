@@ -424,6 +424,16 @@ func TestParseCtl(t *testing.T) {
 		}
 	})
 
+	t.Run("ctl key keeps its case", func(t *testing.T) {
+		_, _, _, key, _, err := parseCtl("ruleRemoveTargetById=1;ARGS:User", nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %s", err.Error())
+		}
+		if key != "User" {
+			t.Errorf("expected key User, got %q", key)
+		}
+	})
+
 	t.Run("empty regex pattern in colKey", func(t *testing.T) {
 		_, _, _, _, _, err := parseCtl("ruleRemoveTargetById=1;ARGS://", nil)
 		if err == nil {
@@ -488,7 +498,7 @@ func TestParseCtl(t *testing.T) {
 		{"ruleRemoveByTag=MY_TAG", ctlRuleRemoveByTag, "MY_TAG", variables.Unknown, "", ""},
 		{"ruleRemoveTargetByMsg=MY_MSG;ARGS:user", ctlRuleRemoveTargetByMsg, "MY_MSG", variables.Args, "user", ""},
 		{"ruleRemoveTargetById=2;REQUEST_FILENAME:", ctlRuleRemoveTargetByID, "2", variables.RequestFilename, "", ""},
-		{"ruleRemoveTargetById=2;ARGS:/^json\\.\\d+\\.description$/", ctlRuleRemoveTargetByID, "2", variables.Args, "", `^json\.\d+\.description$`},
+		{"ruleRemoveTargetById=2;ARGS:/^json\\.\\d+\\.description$/", ctlRuleRemoveTargetByID, "2", variables.Args, "", `(?s)^json\.\d+\.description$`},
 	}
 	for _, tCase := range tCases {
 		testName, _, _ := strings.Cut(tCase.input, "=")

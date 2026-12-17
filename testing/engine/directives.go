@@ -41,6 +41,49 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "single quoted marker after two blanks",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{10, 12},
+							NonTriggeredRules: []int{11},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "indented line continuation keeps list words apart",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/foo",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{9001010},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "indented line continuation inside an @rx pattern adds no blank",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/bar",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{9001011},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecAction "id: 1, log"
@@ -68,5 +111,16 @@ SecAction "id: 9001001, log, phase:2"
 
 SecMarker END-DRUPAL-RULE-EXCLUSIONS
 SecAction "id: 9001002, log, phase:2"
+
+SecAction "id: 10, log, skipAfter:test-mark4"
+SecAction "id: 11, log"
+SecMarker  'test-mark4'
+SecAction "id: 12, log"
+
+SecRule REQUEST_URI "@pm foo\
+    bar" "id:9001010, phase:1, log"
+
+SecRule REQUEST_URI "@rx ^(?:/foo|\
+    /bar)$" "id:9001011, phase:1, log"
 `,
 })

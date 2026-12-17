@@ -65,7 +65,7 @@ type Transaction struct {
 	// Deprecated since Coraza 3.0.5: this variable is not used, logdata values are stored in the matched rules
 	Logdata string
 
-	// Rules will be skipped after a rule with this SecMarker is found
+	// Rules are skipped until the SecMarker or the rule with this id is passed
 	SkipAfter string
 
 	// AllowType is used by the allow disruptive action to skip evaluating rules after being allowed
@@ -105,6 +105,12 @@ type Transaction struct {
 	// Ranges avoid expanding all IDs into the ruleRemoveByID map.
 	ruleRemoveByIDRanges [][2]int
 
+	// multiphaseMissed records, per rule, the earlier phases in which multiphase
+	// evaluation should have run the rule but a skip, skipAfter, allow or an
+	// interruption passed over it. The rule then reads those phases' variables
+	// in its own phase.
+	multiphaseMissed map[*Rule]uint8
+
 	// ruleRemoveTargetByID is used by ctl to remove rule targets by id during the
 	// transaction. All other "target removers" like "ByTag" are an abstraction of "ById"
 	// For example, if you want to remove REQUEST_HEADERS:User-Agent from rule 85:
@@ -139,6 +145,16 @@ type Transaction struct {
 	transformationCache map[transformationKey]transformationValue
 }
 
+// OperatorCache returns a map where an operator can keep, until the transaction
+// is closed, a result that does not depend on the value being evaluated.
+// Operators key their entries with their own pointer.
+func (tx *Transaction) OperatorCache() map[any]any {
+	if tx.variables.operatorCache == nil {
+		tx.variables.operatorCache = map[any]any{}
+	}
+	return tx.variables.operatorCache
+}
+
 func (tx *Transaction) ID() string {
 	return tx.id
 }
@@ -155,6 +171,13 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 		return tx.variables.uniqueID
 	case variables.ArgsCombinedSize:
 		return tx.variables.argsCombinedSize
+	case variables.AuthType:
+		return tx.variables.authType
+	case variables.FullRequest:
+		tx.setFullRequest()
+		return tx.variables.fullRequest
+	case variables.PathInfo:
+		return tx.variables.pathInfo
 	case variables.FilesCombinedSize:
 		return tx.variables.filesCombinedSize
 	case variables.FullRequestLength:
@@ -277,6 +300,14 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 		return tx.variables.argsPostNames
 	case variables.ResBodyProcessor:
 		return tx.variables.resBodyProcessor
+	case variables.ResBodyError:
+		return tx.variables.resBodyError
+	case variables.ResBodyErrorMsg:
+		return tx.variables.resBodyErrorMsg
+	case variables.ResBodyProcessorError:
+		return tx.variables.resBodyProcessorError
+	case variables.ResBodyProcessorErrorMsg:
+		return tx.variables.resBodyProcessorErrorMsg
 	case variables.TX:
 		return tx.variables.tx
 	case variables.Rule:
@@ -380,6 +411,31 @@ func (tx *Transaction) RequestBodyReader() (io.Reader, error) {
 	return tx.requestBodyBuffer.Reader()
 }
 
+// setFullRequest builds FULL_REQUEST once, from the request body phase on:
+// the request line and "\n", header lines "name: value\n" with names as
+// received, then "\n\n", then the buffered body.
+func (tx *Transaction) setFullRequest() {
+	if tx.lastPhase < types.PhaseRequestBody || tx.variables.fullRequest.Get() != "" {
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString(tx.variables.requestLine.Get())
+	sb.WriteByte('\n')
+	for _, h := range tx.variables.requestHeaders.FindAll() {
+		sb.WriteString(h.Key())
+		sb.WriteString(": ")
+		sb.WriteString(h.Value())
+		sb.WriteByte('\n')
+	}
+	sb.WriteString("\n\n")
+	if tx.RequestBodyAccess {
+		if reader, err := tx.requestBodyBuffer.Reader(); err == nil {
+			_, _ = io.Copy(&sb, reader)
+		}
+	}
+	tx.variables.fullRequest.Set(sb.String())
+}
+
 // AddRequestHeader Adds a request header
 //
 // With this method it is possible to feed Coraza with a request header.
@@ -390,9 +446,17 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 		return
 	}
 	keyl := strings.ToLower(key)
+	// Edge SP/HTAB is not part of a field value (RFC 9110, 5.5); the next hop drops it.
+	value = strings.Trim(value, " \t")
 	tx.variables.requestHeaders.Add(key, value)
 
 	switch keyl {
+	case "authorization":
+		// Like Content-Type, the first Authorization header decides.
+		if tx.variables.requestHeaders.CountValues("authorization") == 1 {
+			scheme, _, _ := strings.Cut(strings.TrimSpace(value), " ")
+			tx.variables.authType.Set(scheme)
+		}
 	case "content-type":
 		// Only the first Content-Type header selects the body processor.
 		// ProcessRequestBody's mimeType (requestHeaders.Get("content-type")[0])
@@ -401,7 +465,7 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 		// one is unrecognized, desynchronizes which body Coraza inspects from
 		// which body the backend parses -- see GHSA-w253-m66g-rx24. The header
 		// was added above, so a count of 1 means this is the first one.
-		if len(tx.variables.requestHeaders.Get("content-type")) == 1 {
+		if tx.variables.requestHeaders.CountValues("content-type") == 1 {
 			// Trimmed the way mime.ParseMediaType trims the media type, which
 			// a typical backend uses to pick its own parser: TrimSpace strips
 			// Unicode whitespace (U+0085, U+00A0, U+3000, ...) that net/http
@@ -411,7 +475,10 @@ func (tx *Transaction) AddRequestHeader(key string, value string) {
 			val := strings.TrimSpace(strings.ToLower(value))
 			if strings.HasPrefix(val, "application/x-www-form-urlencoded") {
 				tx.variables.reqbodyProcessor.Set("URLENCODED")
-			} else if strings.HasPrefix(val, "multipart/form-data") {
+			} else if strings.HasPrefix(val, "multipart/form-data") ||
+				// net/http MultipartReader (and other form parsers) read multipart/mixed
+				// as a form, so it needs the same inspection.
+				strings.HasPrefix(val, "multipart/mixed") {
 				tx.variables.reqbodyProcessor.Set("MULTIPART")
 			}
 		}
@@ -447,6 +514,8 @@ func (tx *Transaction) AddResponseHeader(key string, value string) {
 		return
 	}
 	keyl := strings.ToLower(key)
+	// Edge SP/HTAB is not part of a field value (RFC 9110, 5.5).
+	value = strings.Trim(value, " \t")
 	tx.variables.responseHeaders.Add(key, value)
 
 	// Most headers can be managed like that
@@ -553,16 +622,31 @@ func (tx *Transaction) ParseRequestReader(data io.Reader) (*types.Interruption, 
 // matchVariable creates MATCHED_* variables required by chains and macro expansions
 // MATCHED_VARS, MATCHED_VAR, MATCHED_VAR_NAME, MATCHED_VARS_NAMES
 func (tx *Transaction) matchVariable(match *corazarules.MatchData) {
-	var varName string
-	if match.Key_ != "" {
-		varName = match.Variable().Name() + ":" + match.Key_
-	} else {
-		varName = match.Variable().Name()
+	named := match.Variable()
+	if match.NameAs_ != variables.Unknown {
+		named = match.NameAs_
 	}
+	name := named.Name()
+	// An element of a collection is COLLECTION:key even when its key is empty.
+	// Only a keyless variable and the count of a collection have no colon.
+	hasColon := match.Key_ != "" || (named.CanBeSelected() && !match.Count_)
+
 	// Array of values
 	matchedVars := tx.variables.matchedVars
 	// Last key
 	matchedVarName := tx.variables.matchedVarName
+
+	varName := name
+	if hasColon {
+		// Reuse the previous name when it is the same variable and key, so
+		// many matches of one long key do not each keep their own copy.
+		if prev := matchedVarName.Get(); len(prev) == len(name)+1+len(match.Key_) &&
+			prev[:len(name)] == name && prev[len(name)] == ':' && prev[len(name)+1:] == match.Key_ {
+			varName = prev
+		} else {
+			varName = name + ":" + match.Key_
+		}
+	}
 	matchedVarName.Reset()
 
 	matchedVars.Add(varName, match.Value_)
@@ -662,6 +746,9 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	case rv.KeyRx != nil:
 		if m, ok := col.(collection.Keyed); ok {
 			matches = m.FindRegex(rv.KeyRx)
+			if rv.Variable == variables.RequestHeaders && !rv.Count {
+				matches = append(matches, tx.variables.requestHeadersJoined.FindRegex(rv.KeyRx)...)
+			}
 		} else {
 			// This should probably never happen, selectability is checked at parsing time
 			tx.debugLogger.Error().Str("collection", rv.Variable.Name()).Msg("attempted to use regex with non-selectable collection")
@@ -669,25 +756,45 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	case rv.KeyStr != "":
 		if m, ok := col.(collection.Keyed); ok {
 			matches = m.FindString(rv.KeyStr)
+			if rv.Variable == variables.RequestHeaders && !rv.Count {
+				matches = append(matches, tx.variables.requestHeadersJoined.FindString(rv.KeyStr)...)
+			}
 		} else {
 			// This should probably never happen, selectability is checked at parsing time
 			tx.debugLogger.Error().Str("collection", rv.Variable.Name()).Msg("attempted to use string with non-selectable collection")
 		}
 	default:
 		matches = col.FindAll()
+		if rv.Variable == variables.RequestHeaders && !rv.Count {
+			matches = append(matches, tx.variables.requestHeadersJoined.FindAll()...)
+		}
 	}
 
 	// in the most common scenario filteredMatches length will be
 	// the same as matches length, so we avoid allocating per result.
 	// We reuse the matches slice to store filtered results avoiding extra allocation.
 	filteredCount := 0
-	for _, c := range matches {
+	foldCase := !caseSensitiveKeys(rv.Variable)
+	var lastKey, lkey string
+	// A count over a whole collection or a regex selector is not lowered by key or
+	// regex exceptions; an exception for the whole target still applies.
+	countsManyKeys := rv.Count && (rv.KeyRx != nil || rv.KeyStr == "")
+	for i, c := range matches {
 		isException := false
-		lkey := strings.ToLower(c.Key())
+		if len(rv.Exceptions) > 0 && (i == 0 || c.Key() != lastKey) {
+			lastKey = c.Key()
+			lkey = lastKey
+			if foldCase {
+				lkey = stringsutil.ToLower(lastKey)
+			}
+		}
 		for _, ex := range rv.Exceptions {
+			if countsManyKeys && (ex.KeyRx != nil || ex.KeyStr != "") {
+				continue
+			}
 			// KeyStr is only meaningful without KeyRx: a regex exception from ctl
 			// carries an empty KeyStr, which would otherwise match a key named "".
-			if (ex.KeyRx != nil && ex.KeyRx.MatchString(lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || strings.ToLower(ex.KeyStr) == lkey)) {
+			if (ex.KeyRx != nil && stringsutil.MatchKeyRegex(ex.KeyRx, lkey)) || (ex.KeyRx == nil && (ex.KeyStr == "" || exceptionKey(ex.KeyStr, foldCase) == lkey)) {
 				isException = true
 				break
 			}
@@ -712,6 +819,14 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 	return matches
 }
 
+// exceptionKey lower-cases an exception key when the collection folds case.
+func exceptionKey(key string, foldCase bool) string {
+	if foldCase {
+		return stringsutil.ToLower(key)
+	}
+	return key
+}
+
 // RemoveRuleTargetByID removes the VARIABLE:KEY from the rule ID.
 // It is mostly used by CTL to dynamically remove targets from rules.
 // key is an exact string to match against the variable name; keyRx is an
@@ -719,29 +834,33 @@ func (tx *Transaction) GetField(rv ruleVariableParams) []types.MatchData {
 // key for pattern-based matching (e.g. removing all ARGS matching
 // /^json\.\d+\.field$/ from a given rule).
 func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVariable, key string, keyRx *regexp.Regexp) {
+	// ID 0 names no rule: markers and id-less rules share it.
+	if id == noID {
+		return
+	}
 	c := ruleVariableParams{
 		Variable: variable,
 		KeyStr:   key,
 		KeyRx:    keyRx,
 	}
 
-	if multiphaseEvaluation && (variable == variables.Args || variable == variables.ArgsNames) {
-		// ARGS and ARGS_NAMES have to be splitted into _GET and _POST
-		switch variable {
-		case variables.Args:
-			c.Variable = variables.ArgsGet
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
-			c.Variable = variables.ArgsPost
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
-		case variables.ArgsNames:
-			c.Variable = variables.ArgsGetNames
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
-			c.Variable = variables.ArgsPostNames
-			tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
+	// The variable is stored as the rule author wrote it (e.g. ARGS); matching
+	// against a rule's own split variables (ArgsGet/ArgsPost/ArgsPath) is
+	// resolved via ruleVariableParams.writtenVariable() when exceptions are
+	// applied, so no splitting is needed here.
+	tx.addRuleRemoveTarget(id, c)
+}
+
+// addRuleRemoveTarget stores the exclusion unless the rule already has an identical one,
+// so a ctl action that runs once per matched value does not grow the list.
+func (tx *Transaction) addRuleRemoveTarget(id int, c ruleVariableParams) {
+	list := tx.ruleRemoveTargetByID[id]
+	for i := len(list) - 1; i >= 0; i-- {
+		if e := list[i]; e.Variable == c.Variable && e.KeyStr == c.KeyStr && e.KeyRx == c.KeyRx {
+			return
 		}
-		return
 	}
-	tx.ruleRemoveTargetByID[id] = append(tx.ruleRemoveTargetByID[id], c)
+	tx.ruleRemoveTargetByID[id] = append(list, c)
 }
 
 // RemoveRuleByID Removes a rule from the transaction
@@ -772,15 +891,9 @@ func (tx *Transaction) ProcessConnection(client string, cPort int, server string
 	p := strconv.Itoa(cPort)
 	p2 := strconv.Itoa(sPort)
 
-	// Modsecurity removed this, so maybe we do the same, such a copycat
-	// addr, err := net.LookupAddr(client)
-	// if err == nil {
-	// 	tx.Variables.VARIABLE_REMOTE_HOST.Set(addr[0])
-	// }else{
-	// 	tx.Variables.VARIABLE_REMOTE_HOST.Set(client)
-	// }
-
 	tx.variables.remoteAddr.Set(client)
+	// No reverse lookup is made: REMOTE_HOST holds the client address.
+	tx.variables.remoteHost.Set(client)
 	tx.variables.remotePort.Set(p)
 	tx.variables.serverAddr.Set(server)
 	tx.variables.serverPort.Set(p2)
@@ -807,6 +920,7 @@ func (tx *Transaction) AddGetRequestArgument(key string, value string) {
 		return
 	}
 	tx.variables.argsGet.Add(key, value)
+	addPHPAlias(tx.variables.argsGet, key, value)
 }
 
 // AddPostRequestArgument
@@ -817,6 +931,14 @@ func (tx *Transaction) AddPostRequestArgument(key string, value string) {
 		return
 	}
 	tx.variables.argsPost.Add(key, value)
+	addPHPAlias(tx.variables.argsPost, key, value)
+}
+
+// addPHPAlias also files the pair under the name a PHP backend would use.
+func addPHPAlias(c *collections.NamedCollection, key, value string) {
+	if alias := urlutil.PHPName(key); alias != "" && alias != key {
+		c.AddAlias(alias, value)
+	}
 }
 
 // AddPathRequestArgument
@@ -849,6 +971,42 @@ func (tx *Transaction) AddResponseArgument(key string, value string) {
 	tx.variables.responseArgs.Add(key, value)
 }
 
+// originFormTarget returns an absolute-form target ("scheme://authority/path?query")
+// in origin form ("/path?query"), and any other target unchanged. It works on the
+// text, so a target that url.ParseRequestURI rejects is cut the same way.
+func originFormTarget(uri string) string {
+	scheme, rest, ok := strings.Cut(uri, "://")
+	if !ok || !isURIScheme(scheme) {
+		return uri
+	}
+	i := strings.IndexAny(rest, "/?")
+	if i < 0 {
+		return "/"
+	}
+	if rest[i] != '/' {
+		// No path before the query: origin form has at least "/" (RFC 9112, 3.2.1).
+		return "/" + rest[i:]
+	}
+	return rest[i:]
+}
+
+// isURIScheme reports whether s is a URI scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func isURIScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // ProcessURI Performs the analysis on the URI and all the query string variables.
 // This method should be called at very beginning of a request process, it is
 // expected to be executed prior to the virtual host resolution, when the
@@ -868,9 +1026,15 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 
 	var err error
 
-	// we remove anchors
+	// A raw "#" is not valid in a request-target and servers read it differently.
+	// Drop it from the path only, keep the whole query, and flag the URI.
 	if in := strings.Index(uri, "#"); in != -1 {
-		uri = uri[:in]
+		tx.variables.uriParseError.Set("1")
+		if posRawQuery := strings.Index(uri, "?"); posRawQuery == -1 {
+			uri = uri[:in]
+		} else if in < posRawQuery {
+			uri = uri[:in] + uri[posRawQuery:]
+		}
 	}
 	path := ""
 	parsedURL, err := url.ParseRequestURI(uri)
@@ -883,19 +1047,37 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		// GHSA-x26q-wvhg-fh4m. REQUEST_URI_RAW (set above, before the parse) always
 		// has the untouched URI regardless of this fallback.
 		tx.variables.uriParseError.Set("1")
-		tx.variables.requestURI.Set(uri)
-		if posRawQuery := strings.Index(uri, "?"); posRawQuery != -1 {
-			path = uri[:posRawQuery]
-			query = uri[posRawQuery+1:]
+		// As below, an absolute-form target loses its scheme and host here.
+		target := originFormTarget(uri)
+		tx.variables.requestURI.Set(target)
+		if before, after, ok := strings.Cut(target, "?"); ok {
+			path = before
+			query = after
 			tx.ExtractGetArguments(query)
 		} else {
-			path = uri
+			path = target
 		}
 	} else {
 		tx.ExtractGetArguments(parsedURL.RawQuery)
-		tx.variables.requestURI.Set(parsedURL.String())
+		// REQUEST_URI is the path and query as received; an absolute-form target keeps
+		// its scheme and host only in REQUEST_URI_RAW and REQUEST_LINE. The text is not
+		// re-encoded: String() would escape the path when one byte needs it.
+		tx.variables.requestURI.Set(originFormTarget(uri))
 		path = parsedURL.Path
 		query = parsedURL.RawQuery
+		switch {
+		case parsedURL.Opaque != "" && method != "CONNECT":
+			// "scheme:rest" parses without error but leaves Path empty. Flag it and
+			// expose the decoded rest; CONNECT (host:port) has no path.
+			tx.variables.uriParseError.Set("1")
+			path = parsedURL.Opaque
+			if unescaped, err := url.PathUnescape(path); err == nil {
+				path = unescaped
+			}
+		case parsedURL.Opaque == "" && path == "":
+			// An empty path in absolute form means "/" (RFC 9110, section 4.2.3).
+			path = "/"
+		}
 	}
 	offset := strings.LastIndexAny(path, "/\\")
 	if offset != -1 && len(path) > offset+1 {
@@ -904,6 +1086,7 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		tx.variables.requestBasename.Set(path)
 	}
 	tx.variables.requestFilename.Set(path)
+	tx.variables.pathInfo.Set(path)
 
 	tx.variables.queryString.Set(query)
 }
@@ -941,6 +1124,11 @@ func (tx *Transaction) ProcessRequestHeaders() *types.Interruption {
 		return tx.interruption
 	}
 
+	// A backend may join repeated lines with a comma; rules also see that value.
+	tx.variables.requestHeaders.EachRepeated(func(key string, values []string) {
+		tx.variables.requestHeadersJoined.Add(key, strings.Join(values, ", "))
+	})
+
 	tx.WAF.Rules.Eval(types.PhaseRequestHeaders, tx)
 	return tx.interruption
 }
@@ -952,6 +1140,40 @@ func setAndReturnBodyLimitInterruption(tx *Transaction, status int) (*types.Inte
 		Action: "deny",
 	}
 	return tx.interruption, 0, nil
+}
+
+// syncRequestBodyLimit gives the buffer the transaction's limit, which ctl may have changed.
+func (tx *Transaction) syncRequestBodyLimit() {
+	opts := &tx.requestBodyBuffer.options
+	opts.Limit = tx.RequestBodyLimit
+	if tx.WAF.requestBodyInMemoryLimit == nil {
+		opts.MemoryLimit = tx.RequestBodyLimit
+	}
+}
+
+// syncResponseBodyLimit gives the buffer the transaction's limit, which ctl may have changed.
+func (tx *Transaction) syncResponseBodyLimit() {
+	opts := &tx.responseBodyBuffer.options
+	opts.Limit = tx.ResponseBodyLimit
+	opts.MemoryLimit = tx.ResponseBodyLimit
+}
+
+// requestBodyLimitAction is the action to take when the request body limit is
+// reached. In DetectionOnly the WAF forces ProcessPartial; a transaction that
+// ctl:ruleEngine switched to On uses the value the operator wrote.
+func (tx *Transaction) requestBodyLimitAction() types.BodyLimitAction {
+	if tx.WAF.DetectionOnlyOverrodeBodyLimits && tx.RuleEngine != types.RuleEngineDetectionOnly {
+		return tx.WAF.ConfiguredRequestBodyLimitAction
+	}
+	return tx.WAF.RequestBodyLimitAction
+}
+
+// responseBodyLimitAction is requestBodyLimitAction for the response body.
+func (tx *Transaction) responseBodyLimitAction() types.BodyLimitAction {
+	if tx.WAF.DetectionOnlyOverrodeBodyLimits && tx.RuleEngine != types.RuleEngineDetectionOnly {
+		return tx.WAF.ConfiguredResponseBodyLimitAction
+	}
+	return tx.WAF.ResponseBodyLimitAction
 }
 
 // WriteRequestBody writes bytes from a slice of bytes into the request body,
@@ -969,11 +1191,11 @@ func (tx *Transaction) WriteRequestBody(b []byte) (*types.Interruption, int, err
 	if tx.RequestBodyLimit == tx.requestBodyBuffer.length {
 		// tx.RequestBodyLimit will never be zero so if this happened, we have an
 		// interruption (that has been previously raised, but ignored by the connector) for sure.
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -991,17 +1213,18 @@ func (tx *Transaction) WriteRequestBody(b []byte) (*types.Interruption, int, err
 
 	if tx.requestBodyBuffer.length+writingBytes >= tx.RequestBodyLimit {
 		tx.variables.inboundDataError.Set("1")
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			// We interrupt this transaction in case RequestBodyLimitAction is Reject
 			return setAndReturnBodyLimitInterruption(tx, 413)
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			writingBytes = tx.RequestBodyLimit - tx.requestBodyBuffer.length
 			runProcessRequestBody = true
 		}
 	}
 
+	tx.syncRequestBodyLimit()
 	w, err := tx.requestBodyBuffer.Write(b[:writingBytes])
 	if err != nil {
 		return nil, 0, err
@@ -1034,11 +1257,11 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 	if tx.RequestBodyLimit == tx.requestBodyBuffer.length {
 		// tx.RequestBodyLimit will never be zero so if this happened, we have an
 		// interruption (that has been previously raised, but ignored by the connector) for sure.
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -1057,11 +1280,11 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 		}
 		if tx.requestBodyBuffer.length+writingBytes >= tx.RequestBodyLimit {
 			tx.variables.inboundDataError.Set("1")
-			if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+			if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 				return setAndReturnBodyLimitInterruption(tx, 413)
 			}
 
-			if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+			if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 				writingBytes = tx.RequestBodyLimit - tx.requestBodyBuffer.length
 				runProcessRequestBody = true
 			}
@@ -1070,6 +1293,7 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 		writingBytes = tx.RequestBodyLimit - tx.requestBodyBuffer.length
 	}
 
+	tx.syncRequestBodyLimit()
 	w, err := io.CopyN(tx.requestBodyBuffer, r, writingBytes)
 	if err != nil && err != io.EOF {
 		return nil, int(w), err
@@ -1077,11 +1301,11 @@ func (tx *Transaction) ReadRequestBodyFrom(r io.Reader) (*types.Interruption, in
 
 	if tx.requestBodyBuffer.length == tx.RequestBodyLimit {
 		tx.variables.inboundDataError.Set("1")
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionReject {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionReject {
 			return setAndReturnBodyLimitInterruption(tx, 413)
 		}
 
-		if tx.WAF.RequestBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.requestBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			runProcessRequestBody = true
 		}
 	}
@@ -1124,11 +1348,21 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, nil
 	}
 
+	// The request line and "\n", header lines ("name: value\n"), the blank
+	// separator and the buffered body, as setFullRequest builds them.
+	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n")+len("\n\n")) + tx.requestBodyBuffer.length
+	for _, h := range tx.variables.requestHeaders.FindAll() {
+		fullRequestLength += int64(len(h.Key()) + len(": ") + len(h.Value()) + len("\n"))
+	}
+	tx.variables.fullRequestLength.Set(strconv.FormatInt(fullRequestLength, 10))
+
 	// we won't process empty request bodies or disabled RequestBodyAccess
 	if !tx.RequestBodyAccess || tx.requestBodyBuffer.length == 0 {
 		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
 		return tx.interruption, nil
 	}
+	// REQUEST_BODY_LENGTH is the buffered size for every body format, set before any processor runs.
+	tx.variables.requestBodyLength.Set(strconv.FormatInt(tx.requestBodyBuffer.length, 10))
 	mimeType := ""
 	if m := tx.variables.requestHeaders.Get("content-type"); len(m) > 0 {
 		mimeType = m[0]
@@ -1195,6 +1429,10 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 // Note: Remember to check for a possible intervention.
 func (tx *Transaction) ProcessResponseHeaders(code int, proto string) *types.Interruption {
 	if tx.IsRuleEngineOff() {
+		// No rules run, but the audit log still decides on the response status
+		// (SecAuditLogRelevantStatus), so record it.
+		tx.variables.responseStatus.Set(strconv.Itoa(code))
+		tx.variables.responseProtocol.Set(proto)
 		return nil
 	}
 
@@ -1217,6 +1455,10 @@ func (tx *Transaction) ProcessResponseHeaders(code int, proto string) *types.Int
 	return tx.interruption
 }
 
+// defaultResponseBodyMimeTypes applies until a SecResponseBodyMimeType or
+// SecResponseBodyMimeTypesClear directive sets the list, as in ModSecurity.
+var defaultResponseBodyMimeTypes = []string{"text/plain", "text/html"}
+
 // IsResponseBodyProcessable returns true if the response body meets the
 // criteria to be processed, response headers must be set before this.
 // The content-type response header must be in the SecResponseBodyMimeType
@@ -1228,8 +1470,18 @@ func (tx *Transaction) IsResponseBodyProcessable() bool {
 		// we force the response body to be processed because of the ctl:forceResponseBodyVariable
 		return true
 	}
-	ct := tx.variables.responseContentType.Get()
-	return stringsutil.InSlice(ct, tx.WAF.ResponseBodyMimeTypes)
+	// Compared as a media type: case-insensitive, whitespace before ';' ignored.
+	ct := strings.TrimSpace(tx.variables.responseContentType.Get())
+	mimeTypes := tx.WAF.ResponseBodyMimeTypes
+	if mimeTypes == nil {
+		mimeTypes = defaultResponseBodyMimeTypes
+	}
+	for _, mimeType := range mimeTypes {
+		if strings.EqualFold(ct, mimeType) {
+			return true
+		}
+	}
+	return false
 }
 
 // WriteResponseBody writes bytes from a slice of bytes into the response body,
@@ -1247,11 +1499,11 @@ func (tx *Transaction) WriteResponseBody(b []byte) (*types.Interruption, int, er
 	if tx.ResponseBodyLimit == tx.responseBodyBuffer.length {
 		// tx.ResponseBodyLimit will never be zero so if this happened, we have an
 		// interruption for sure.
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -1262,16 +1514,17 @@ func (tx *Transaction) WriteResponseBody(b []byte) (*types.Interruption, int, er
 	)
 	if tx.responseBodyBuffer.length+writingBytes >= tx.ResponseBodyLimit {
 		tx.variables.outboundDataError.Set("1")
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			// We interrupt this transaction in case ResponseBodyLimitAction is Reject
 			return setAndReturnBodyLimitInterruption(tx, 500)
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			writingBytes = tx.ResponseBodyLimit - tx.responseBodyBuffer.length
 			runProcessResponseBody = true
 		}
 	}
+	tx.syncResponseBodyLimit()
 	w, err := tx.responseBodyBuffer.Write(b[:writingBytes])
 	if err != nil {
 		return nil, 0, err
@@ -1296,11 +1549,11 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 	}
 
 	if tx.ResponseBodyLimit == tx.responseBodyBuffer.length {
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			return tx.interruption, 0, nil
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			return nil, 0, nil
 		}
 	}
@@ -1313,11 +1566,11 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 		writingBytes = int64(l.Len())
 		if tx.responseBodyBuffer.length+writingBytes >= tx.ResponseBodyLimit {
 			tx.variables.outboundDataError.Set("1")
-			if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+			if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 				return setAndReturnBodyLimitInterruption(tx, 500)
 			}
 
-			if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+			if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 				writingBytes = tx.ResponseBodyLimit - tx.responseBodyBuffer.length
 				runProcessResponseBody = true
 			}
@@ -1326,6 +1579,7 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 		writingBytes = tx.ResponseBodyLimit - tx.responseBodyBuffer.length
 	}
 
+	tx.syncResponseBodyLimit()
 	w, err := io.CopyN(tx.responseBodyBuffer, r, writingBytes)
 	if err != nil && err != io.EOF {
 		return nil, int(w), err
@@ -1333,11 +1587,11 @@ func (tx *Transaction) ReadResponseBodyFrom(r io.Reader) (*types.Interruption, i
 
 	if tx.responseBodyBuffer.length == tx.ResponseBodyLimit {
 		tx.variables.outboundDataError.Set("1")
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionReject {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionReject {
 			return setAndReturnBodyLimitInterruption(tx, 500)
 		}
 
-		if tx.WAF.ResponseBodyLimitAction == types.BodyLimitActionProcessPartial {
+		if tx.responseBodyLimitAction() == types.BodyLimitActionProcessPartial {
 			runProcessResponseBody = true
 		}
 	}
@@ -1396,6 +1650,17 @@ func (tx *Transaction) ProcessResponseBody() (*types.Interruption, error) {
 		return tx.interruption, err
 	}
 
+	// RESPONSE_BODY and its length are set whether or not a processor is selected;
+	// a processor only adds its own collections.
+	buf := new(strings.Builder)
+	length, err := io.Copy(buf, reader)
+	if err != nil {
+		return tx.interruption, err
+	}
+	body := buf.String()
+	tx.variables.responseContentLength.Set(strconv.FormatInt(length, 10))
+	tx.variables.responseBody.Set(body)
+
 	if bp := tx.variables.resBodyProcessor.Get(); bp != "" {
 		b, err := bodyprocessors.GetBodyProcessor(bp)
 		if err != nil {
@@ -1405,21 +1670,13 @@ func (tx *Transaction) ProcessResponseBody() (*types.Interruption, error) {
 		}
 
 		tx.debugLogger.Debug().Str("body_processor", bp).Msg("Attempting to process response body")
-		if err := b.ProcessResponse(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
+		if err := b.ProcessResponse(strings.NewReader(body), tx.Variables(), plugintypes.BodyProcessorOptions{
 			ResponseBodyRecursionLimit: tx.WAF.ResponseBodyJsonDepthLimit,
 			ArgumentLimit:              tx.WAF.ArgumentLimit,
 		}); err != nil {
 			tx.debugLogger.Error().Err(err).Msg("Failed to process response body")
 			tx.generateResponseBodyError(err)
 		}
-	} else {
-		buf := new(strings.Builder)
-		length, err := io.Copy(buf, reader)
-		if err != nil {
-			return tx.interruption, err
-		}
-		tx.variables.responseContentLength.Set(strconv.FormatInt(length, 10))
-		tx.variables.responseBody.Set(buf.String())
 	}
 	tx.WAF.Rules.Eval(types.PhaseResponseBody, tx)
 	return tx.interruption, nil
@@ -1555,6 +1812,13 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 			Msg("Error converting request length to integer")
 	}
 
+	// HIGHEST_SEVERITY keeps its default of 255 when no matched rule declared a
+	// severity. That is not a severity, so the record leaves the field empty.
+	highestSeverity := tx.variables.highestSeverity.Get()
+	if highestSeverity == strconv.Itoa(defaultHighestSeverity) {
+		highestSeverity = ""
+	}
+
 	// YYYY/MM/DD HH:mm:ss
 	ts := time.Unix(0, tx.Timestamp).Format("2006/01/02 15:04:05")
 	al.Transaction_ = auditlog.Transaction{
@@ -1567,13 +1831,18 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		HostPort_:      hostPort,
 		ServerID_:      tx.variables.serverName.Get(), // TODO check
 		Request_: &auditlog.TransactionRequest{
-			Method_:   tx.variables.requestMethod.Get(),
-			URI_:      tx.variables.requestURI.Get(),
-			Protocol_: tx.variables.requestProtocol.Get(),
-			Args_:     tx.variables.args,
-			Length_:   int32(requestLength),
+			Method_:      tx.variables.requestMethod.Get(),
+			URI_:         tx.variables.requestURI.Get(),
+			Protocol_:    tx.variables.requestProtocol.Get(),
+			HTTPVersion_: tx.variables.requestProtocol.Get(),
+			// Body arguments are only recorded together with the body (parts C or I).
+			// Copied: the pooled transaction's maps are reused after Close.
+			Args_: collections.NewConcatKeyed(variables.Args,
+				tx.variables.argsGet.Copy(), tx.variables.argsPath.Copy()),
+			Length_: int32(requestLength),
 		},
-		IsInterrupted_: tx.IsInterrupted(),
+		HighestSeverity_: highestSeverity,
+		IsInterrupted_:   tx.IsInterrupted(),
 	}
 
 	var auditLogPartAuditLogTrailerSet, auditLogPartRulesMatchedSet bool
@@ -1581,12 +1850,25 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		switch part {
 		case types.AuditLogPartRequestHeaders:
 			al.Transaction_.Request_.Headers_ = tx.variables.requestHeaders.Data()
+		case types.AuditLogPartRequestBodyAlternative:
+			// Copied: the pooled transaction's maps are reused after Close.
+			al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args,
+				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy())
 		case types.AuditLogPartRequestBody:
+			// Copied: the pooled transaction's maps are reused after Close.
+			al.Transaction_.Request_.Args_ = collections.NewConcatKeyed(variables.Args,
+				tx.variables.argsGet.Copy(), tx.variables.argsPost.Copy(), tx.variables.argsPath.Copy())
 			reader, err := tx.requestBodyBuffer.Reader()
 			if err == nil {
-				content, err := io.ReadAll(reader)
+				// A body kept in memory is at most MemoryLimit bytes, so only a spooled body is cut.
+				limit := tx.requestBodyBuffer.options.MemoryLimit
+				content, err := io.ReadAll(io.LimitReader(reader, limit))
 				if err == nil {
-					al.Transaction_.Request_.Body_ = string(content)
+					body := string(content)
+					if omitted := tx.requestBodyBuffer.Size() - int64(len(content)); omitted > 0 {
+						body += "... (" + strconv.FormatInt(omitted, 10) + " bytes omitted)"
+					}
+					al.Transaction_.Request_.Body_ = body
 				}
 			}
 
@@ -1605,7 +1887,12 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				al.Transaction_.Response_ = &auditlog.TransactionResponse{}
 			}
 			status, _ := strconv.Atoi(tx.variables.responseStatus.Get())
+			if tx.IsInterrupted() && tx.interruption.Status != 0 {
+				// Log the status the engine asked for, as ProcessLogging does for relevance.
+				status = tx.interruption.Status
+			}
 			al.Transaction_.Response_.Status_ = status
+			al.Transaction_.Response_.Protocol_ = tx.variables.responseProtocol.Get()
 			al.Transaction_.Response_.Headers_ = tx.variables.responseHeaders.Data()
 		case types.AuditLogPartAuditLogTrailer:
 			auditLogPartAuditLogTrailerSet = true
@@ -1616,6 +1903,8 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				RuleEngine_: tx.RuleEngine.String(),
 				Stopwatch_:  tx.GetStopWatch(),
 				Rulesets_:   tx.WAF.ComponentNames,
+				SensorID_:   tx.WAF.SensorID,
+				WebAppID_:   tx.WAF.WebAppID,
 			}
 		case types.AuditLogPartRulesMatched:
 			auditLogPartRulesMatchedSet = true
@@ -1629,6 +1918,11 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				mrWithlog, ok := mr.(*corazarules.MatchedRule)
 				if ok && mrWithlog.Audit() {
 					r := mr.Rule()
+					// Built once per rule and kept on its first message only.
+					var errorLog string
+					if auditLogPartAuditLogTrailerSet && len(mr.MatchedDatas()) > 0 {
+						errorLog = mr.ErrorLog()
+					}
 					for _, matchData := range mr.MatchedDatas() {
 						newAlEntry := auditlog.Message{
 							Actionset_: strings.Join(tx.WAF.ComponentNames, " "),
@@ -1650,9 +1944,8 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 						}
 						// If AuditLogPartAuditLogTrailer (H) is set, we expect to log the error messages emitted by the rules
 						// in the audit log
-						if auditLogPartAuditLogTrailerSet {
-							newAlEntry.ErrorMessage_ = mr.ErrorLog()
-						}
+						newAlEntry.ErrorMessage_ = errorLog
+						errorLog = ""
 						al.Messages_ = append(al.Messages_, newAlEntry)
 					}
 				}
@@ -1677,18 +1970,35 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 	return al
 }
 
+const (
+	// Longest file name kept in the audit log, and the share of the total for all names.
+	maxAuditLogFileNameLength  = 1024
+	minAuditLogFileNameLength  = 32
+	maxAuditLogFileNamesLength = 64 << 10
+)
+
 // auditLogCollectFiles collects uploaded file metadata from transaction variables
 // for use in audit log parts (Part J).
 func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionRequestFiles {
 	var files []plugintypes.AuditLogTransactionRequestFiles
-	for _, file := range tx.variables.files.Get("") {
+	names := tx.variables.files.Get("")
+	// Each name is cut so that all names together stay near maxAuditLogFileNamesLength.
+	limit := maxAuditLogFileNameLength
+	if n := len(names); n > 0 {
+		limit = max(minAuditLogFileNameLength, min(limit, maxAuditLogFileNamesLength/n))
+	}
+	// seen counts earlier uses of a filename: the n-th use takes the n-th size.
+	seen := map[string]int{}
+	for _, file := range names {
 		var size int64
-		if fs := tx.variables.filesSizes.Get(file); len(fs) > 0 {
-			parsed, err := strconv.ParseInt(fs[0], 10, 64)
+		n := seen[strings.ToLower(file)]
+		seen[strings.ToLower(file)]++
+		if fs := tx.variables.filesSizes.Get(file); n < len(fs) {
+			parsed, err := strconv.ParseInt(fs[n], 10, 64)
 			if err != nil {
 				tx.DebugLogger().Debug().
 					Str("file", file).
-					Str("raw_size", fs[0]).
+					Str("raw_size", fs[n]).
 					Err(err).
 					Msg("Failed to parse file size for audit log")
 			} else {
@@ -1696,9 +2006,13 @@ func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionR
 			}
 		}
 		ext := filepath.Ext(file)
+		name := file
+		if len(name) > limit {
+			name = name[:limit] + "..."
+		}
 		at := auditlog.TransactionRequestFiles{
 			Size_: size,
-			Name_: file,
+			Name_: name,
 			Mime_: mime.TypeByExtension(ext),
 		}
 		files = append(files, at)
@@ -1710,7 +2024,14 @@ func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionR
 // This method helps the GC to clean up the transaction faster and release resources
 // It also allows caches the transaction back into the sync.Pool
 func (tx *Transaction) Close() error {
+	// newTransaction always sets a context, and Close clears it below, so a nil
+	// context means the transaction is already back in the pool. Returning it a
+	// second time would hand the same object to two requests.
+	if tx.context == nil {
+		return nil
+	}
 	defer tx.WAF.txPool.Put(tx)
+	defer func() { tx.context = nil }()
 
 	var errs []error
 	if environment.HasAccessToFS {
@@ -1733,6 +2054,13 @@ func (tx *Transaction) Close() error {
 	}
 
 	tx.variables.reset()
+	// Each phase empties the cache when it ends, so entries are only left here when a
+	// phase did not finish, for instance after a panic in a rule that the caller
+	// recovered (net/http does). They point to values the collections have just
+	// released, and would keep them alive while the transaction sits in the pool.
+	for k := range tx.transformationCache {
+		delete(tx.transformationCache, k)
+	}
 	if err := tx.requestBodyBuffer.Reset(); err != nil {
 		errs = append(errs, fmt.Errorf("reseting request body buffer: %v", err))
 	}
@@ -1793,9 +2121,21 @@ func (tx *Transaction) generateResponseBodyError(err error) {
 	tx.variables.resBodyProcessorErrorMsg.Set(err.Error())
 }
 
-// setTimeVariables sets all the time variables
+// setTimeVariables sets all the time variables from the transaction timestamp
 func (tx *Transaction) setTimeVariables() {
-	timestamp := time.Unix(0, tx.Timestamp)
+	tx.setTimeVariablesAt(time.Unix(0, tx.Timestamp))
+}
+
+// refreshTimeVariables moves the time variables to now once the second changed.
+func (tx *Transaction) refreshTimeVariables(now time.Time) {
+	var buf [20]byte
+	if tx.variables.timeEpoch.Get() == string(strconv.AppendInt(buf[:0], now.Unix(), 10)) {
+		return
+	}
+	tx.setTimeVariablesAt(now)
+}
+
+func (tx *Transaction) setTimeVariablesAt(timestamp time.Time) {
 	tx.variables.timeEpoch.Set(strconv.FormatInt(timestamp.Unix(), 10))
 
 	timeOnly := timestamp.Format(time.TimeOnly)
@@ -1814,6 +2154,10 @@ func (tx *Transaction) setTimeVariables() {
 
 // TransactionVariables has pointers to all the variables of the transaction
 type TransactionVariables struct {
+	// operatorCache holds results operators keep until the variables are reset.
+	operatorCache map[any]any
+	// transformationCacheBytes counts what the phase's transformation cache holds.
+	transformationCacheBytes     int
 	args                         *collections.ConcatKeyed
 	argsCombinedSize             *collections.SizeCollection
 	argsGet                      *collections.NamedCollection
@@ -1863,8 +2207,12 @@ type TransactionVariables struct {
 	requestCookies               *collections.NamedCollection
 	requestCookiesNames          collection.Keyed
 	requestFilename              *collections.Single
+	pathInfo                     *collections.Single
+	authType                     *collections.Single
+	fullRequest                  *collections.Single
 	requestHeaders               *collections.NamedCollection
 	requestHeadersNames          collection.Keyed
+	requestHeadersJoined         *collections.Map
 	requestLine                  *collections.Single
 	requestMethod                *collections.Single
 	requestProtocol              *collections.Single
@@ -1891,7 +2239,7 @@ type TransactionVariables struct {
 	urlencodedError              *collections.Single
 	uriParseError                *collections.Single
 	argumentsLimitReached        *collections.Single
-	xml                          *collections.Map
+	xml                          *collections.ConcatKeyed
 	resBodyError                 *collections.Single
 	resBodyErrorMsg              *collections.Single
 	resBodyProcessorError        *collections.Single
@@ -1934,6 +2282,9 @@ func NewTransactionVariables() *TransactionVariables {
 	v.requestBody = collections.NewSingle(variables.RequestBody)
 	v.requestBodyLength = collections.NewSingle(variables.RequestBodyLength)
 	v.requestFilename = collections.NewSingle(variables.RequestFilename)
+	v.pathInfo = collections.NewSingle(variables.PathInfo)
+	v.authType = collections.NewSingle(variables.AuthType)
+	v.fullRequest = collections.NewSingle(variables.FullRequest)
 	v.requestLine = collections.NewSingle(variables.RequestLine)
 	v.requestMethod = collections.NewSingle(variables.RequestMethod)
 	v.requestProtocol = collections.NewSingle(variables.RequestProtocol)
@@ -1967,6 +2318,7 @@ func NewTransactionVariables() *TransactionVariables {
 	v.requestCookiesNames = v.requestCookies.Names(variables.RequestCookiesNames)
 	v.requestHeaders = collections.NewNamedCollection(variables.RequestHeaders)
 	v.requestHeadersNames = v.requestHeaders.Names(variables.RequestHeadersNames)
+	v.requestHeadersJoined = collections.NewMap(variables.RequestHeaders)
 	v.responseHeaders = collections.NewNamedCollection(variables.ResponseHeaders)
 	v.responseHeadersNames = v.responseHeaders.Names(variables.ResponseHeadersNames)
 	v.resBodyProcessor = collections.NewSingle(variables.ResBodyProcessor)
@@ -1993,8 +2345,8 @@ func NewTransactionVariables() *TransactionVariables {
 	v.timeWday = collections.NewSingle(variables.TimeWday)
 	v.timeYear = collections.NewSingle(variables.TimeYear)
 
-	// XML is a pointer to RequestXML
-	v.xml = v.requestXML
+	// XML is a view over RequestXML that reports matches as XML, not REQUEST_XML.
+	v.xml = collections.NewConcatKeyed(variables.XML, v.requestXML)
 
 	if shouldUseCaseSensitiveNamedCollection {
 		v.argsGet = collections.NewCaseSensitiveNamedCollection(variables.ArgsGet)
@@ -2008,7 +2360,7 @@ func NewTransactionVariables() *TransactionVariables {
 
 	v.argsGetNames = v.argsGet.Names(variables.ArgsGetNames)
 	v.argsPostNames = v.argsPost.Names(variables.ArgsPostNames)
-	v.argsCombinedSize = collections.NewSizeCollection(variables.ArgsCombinedSize, v.argsGet, v.argsPost)
+	v.argsCombinedSize = collections.NewSizeCollection(variables.ArgsCombinedSize, v.argsGet, v.argsPost, v.argsPath)
 	v.args = collections.NewConcatKeyed(
 		variables.Args,
 		v.argsGet,
@@ -2298,7 +2650,8 @@ func (v *TransactionVariables) RequestCookiesNames() collection.Keyed {
 }
 
 func (v *TransactionVariables) XML() collection.Map {
-	return v.xml
+	// The writable map holding the data; v.xml is the read-only view.
+	return v.requestXML
 }
 
 func (v *TransactionVariables) RequestXML() collection.Map {
@@ -2505,6 +2858,15 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 	if !f(variables.RequestFilename, v.requestFilename) {
 		return
 	}
+	if !f(variables.PathInfo, v.pathInfo) {
+		return
+	}
+	if !f(variables.AuthType, v.authType) {
+		return
+	}
+	if !f(variables.FullRequest, v.fullRequest) {
+		return
+	}
 	if !f(variables.RequestHeaders, v.requestHeaders) {
 		return
 	}
@@ -2557,6 +2919,18 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 		return
 	}
 	if !f(variables.ResBodyProcessor, v.resBodyProcessor) {
+		return
+	}
+	if !f(variables.ResBodyError, v.resBodyError) {
+		return
+	}
+	if !f(variables.ResBodyErrorMsg, v.resBodyErrorMsg) {
+		return
+	}
+	if !f(variables.ResBodyProcessorError, v.resBodyProcessorError) {
+		return
+	}
+	if !f(variables.ResBodyProcessorErrorMsg, v.resBodyProcessorErrorMsg) {
 		return
 	}
 	if !f(variables.Rule, v.rule) {
@@ -2641,6 +3015,9 @@ type resettable interface {
 }
 
 func (v *TransactionVariables) reset() {
+	v.operatorCache = nil
+	v.transformationCacheBytes = 0
+	v.requestHeadersJoined.Reset()
 	v.All(func(_ variables.RuleVariable, col collection.Collection) bool {
 		if r, ok := col.(resettable); ok {
 			r.Reset()

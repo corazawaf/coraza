@@ -5,7 +5,9 @@ package strings
 
 import (
 	"math/rand/v2"
+	"slices"
 	"strings"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -105,12 +107,7 @@ func UnescapeQuotedString(s string) string {
 
 // InSlice returns true if the string is in the slice
 func InSlice(a string, list []string) bool {
-	for _, b := range list {
-		if b == a {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, a)
 }
 
 // WrapUnsafe wraps the provided buffer as a string. The buffer
@@ -145,4 +142,25 @@ func HasRegex(s string) (bool, string) {
 		return true, s[1:lastIdx]
 	}
 	return false, s
+}
+
+// ToLower folds the case of a collection key. A key that is not valid UTF-8
+// only gets its ASCII letters folded, so different undecodable bytes stay apart.
+func ToLower(s string) string {
+	if utf8.ValidString(s) {
+		return strings.ToLower(s)
+	}
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// TrimASCIISpace trims ASCII white space (space, \t, \n, \v, \f, \r) from both
+// ends of s. Unlike strings.TrimSpace it keeps Unicode spaces such as U+00A0.
+func TrimASCIISpace(s string) string {
+	return strings.Trim(s, " \t\n\v\f\r")
 }

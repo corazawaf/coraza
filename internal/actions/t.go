@@ -4,6 +4,8 @@
 package actions
 
 import (
+	"strings"
+
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
 	"github.com/corazawaf/coraza/v3/internal/transformations"
@@ -25,7 +27,8 @@ type tFn struct{}
 func (a *tFn) Init(r plugintypes.RuleMetadata, data string) error {
 	// TODO there is a chance that it won't work, it requires tests
 	// none is a special hardcoded transformation, it must remove previous transformations
-	if data == "none" {
+	// Like any other transformation name, none is case insensitive
+	if strings.EqualFold(data, "none") {
 		// remove elements
 		r.(*corazawaf.Rule).ClearTransformations()
 		return nil
@@ -46,6 +49,15 @@ func (a *tFn) Type() plugintypes.ActionType {
 
 func t() plugintypes.Action {
 	return &tFn{}
+}
+
+// IsTransformationAction returns true if the action is the built-in "t" action.
+// The built-in "t" action is configuration-only: its Init method configures transformations
+// on the rule, but it performs no operation at transaction evaluation time and does not
+// need to be stored in the rule's runtime actions.
+func IsTransformationAction(a plugintypes.Action) bool {
+	_, ok := a.(*tFn)
+	return ok
 }
 
 var (

@@ -116,6 +116,10 @@ const flattenBytesFactor = 8
 // legitimately outweigh the input.
 const flattenBytesFloor = 4096
 
+// flattenBytesPerEntry is the path length allowed per entry when capping, in
+// absolute terms, how far the flattened form may outgrow the body.
+const flattenBytesPerEntry = 512
+
 // errFlattenBudget stops the walk once the flattened form outgrows its budget.
 var errFlattenBudget = errors.New("flattened json exceeds its byte budget")
 
@@ -133,9 +137,11 @@ func readJSON(s string, maxRecursion int, argumentLimit int) (res map[string][]s
 	res = make(map[string][]string)
 	key := []byte("json")
 
-	byteBudget := len(s) * flattenBytesFactor
-	if byteBudget < flattenBytesFloor {
-		byteBudget = flattenBytesFloor
+	byteBudget := max(len(s)*flattenBytesFactor, flattenBytesFloor)
+	// Entries are bounded by argumentLimit, so what repeating paths adds does
+	// not grow with the body; cap the extra in absolute terms.
+	if argumentLimit > 0 {
+		byteBudget = min(byteBudget, len(s)+2*argumentLimit*flattenBytesPerEntry)
 	}
 
 	// The walk runs before the validity check on purpose: a body with a valid
@@ -218,8 +224,8 @@ func jsonNestingExceedsLimit(s string, limit int) bool {
 }
 
 // Transform JSON to a map[string][]string.
-// This function is recursive and will call itself for nested objects.
-// The limit in recursion is defined by maxItems.
+// It walks the text once with an explicit stack of open containers.
+// The nesting limit is maxRecursion.
 // Example input: {"data": {"name": "John", "age": 30}, "items": [1,2,3]}
 // Example output: map[string][]string{"json.data.name": {"John"}, "json.data.age": {"30"}, "json.items.0": {"1"}, "json.items.1": {"2"}, "json.items.2": {"3"}}
 // Example input: [{"data": {"name": "John", "age": 30}, "items": [1,2,3]}]
@@ -235,98 +241,250 @@ func jsonNestingExceedsLimit(s string, limit int) bool {
 // Java class names used in deserialization attacks) as a substring of the
 // generated key, and escaping would break that detection for the common,
 // non-colliding case.
+// readItems walks json with a single forward pass and an explicit stack of
+// open containers, so no call stack frame is spent per nesting level.
 func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit int, byteBudget int, usedBytes *int, argCount *int, lenCount *int, res map[string][]string) (truncated bool, err error) {
-	if argumentLimit > 0 && *argCount >= argumentLimit {
-		// Already at the configured SecArgumentsLimit: every recursive call
-		// rechecks this up front, so once the limit is hit no further level
-		// does any more work, regardless of how deeply nested the remainder
-		// of the structure is.
+	limitHit := func() bool { return argumentLimit > 0 && *argCount >= argumentLimit }
+	if limitHit() {
 		return true, nil
 	}
-	arrayLen := 0
-	var iterationError error
-	iterationTruncated := false
 	if maxRecursion <= 0 {
 		// We reached the limit of nesting we want to handle. This protects against
 		// DoS attacks using deeply nested JSON structures (e.g., {"a":{"a":{"a":...}}}).
 		return false, errors.New("max recursion reached while reading json object")
 	}
-	json.ForEach(func(key, value gjson.Result) bool {
-		if argumentLimit > 0 && *argCount >= argumentLimit {
-			iterationTruncated = true
-			return false
-		}
-		// Avoid string concatenation to maintain a single buffer for key aggregation.
-		prevParentLength := len(objKey)
-		objKey = append(objKey, '.')
-		if key.Type == gjson.String {
-			objKey = append(objKey, key.Str...)
-		} else {
-			objKey = strconv.AppendInt(objKey, int64(key.Num), 10)
-			arrayLen++
-		}
+	if !json.Exists() {
+		return false, nil
+	}
 
-		var val string
-		switch value.Type {
-		case gjson.JSON:
-			// call recursively with one less item to avoid doing infinite recursion
-			var nestedTruncated bool
-			nestedTruncated, iterationError = readItems(value, objKey, maxRecursion-1, argumentLimit, byteBudget, usedBytes, argCount, lenCount, res)
-			iterationTruncated = iterationTruncated || nestedTruncated
-			if iterationError != nil {
-				return false
-			}
-			objKey = objKey[:prevParentLength]
-			return true
-		case gjson.String:
-			val = value.Str
-		case gjson.Null:
-			val = ""
-		default:
-			// For all other types, raw JSON is what we need
-			val = value.Raw
-		}
-
-		// Checked per leaf, not only on entry to readItems: a wide object is
-		// walked entirely inside one ForEach, so a guard at the top of the
-		// function is never re-evaluated while these writes accumulate.
-		if byteBudget > 0 && *usedBytes+len(objKey)+len(val) > byteBudget {
-			// The flattened form has outgrown its budget; see flattenBytesFactor.
-			iterationError = errFlattenBudget
-			return false
-		}
-
+	// leaf stores one value under objKey; it is checked per leaf, not only on
+	// entry, because a wide container is walked without re-entering the function.
+	//
+	// A nested path and a literal property name can flatten to the identical
+	// string (e.g. {"account":{"role":"x"}} and {"account.role":"y"} both
+	// produce "json.account.role"). Values are appended rather than overwritten
+	// on such a collision, so every value stays visible to rule inspection
+	// instead of a later property silently erasing an earlier one -- see
+	// GHSA-5gj4-9gm7-2fx2.
+	leaf := func(val string) error {
 		k := string(objKey)
+		fk := foldedKey(k)
+		cost := len(k) + len(val)
+		if fk != k {
+			cost += len(fk) + len(val)
+		}
+		if byteBudget > 0 && *usedBytes+cost > byteBudget {
+			// The flattened form has outgrown its budget; see flattenBytesFactor.
+			return errFlattenBudget
+		}
 		res[k] = append(res[k], val)
-		*usedBytes += len(objKey) + len(val)
+		*usedBytes += len(k) + len(val)
 		*argCount++
-		objKey = objKey[:prevParentLength]
-
-		return true
-	})
-	// After an early stop arrayLen is short of the real length, so skip it.
-	if arrayLen > 0 && !iterationTruncated && iterationError == nil {
-		// This write happens after ForEach has returned, so neither guard
-		// inside the callback covers it. It needs both: argumentLimit, since
-		// every array level adds an entry, and byteBudget, since each of those
-		// entries repeats the full path. See GHSA-6r3q-mjv7-xr8m.
-		// Hitting the cap still sets truncated, so [{}] padding cannot hide
-		// a later array's length.
+		if fk != k {
+			res[fk] = append(res[fk], val)
+			*usedBytes += len(fk) + len(val)
+			*argCount++
+		}
+		return nil
+	}
+	// writeLen stores an array's element count under objKey. It needs both
+	// guards since it runs after the members; see GHSA-6r3q-mjv7-xr8m.
+	// Hitting the cap still sets truncated, so [{}] padding cannot hide a later array's length.
+	writeLen := func(n int) (bool, error) {
 		if argumentLimit > 0 && *lenCount >= argumentLimit {
-			iterationTruncated = true
-		} else {
-			lenStr := strconv.Itoa(arrayLen)
-			if byteBudget > 0 && *usedBytes+len(objKey)+len(lenStr) > byteBudget {
-				iterationError = errFlattenBudget
-			} else {
-				k := string(objKey)
-				res[k] = append(res[k], lenStr)
-				*usedBytes += len(objKey) + len(lenStr)
-				*lenCount++
+			return true, nil
+		}
+		lenStr := strconv.Itoa(n)
+		k := string(objKey)
+		fk := foldedKey(k)
+		cost := len(k) + len(lenStr)
+		if fk != k {
+			cost += len(fk) + len(lenStr)
+		}
+		if byteBudget > 0 && *usedBytes+cost > byteBudget {
+			return false, errFlattenBudget
+		}
+		res[k] = append(res[k], lenStr)
+		*usedBytes += len(k) + len(lenStr)
+		*lenCount++
+		if fk != k {
+			res[fk] = append(res[fk], lenStr)
+			*usedBytes += len(fk) + len(lenStr)
+			*lenCount++
+		}
+		return false, nil
+	}
+	scalar := func(r gjson.Result) string {
+		switch r.Type {
+		case gjson.String:
+			return r.Str
+		case gjson.Null:
+			return ""
+		}
+		return r.Raw
+	}
+
+	if json.Type != gjson.JSON {
+		// A scalar document is handed over as its own single element.
+		objKey = append(objKey, ".0"...)
+		if err := leaf(scalar(json)); err != nil {
+			return false, err
+		}
+		objKey = objKey[:len(objKey)-2]
+		return writeLen(1)
+	}
+
+	// One forward pass with an explicit stack of open containers, so every
+	// byte is read once whatever the nesting depth.
+	type frame struct {
+		keyLen    int
+		isObject  bool
+		arrayLen  int
+		truncated bool
+	}
+	s := json.Raw
+	n := len(s)
+	i := strings.IndexAny(s, "{[")
+	stack := []frame{{keyLen: len(objKey), isObject: s[i] == '{'}}
+	i++
+	// anyTruncated reports whether a cap was hit in any open container; it is
+	// what an error return carries.
+	anyTruncated := func() bool {
+		for _, f := range stack {
+			if f.truncated {
+				return true
 			}
+		}
+		return false
+	}
+	// pop closes the innermost container and writes its array length.
+	pop := func() error {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		objKey = objKey[:f.keyLen]
+		if f.arrayLen > 0 && !f.truncated {
+			t, err := writeLen(f.arrayLen)
+			if err != nil {
+				return err
+			}
+			f.truncated = t
+		}
+		if len(stack) == 0 {
+			truncated = f.truncated
+			return nil
+		}
+		p := &stack[len(stack)-1]
+		p.truncated = p.truncated || f.truncated
+		objKey = objKey[:p.keyLen]
+		return nil
+	}
+	for len(stack) > 0 {
+		f := &stack[len(stack)-1]
+		nested := len(stack) > 1
+		closed := false
+		var key string
+		if f.isObject {
+			for i < n && s[i] != '"' {
+				if nested && (s[i] == '}' || s[i] == ']') {
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed && i < n {
+				k := gjson.Parse(s[i:])
+				if len(k.Raw) < 2 || k.Raw[len(k.Raw)-1] != '"' {
+					i = n
+				} else {
+					key = k.Str
+					i += len(k.Raw)
+				}
+			}
+		}
+		// Find the start of the value; stray bytes are skipped.
+		isContainer := false
+		for !closed && i < n {
+			c := s[i]
+			if c == '{' || c == '[' {
+				isContainer = true
+				break
+			}
+			if c == '"' || c == '-' || c == '+' || (c >= '0' && c <= '9') || c == 't' || c == 'f' || c == 'n' || c == 'i' || c == 'I' || c == 'N' {
+				break
+			}
+			if nested && (c == '}' || c == ']') {
+				closed = true
+				break
+			}
+			i++
+		}
+		if closed {
+			i++
+			if err := pop(); err != nil {
+				return anyTruncated(), err
+			}
+			continue
+		}
+		if i >= n {
+			for len(stack) > 0 {
+				if err := pop(); err != nil {
+					return anyTruncated(), err
+				}
+			}
+			break
+		}
+		var v gjson.Result
+		if !isContainer {
+			v = gjson.Parse(s[i:])
+			if !v.Exists() || (v.Type == gjson.String && (len(v.Raw) < 2 || v.Raw[len(v.Raw)-1] != '"')) {
+				// Unreadable token: stop, as the reader of a truncated body would.
+				i = n
+				continue
+			}
+		}
+		if limitHit() {
+			return true, nil
+		}
+		objKey = append(objKey, '.')
+		if f.isObject {
+			objKey = append(objKey, key...)
+		} else {
+			objKey = strconv.AppendInt(objKey, int64(f.arrayLen), 10)
+			f.arrayLen++
+		}
+		if isContainer {
+			if len(stack)+1 > maxRecursion {
+				return anyTruncated(), errors.New("max recursion reached while reading json object")
+			}
+			stack = append(stack, frame{keyLen: len(objKey), isObject: s[i] == '{'})
+			i++
+			continue
+		}
+		i += len(v.Raw)
+		if err := leaf(scalar(v)); err != nil {
+			return anyTruncated(), err
+		}
+		objKey = objKey[:f.keyLen]
+	}
+	return truncated, nil
+}
+
+var asciiFolder = strings.NewReplacer("\u017f", "s", "\u212a", "k")
+
+// foldedKey returns k with U+017F (long s) and U+212A (Kelvin sign) written as
+// s and k, the only non-ASCII letters Go's JSON decoder matches to ASCII ones.
+func foldedKey(k string) string {
+	ascii := true
+	for i := 0; i < len(k); i++ {
+		if k[i] >= 0x80 {
+			ascii = false
+			break
 		}
 	}
-	return iterationTruncated, iterationError
+	if ascii {
+		return k
+	}
+	return asciiFolder.Replace(k)
 }
 
 func init() {

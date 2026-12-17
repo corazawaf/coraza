@@ -5,6 +5,8 @@ package corazawaf
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -32,7 +34,7 @@ func TestMatchEvaluate(t *testing.T) {
 	tx := NewWAF().NewTransaction()
 	tx.AddGetRequestArgument("test", "0")
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 1 {
 		t.Errorf("Expected 1 matchdata from a SecActions rule, got %d", len(matchdata))
@@ -56,7 +58,7 @@ func TestNoMatchEvaluate(t *testing.T) {
 	tx := NewWAF().NewTransaction()
 	tx.AddGetRequestArgument("test", "999")
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 0 {
 		t.Errorf("Expected 0 matchdata from a SecActions rule, got %d", len(matchdata))
@@ -102,7 +104,7 @@ func TestNoMatchEvaluateBecauseOfException(t *testing.T) {
 			tx := NewWAF().NewTransaction()
 			tx.AddGetRequestArgument("test", "0")
 			tx.RemoveRuleTargetByID(1, tc.variable, "test", nil)
-			var matchedValues []types.MatchData
+			var matchedValues multiphaseMatches
 			matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 			if len(matchdata) != 0 {
 				t.Errorf("Expected 0 matchdata, got %d", len(matchdata))
@@ -148,7 +150,7 @@ func TestNoMatchEvaluateBecauseOfWholeCollectionException(t *testing.T) {
 			tx.AddGetRequestArgument("other", "0")
 			// Remove with empty key should exclude the entire collection
 			tx.RemoveRuleTargetByID(1, tc.variable, "", nil)
-			var matchedValues []types.MatchData
+			var matchedValues multiphaseMatches
 			matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 			if len(matchdata) != 0 {
 				t.Errorf("Expected 0 matchdata when whole collection is excluded, got %d", len(matchdata))
@@ -157,6 +159,43 @@ func TestNoMatchEvaluateBecauseOfWholeCollectionException(t *testing.T) {
 				t.Errorf("Expected no interruption because whole collection is excluded")
 			}
 		})
+	}
+}
+
+// Not a profile: the write into the rule is only observable from a concurrent
+// transaction.
+func TestRemoveRuleTargetDoesNotWriteIntoRule(t *testing.T) {
+	r := NewRule()
+	r.ID_ = 1
+	if err := r.AddVariable(variables.ArgsGet, "", false); err != nil {
+		t.Fatal(err)
+	}
+	// Three exceptions leave spare capacity in the rule's slice, as
+	// REQUEST-999-COMMON-EXCEPTIONS-AFTER.conf does for CRS 942420 and 942421.
+	for _, key := range []string{"x1", "x2", "x3"} {
+		if err := r.AddVariableNegation(variables.ArgsGet, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.SetOperator(&dummyEqOperator{}, "@eq", "0")
+	exceptions := r.variables[0].Exceptions
+	// Without spare capacity append always copies and the check below passes
+	// whatever doEvaluate does.
+	if cap(exceptions) == len(exceptions) {
+		t.Fatal("rule's exception slice has no spare capacity")
+	}
+	exceptions = exceptions[:cap(exceptions)]
+	before := slices.Clone(exceptions)
+
+	tx := NewWAF().NewTransaction()
+	tx.AddGetRequestArgument("test", "0")
+	tx.RemoveRuleTargetByID(1, variables.ArgsGet, "test", nil)
+	var matchedValues multiphaseMatches
+	if got := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache); len(got) != 0 {
+		t.Fatalf("removed target still matched: %v", got)
+	}
+	if !slices.Equal(before, exceptions) {
+		t.Error("exclusion from ctl:ruleRemoveTarget was written into the rule shared by all transactions")
 	}
 }
 
@@ -185,7 +224,7 @@ func TestFlowActionIfDetectionOnlyEngine(t *testing.T) {
 	tx := NewWAF().NewTransaction()
 	tx.RuleEngine = types.RuleEngineDetectionOnly
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 1 {
 		t.Errorf("Expected 1 matchdata, got %d", len(matchdata))
@@ -239,7 +278,7 @@ func TestDisruptiveActionFromChainNotEvaluated(t *testing.T) {
 	r.Chain = chainedRule
 	tx := NewWAF().NewTransaction()
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 2 {
 		t.Errorf("Expected 2 matchdata from a SecActions chained rule (total 2 rules), got %d", len(matchdata))
@@ -258,7 +297,7 @@ func TestRuleDetailsTransferredToTransaction(t *testing.T) {
 	r.operator = nil
 	tx := NewWAF().NewTransaction()
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if tx.variables.rule.Get("id")[0] != strconv.Itoa(r.ParentID()) {
 		t.Errorf("Expected id: %d (parent id), got %s", r.ParentID(), tx.variables.rule.Get("id")[0])
@@ -269,6 +308,17 @@ func TestRuleDetailsTransferredToTransaction(t *testing.T) {
 }
 
 type dummyEqOperator struct{}
+
+// cacheSizeProbe records the size of the transaction's transformation cache when
+// its rule is evaluated, and never matches.
+type cacheSizeProbe struct {
+	entries int
+}
+
+func (p *cacheSizeProbe) Evaluate(tx plugintypes.TransactionState, _ string) bool {
+	p.entries = len(tx.(*Transaction).transformationCache)
+	return false
+}
 
 func (*dummyEqOperator) Evaluate(_ plugintypes.TransactionState, value string) bool {
 	return value == "0"
@@ -283,7 +333,7 @@ func TestSecActionMessagePropagationInMatchData(t *testing.T) {
 	// SecAction uses nil operator
 	r.operator = nil
 	tx := NewWAF().NewTransaction()
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 1 {
 		t.Errorf("Expected 1 matchdata from a SecActions rule, got %d", len(matchdata))
@@ -318,7 +368,7 @@ func TestRuleMsgExpandedInRuleCollection(t *testing.T) {
 	r.LogID_ = "1"
 	r.operator = nil // SecAction
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 
 	// rule.msg in the rule collection should be the expanded message
@@ -358,7 +408,7 @@ func TestRuleNegativeVariables(t *testing.T) {
 		t.Error(err)
 	}
 
-	if rule.variables[1].KeyRx == nil || rule.variables[1].KeyRx.String() != "test.*" {
+	if rule.variables[1].KeyRx == nil || rule.variables[1].KeyRx.String() != "(?s)test.*" {
 		t.Error("variable regex cannot be nil")
 	}
 }
@@ -375,8 +425,13 @@ func TestVariablesRxAreCaseSensitive(t *testing.T) {
 	if err := rule.AddVariable(variables.ArgsGet, "/Som3ThinG/", false); err != nil {
 		t.Error(err)
 	}
-	if rule.variables[0].KeyRx.String() != "Som3ThinG" {
-		t.Error("variable key is not case insensitive")
+	// the key is kept as written only when the ARGS collections keep key case
+	want := "(?s)(?i)Som3ThinG"
+	if shouldUseCaseSensitiveNamedCollection {
+		want = "(?s)Som3ThinG"
+	}
+	if rule.variables[0].KeyRx.String() != want {
+		t.Errorf("variable key regex: want %q, got %q", want, rule.variables[0].KeyRx.String())
 	}
 }
 
@@ -388,7 +443,7 @@ func TestVariablesRxAreLowercasedForCaseInsensitiveCollections(t *testing.T) {
 	if rule.variables[0].KeyRx == nil {
 		t.Fatal("expected regex to be set")
 	}
-	if rule.variables[0].KeyRx.String() != "multipart_headers_content_types_.*" {
+	if rule.variables[0].KeyRx.String() != "(?s)(?i)MULTIPART_HEADERS_CONTENT_TYPES_.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX, got %q", rule.variables[0].KeyRx.String())
 	}
 }
@@ -408,7 +463,7 @@ func TestVariableNegationRxLowercasedForCaseInsensitiveCollections(t *testing.T)
 	if ex.KeyRx == nil {
 		t.Fatal("expected regex exception to be set")
 	}
-	if ex.KeyRx.String() != "some_pattern.*" {
+	if ex.KeyRx.String() != "(?s)(?i)SOME_PATTERN.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX exception, got %q", ex.KeyRx.String())
 	}
 }
@@ -622,7 +677,7 @@ func TestTransformArgSimple(t *testing.T) {
 	rule := NewRule()
 	_ = rule.AddTransformation("AppendA", transformationAppendA)
 	_ = rule.AddTransformation("AppendB", transformationAppendB)
-	arg, errs := rule.transformArg(md, 0, transformationCache)
+	arg, errs := rule.transformArg(md, transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors executing transformations: %v", errs)
 	}
@@ -634,7 +689,7 @@ func TestTransformArgSimple(t *testing.T) {
 		t.Errorf("Expected 2 transformations in cache (one per step), got %d", len(transformationCache))
 	}
 	// Repeating the same transformation, expecting still two elements in the cache (cache hit)
-	arg, errs = rule.transformArg(md, 0, transformationCache)
+	arg, errs = rule.transformArg(md, transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors executing transformations: %v", errs)
 	}
@@ -643,27 +698,6 @@ func TestTransformArgSimple(t *testing.T) {
 	}
 	if len(transformationCache) != 2 {
 		t.Errorf("Expected 2 transformations in cache, got %d", len(transformationCache))
-	}
-}
-
-func TestTransformArgNoCacheForTXVariable(t *testing.T) {
-	transformationCache := map[transformationKey]transformationValue{}
-	md := &corazarules.MatchData{
-		Variable_: variables.TX,
-		Key_:      "Custom_TX_Variable",
-		Value_:    "test",
-	}
-	rule := NewRule()
-	_ = rule.AddTransformation("AppendA", transformationAppendA)
-	arg, errs := rule.transformArg(md, 0, transformationCache)
-	if errs != nil {
-		t.Fatalf("Unexpected errors executing transformations: %v", errs)
-	}
-	if arg != "testA" {
-		t.Errorf("Expected \"testA\", got \"%s\"", arg)
-	}
-	if len(transformationCache) != 0 {
-		t.Errorf("Expected 0 transformations in cache, got %d. It is not expected to cache TX variable transformations", len(transformationCache))
 	}
 }
 
@@ -685,7 +719,7 @@ func TestTransformArgPrefixSharing(t *testing.T) {
 	_ = rule2.AddTransformation("AppendB", transformationAppendB)
 
 	// Evaluate rule1 first — caches the AppendA intermediate
-	arg1, errs := rule1.transformArg(md, 0, transformationCache)
+	arg1, errs := rule1.transformArg(md, transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors: %v", errs)
 	}
@@ -697,7 +731,7 @@ func TestTransformArgPrefixSharing(t *testing.T) {
 	}
 
 	// Evaluate rule2 — should reuse the cached AppendA result and only compute AppendB
-	arg2, errs := rule2.transformArg(md, 0, transformationCache)
+	arg2, errs := rule2.transformArg(md, transformationCache)
 	if errs != nil {
 		t.Fatalf("Unexpected errors: %v", errs)
 	}
@@ -729,8 +763,8 @@ func TestClearTransformationsResetsID(t *testing.T) {
 	_ = ruleB.AddTransformation("AppendA", transformationAppendA)
 	_ = ruleB.AddTransformation("AppendB", transformationAppendB)
 
-	argA, _ := ruleA.transformArg(md, 0, transformationCache)
-	argB, _ := ruleB.transformArg(md, 0, transformationCache)
+	argA, _ := ruleA.transformArg(md, transformationCache)
+	argB, _ := ruleB.transformArg(md, transformationCache)
 
 	if argA != "testB" {
 		t.Errorf("Rule A (t:none resets): expected \"testB\", got %q", argA)
@@ -742,6 +776,212 @@ func TestClearTransformationsResetsID(t *testing.T) {
 	// they'd collide in the cache and one would get the wrong result.
 	if argA == argB {
 		t.Error("Rule A and Rule B produced the same result — ClearTransformations likely didn't reset transformationsID")
+	}
+}
+
+// TestTransformArgPrefixSharingKeepsErrors is not a profile because it asserts on the
+// errors transformArg returns, which only reach the debug log.
+func TestTransformArgPrefixSharingKeepsErrors(t *testing.T) {
+	failWith := func(msg string) plugintypes.Transformation {
+		return func(string) (string, bool, error) { return "", false, errors.New(msg) }
+	}
+	newRule := func(last string) *Rule {
+		rule := NewRule()
+		for _, name := range []string{"fail1", "fail2", "fail3", last} {
+			_ = rule.AddTransformation(name, failWith(name))
+		}
+		return rule
+	}
+	transformationCache := map[transformationKey]transformationValue{}
+	md := &corazarules.MatchData{
+		Variable_: variables.RequestURI,
+		Key_:      "REQUEST_URI",
+		Value_:    "/test",
+	}
+
+	// ruleA and ruleB share a three-step prefix and differ in the last step.
+	ruleA, ruleB := newRule("fail4a"), newRule("fail4b")
+	_, _ = ruleA.transformArg(md, transformationCache)
+	_, _ = ruleB.transformArg(md, transformationCache)
+
+	tests := []struct {
+		name string
+		rule *Rule
+		want string
+	}{
+		{name: "rule that cached the prefix", rule: ruleA, want: "fail4a"},
+		{name: "rule that reused the prefix", rule: ruleB, want: "fail4b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, errs := tt.rule.transformArg(md, transformationCache)
+			if len(errs) != 4 {
+				t.Fatalf("got %d errors, want 4", len(errs))
+			}
+			if got := errs[3].Error(); got != tt.want {
+				t.Errorf("last error is %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTransformationCacheAcrossRules checks which values the per-phase cache holds
+// when several rules share a target and a transformation chain. It is not a profile
+// because it asserts on the number of transformation runs and of cache entries, which
+// no profile output exposes.
+func TestTransformationCacheAcrossRules(t *testing.T) {
+	const (
+		nRules = 5
+		nArgs  = 10
+	)
+
+	tests := []struct {
+		name     string
+		variable variables.RuleVariable
+		key      string
+		count    bool
+		// wantRuns is how many times the transformation runs in the phase
+		wantRuns int
+		// wantEntries is the cache size by the last rule of the phase
+		wantEntries int
+	}{
+		{
+			// Map-backed collections return FindAll() results in Go map iteration
+			// order, so the entries must not depend on an argument's position.
+			name:        "collection values run once and are shared by every rule",
+			variable:    variables.ArgsGet,
+			wantRuns:    nArgs,
+			wantEntries: nArgs,
+		},
+		{
+			name:        "TX runs for every rule and is not cached",
+			variable:    variables.TX,
+			key:         "probe",
+			wantRuns:    nRules,
+			wantEntries: 0,
+		},
+		{
+			name:        "count runs for every rule and is not cached",
+			variable:    variables.ArgsGet,
+			count:       true,
+			wantRuns:    nRules,
+			wantEntries: 0,
+		},
+		{
+			name:        "ARGS_COMBINED_SIZE runs for every rule and is not cached",
+			variable:    variables.ArgsCombinedSize,
+			wantRuns:    nRules,
+			wantEntries: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runs := 0
+			waf := NewWAF()
+			waf.RuleEngine = types.RuleEngineOn
+
+			for i := range nRules {
+				r := NewRule()
+				r.ID_ = 1000 + i
+				r.LogID_ = strconv.Itoa(1000 + i)
+				r.Phase_ = types.PhaseRequestHeaders
+				if err := r.AddVariable(tt.variable, tt.key, tt.count); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.AddTransformation("countingAppendA", func(v string) (string, bool, error) {
+					runs++
+					return v + "A", true, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// never matches, so evaluation always walks every argument
+				r.SetOperator(&dummyEqOperator{}, "@eq", "0")
+				if err := waf.Rules.Add(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// The cache is emptied when the phase ends, so a last rule reads its size.
+			probe := &cacheSizeProbe{entries: -1}
+			pr := NewRule()
+			pr.ID_ = 2000
+			pr.LogID_ = "2000"
+			pr.Phase_ = types.PhaseRequestHeaders
+			if err := pr.AddVariable(variables.ArgsGet, "arg0", false); err != nil {
+				t.Fatal(err)
+			}
+			pr.SetOperator(probe, "@probe", "")
+			if err := waf.Rules.Add(pr); err != nil {
+				t.Fatal(err)
+			}
+
+			tx := waf.NewTransaction()
+			for i := range nArgs {
+				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), fmt.Sprintf("value-%d", i))
+			}
+			tx.variables.tx.Set("probe", []string{"value"})
+			tx.ProcessRequestHeaders()
+
+			if runs != tt.wantRuns {
+				t.Errorf("transformation ran %d times, want %d", runs, tt.wantRuns)
+			}
+			if probe.entries != tt.wantEntries {
+				t.Errorf("cache holds %d entries by the last rule of the phase, want %d", probe.entries, tt.wantEntries)
+			}
+			if got := len(tx.transformationCache); got != 0 {
+				t.Errorf("cache holds %d entries after the phase, want 0", got)
+			}
+			if err := tx.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(tx.transformationCache); got != 0 {
+				t.Errorf("cache holds %d entries after Close, want 0", got)
+			}
+		})
+	}
+}
+
+// TestTransformationCacheRepeatedKeys: values stored under one key share the key
+// string, so the cache must tell them apart by value: rule 2 has to see "0" on every
+// request, whatever order ARGS_GET returns its values in. It is not a profile because
+// a regression only shows on some map iteration orders, so it needs many runs.
+func TestTransformationCacheRepeatedKeys(t *testing.T) {
+	ident := func(v string) (string, bool, error) { return v, false, nil }
+	waf := NewWAF()
+	waf.RuleEngine = types.RuleEngineOn
+	for _, id := range []int{1, 2} {
+		r := NewRule()
+		r.ID_, r.LogID_, r.Phase_ = id, strconv.Itoa(id), types.PhaseRequestHeaders
+		if err := r.AddVariable(variables.ArgsGet, "", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.AddTransformation("ident", ident); err != nil {
+			t.Fatal(err)
+		}
+		r.SetOperator(&dummyEqOperator{}, "@eq", "0") // matches only "0"
+		if err := waf.Rules.Add(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 2000 {
+		tx := waf.NewTransaction()
+		tx.AddGetRequestArgument("q", "benign")
+		tx.AddGetRequestArgument("q", "0")
+		for _, k := range []string{"a", "b", "c", "d", "e", "f"} {
+			tx.AddGetRequestArgument(k, "x")
+		}
+		tx.ProcessRequestHeaders()
+		matched := false
+		for _, mr := range tx.matchedRules {
+			matched = matched || mr.Rule().ID() == 2
+		}
+		if err := tx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !matched {
+			t.Fatalf("iteration %d: rule 2 did not see the repeated key's second value", i)
+		}
 	}
 }
 
@@ -761,7 +1001,7 @@ func TestCaptureNotPropagatedToInnerChainRule(t *testing.T) {
 	chainedRule.Capture = false
 	r.Chain = chainedRule
 	tx := NewWAF().NewTransaction()
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	// We expect that capture is false after doEvaluate.
 	if tx.Capture {
@@ -799,7 +1039,7 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 	tx.ProcessURI("0", "GET", "HTTP/1.1")
 	tx.AddGetRequestArgument("test", "0")
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 2 {
 		t.Errorf("Expected 2 matchdata from a chained rule (total 2 rules), got %d", len(matchdata))
@@ -809,5 +1049,77 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 	}
 	if matchdata[0].Data() != "ARGS_GET:test-data" {
 		t.Errorf("Expected ArgsGet-data, got %s", matchdata[0].Data())
+	}
+}
+
+func TestMatchRecordedByRuleIdentity(t *testing.T) {
+	newLink := func(parentID int) *Rule {
+		c := NewRule()
+		c.ParentID_ = parentID
+		c.operator = nil
+		return c
+	}
+	tests := map[string]struct {
+		build       func() *Rule
+		wantMatched int
+	}{
+		"rule with id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.ID_ = 1
+				r.operator = nil
+				return r
+			},
+			wantMatched: 1,
+		},
+		"rule without id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.operator = nil
+				return r
+			},
+			wantMatched: 1,
+		},
+		"secmarker": {
+			build: func() *Rule {
+				r := NewRule()
+				r.SecMark_ = "END"
+				r.operator = nil
+				return r
+			},
+			wantMatched: 0,
+		},
+		"three-rule chain without id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.operator = nil
+				r.HasChain = true
+				l1 := newLink(noID)
+				l1.HasChain = true
+				l1.Chain = newLink(noID)
+				r.Chain = l1
+				return r
+			},
+			wantMatched: 1,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := tc.build()
+			r.Severity_ = types.RuleSeverityCritical
+			tx := NewWAF().NewTransaction()
+			var collective multiphaseMatches
+			r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &collective, chainLevelZero, tx.transformationCache)
+			if got := len(tx.matchedRules); got != tc.wantMatched {
+				t.Errorf("matched rules: want %d, got %d", tc.wantMatched, got)
+			}
+			wantSeverity := "255"
+			if tc.wantMatched > 0 {
+				wantSeverity = strconv.Itoa(types.RuleSeverityCritical.Int())
+			}
+			if got := tx.variables.highestSeverity.Get(); got != wantSeverity {
+				t.Errorf("highest severity: want %s, got %s", wantSeverity, got)
+			}
+		})
 	}
 }

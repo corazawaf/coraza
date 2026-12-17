@@ -24,6 +24,11 @@ import (
 type WAF interface {
 	// NewTransaction Creates a new initialized transaction for this WAF instance
 	NewTransaction() types.Transaction
+	// NewTransactionWithID creates a transaction using id as its unique ID.
+	// The ID is written to audit logs and, with SecAuditLogType Concurrent,
+	// becomes part of the audit record file name. An ID containing a path
+	// separator ('/' or '\') or an ASCII control character is not used: a
+	// random ID is generated instead and a warning is logged.
 	NewTransactionWithID(id string) types.Transaction
 }
 
@@ -32,6 +37,12 @@ func NewWAF(config WAFConfig) (WAF, error) {
 	c := config.(*wafConfig)
 
 	waf := corazawaf.NewWAF()
+	initialized := false
+	defer func() {
+		if !initialized {
+			_ = waf.Close()
+		}
+	}()
 
 	if environment.HasAccessToFS {
 		if err := environment.IsDirWritable(waf.TmpDir); err != nil {
@@ -106,6 +117,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 
 	// In DetectionOnly mode, set ProcessPartial for body limit actions to avoid disrupting transactions during initial deployment.
 	if waf.RuleEngine == types.RuleEngineDetectionOnly {
+		waf.ConfiguredRequestBodyLimitAction = waf.RequestBodyLimitAction
+		waf.ConfiguredResponseBodyLimitAction = waf.ResponseBodyLimitAction
+		waf.DetectionOnlyOverrodeBodyLimits = true
 		if waf.RequestBodyLimitAction != types.BodyLimitActionProcessPartial {
 			waf.RequestBodyLimitAction = types.BodyLimitActionProcessPartial
 			waf.Logger.Debug().Msg("DetectionOnly mode: SecRequestBodyLimitAction enforced to ProcessPartial")
@@ -120,6 +134,7 @@ func NewWAF(config WAFConfig) (WAF, error) {
 		return nil, err
 	}
 
+	initialized = true
 	return wafWrapper{waf: waf}, nil
 }
 
@@ -154,7 +169,7 @@ func (w wafWrapper) NewTransaction() types.Transaction {
 
 // NewTransactionWithID implements the same method on WAF.
 func (w wafWrapper) NewTransactionWithID(id string) types.Transaction {
-	id = strings.TrimSpace(id)
+	id = strings.Trim(id, " ")
 	if len(id) == 0 {
 		w.waf.Logger.Warn().Msg("Empty ID passed for new transaction")
 	}
