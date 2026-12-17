@@ -34,7 +34,7 @@ func TestMatchEvaluate(t *testing.T) {
 	tx := NewWAF().NewTransaction()
 	tx.AddGetRequestArgument("test", "0")
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 1 {
 		t.Errorf("Expected 1 matchdata from a SecActions rule, got %d", len(matchdata))
@@ -58,7 +58,7 @@ func TestNoMatchEvaluate(t *testing.T) {
 	tx := NewWAF().NewTransaction()
 	tx.AddGetRequestArgument("test", "999")
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 0 {
 		t.Errorf("Expected 0 matchdata from a SecActions rule, got %d", len(matchdata))
@@ -104,7 +104,7 @@ func TestNoMatchEvaluateBecauseOfException(t *testing.T) {
 			tx := NewWAF().NewTransaction()
 			tx.AddGetRequestArgument("test", "0")
 			tx.RemoveRuleTargetByID(1, tc.variable, "test", nil)
-			var matchedValues []types.MatchData
+			var matchedValues multiphaseMatches
 			matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 			if len(matchdata) != 0 {
 				t.Errorf("Expected 0 matchdata, got %d", len(matchdata))
@@ -150,7 +150,7 @@ func TestNoMatchEvaluateBecauseOfWholeCollectionException(t *testing.T) {
 			tx.AddGetRequestArgument("other", "0")
 			// Remove with empty key should exclude the entire collection
 			tx.RemoveRuleTargetByID(1, tc.variable, "", nil)
-			var matchedValues []types.MatchData
+			var matchedValues multiphaseMatches
 			matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 			if len(matchdata) != 0 {
 				t.Errorf("Expected 0 matchdata when whole collection is excluded, got %d", len(matchdata))
@@ -190,7 +190,7 @@ func TestRemoveRuleTargetDoesNotWriteIntoRule(t *testing.T) {
 	tx := NewWAF().NewTransaction()
 	tx.AddGetRequestArgument("test", "0")
 	tx.RemoveRuleTargetByID(1, variables.ArgsGet, "test", nil)
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	if got := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache); len(got) != 0 {
 		t.Fatalf("removed target still matched: %v", got)
 	}
@@ -224,7 +224,7 @@ func TestFlowActionIfDetectionOnlyEngine(t *testing.T) {
 	tx := NewWAF().NewTransaction()
 	tx.RuleEngine = types.RuleEngineDetectionOnly
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 1 {
 		t.Errorf("Expected 1 matchdata, got %d", len(matchdata))
@@ -278,7 +278,7 @@ func TestDisruptiveActionFromChainNotEvaluated(t *testing.T) {
 	r.Chain = chainedRule
 	tx := NewWAF().NewTransaction()
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 2 {
 		t.Errorf("Expected 2 matchdata from a SecActions chained rule (total 2 rules), got %d", len(matchdata))
@@ -297,7 +297,7 @@ func TestRuleDetailsTransferredToTransaction(t *testing.T) {
 	r.operator = nil
 	tx := NewWAF().NewTransaction()
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if tx.variables.rule.Get("id")[0] != strconv.Itoa(r.ParentID()) {
 		t.Errorf("Expected id: %d (parent id), got %s", r.ParentID(), tx.variables.rule.Get("id")[0])
@@ -333,7 +333,7 @@ func TestSecActionMessagePropagationInMatchData(t *testing.T) {
 	// SecAction uses nil operator
 	r.operator = nil
 	tx := NewWAF().NewTransaction()
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 1 {
 		t.Errorf("Expected 1 matchdata from a SecActions rule, got %d", len(matchdata))
@@ -368,7 +368,7 @@ func TestRuleMsgExpandedInRuleCollection(t *testing.T) {
 	r.LogID_ = "1"
 	r.operator = nil // SecAction
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 
 	// rule.msg in the rule collection should be the expanded message
@@ -408,7 +408,7 @@ func TestRuleNegativeVariables(t *testing.T) {
 		t.Error(err)
 	}
 
-	if rule.variables[1].KeyRx == nil || rule.variables[1].KeyRx.String() != "test.*" {
+	if rule.variables[1].KeyRx == nil || rule.variables[1].KeyRx.String() != "(?s)test.*" {
 		t.Error("variable regex cannot be nil")
 	}
 }
@@ -425,8 +425,13 @@ func TestVariablesRxAreCaseSensitive(t *testing.T) {
 	if err := rule.AddVariable(variables.ArgsGet, "/Som3ThinG/", false); err != nil {
 		t.Error(err)
 	}
-	if rule.variables[0].KeyRx.String() != "Som3ThinG" {
-		t.Error("variable key is not case insensitive")
+	// the key is kept as written only when the ARGS collections keep key case
+	want := "(?s)(?i)Som3ThinG"
+	if shouldUseCaseSensitiveNamedCollection {
+		want = "(?s)Som3ThinG"
+	}
+	if rule.variables[0].KeyRx.String() != want {
+		t.Errorf("variable key regex: want %q, got %q", want, rule.variables[0].KeyRx.String())
 	}
 }
 
@@ -438,7 +443,7 @@ func TestVariablesRxAreLowercasedForCaseInsensitiveCollections(t *testing.T) {
 	if rule.variables[0].KeyRx == nil {
 		t.Fatal("expected regex to be set")
 	}
-	if rule.variables[0].KeyRx.String() != "multipart_headers_content_types_.*" {
+	if rule.variables[0].KeyRx.String() != "(?s)(?i)MULTIPART_HEADERS_CONTENT_TYPES_.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX, got %q", rule.variables[0].KeyRx.String())
 	}
 }
@@ -458,7 +463,7 @@ func TestVariableNegationRxLowercasedForCaseInsensitiveCollections(t *testing.T)
 	if ex.KeyRx == nil {
 		t.Fatal("expected regex exception to be set")
 	}
-	if ex.KeyRx.String() != "some_pattern.*" {
+	if ex.KeyRx.String() != "(?s)(?i)SOME_PATTERN.*" {
 		t.Errorf("expected lowercased regex for case-insensitive variable TX exception, got %q", ex.KeyRx.String())
 	}
 }
@@ -996,7 +1001,7 @@ func TestCaptureNotPropagatedToInnerChainRule(t *testing.T) {
 	chainedRule.Capture = false
 	r.Chain = chainedRule
 	tx := NewWAF().NewTransaction()
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	// We expect that capture is false after doEvaluate.
 	if tx.Capture {
@@ -1034,7 +1039,7 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 	tx.ProcessURI("0", "GET", "HTTP/1.1")
 	tx.AddGetRequestArgument("test", "0")
 
-	var matchedValues []types.MatchData
+	var matchedValues multiphaseMatches
 	matchdata := r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 	if len(matchdata) != 2 {
 		t.Errorf("Expected 2 matchdata from a chained rule (total 2 rules), got %d", len(matchdata))
@@ -1044,5 +1049,77 @@ func TestExpandMacroAfterWholeRuleEvaluation(t *testing.T) {
 	}
 	if matchdata[0].Data() != "ARGS_GET:test-data" {
 		t.Errorf("Expected ArgsGet-data, got %s", matchdata[0].Data())
+	}
+}
+
+func TestMatchRecordedByRuleIdentity(t *testing.T) {
+	newLink := func(parentID int) *Rule {
+		c := NewRule()
+		c.ParentID_ = parentID
+		c.operator = nil
+		return c
+	}
+	tests := map[string]struct {
+		build       func() *Rule
+		wantMatched int
+	}{
+		"rule with id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.ID_ = 1
+				r.operator = nil
+				return r
+			},
+			wantMatched: 1,
+		},
+		"rule without id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.operator = nil
+				return r
+			},
+			wantMatched: 1,
+		},
+		"secmarker": {
+			build: func() *Rule {
+				r := NewRule()
+				r.SecMark_ = "END"
+				r.operator = nil
+				return r
+			},
+			wantMatched: 0,
+		},
+		"three-rule chain without id": {
+			build: func() *Rule {
+				r := NewRule()
+				r.operator = nil
+				r.HasChain = true
+				l1 := newLink(noID)
+				l1.HasChain = true
+				l1.Chain = newLink(noID)
+				r.Chain = l1
+				return r
+			},
+			wantMatched: 1,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := tc.build()
+			r.Severity_ = types.RuleSeverityCritical
+			tx := NewWAF().NewTransaction()
+			var collective multiphaseMatches
+			r.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &collective, chainLevelZero, tx.transformationCache)
+			if got := len(tx.matchedRules); got != tc.wantMatched {
+				t.Errorf("matched rules: want %d, got %d", tc.wantMatched, got)
+			}
+			wantSeverity := "255"
+			if tc.wantMatched > 0 {
+				wantSeverity = strconv.Itoa(types.RuleSeverityCritical.Int())
+			}
+			if got := tx.variables.highestSeverity.Get(); got != wantSeverity {
+				t.Errorf("highest severity: want %s, got %s", wantSeverity, got)
+			}
+		})
 	}
 }

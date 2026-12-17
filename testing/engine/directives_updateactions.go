@@ -112,6 +112,41 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
+			Title: "SecRuleUpdateActionById block resolves to the default disruptive action",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test?single=attack1",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{5001},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 5001,
+								Action: "deny",
+							},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test?range=attack1",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{5002},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 5002,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
+		{
 			Title: "SecRuleUpdateActionById with several ids updates every listed rule",
 			Stages: []profile.Stage{
 				{
@@ -121,7 +156,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 						Output: profile.ExpectedOutput{
 							TriggeredRules: []int{
-								5001, 5002,
+								5101, 5102,
 							},
 							// No interruption expected - both listed rules were changed from deny to pass
 						},
@@ -134,12 +169,12 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 						Output: profile.ExpectedOutput{
 							TriggeredRules: []int{
-								5003,
+								5103,
 							},
 							// A rule that is not listed keeps its deny
 							Interruption: &profile.ExpectedInterruption{
 								Status: 403,
-								RuleID: 5003,
+								RuleID: 5103,
 								Action: "deny",
 							},
 						},
@@ -225,23 +260,31 @@ var _ = profile.RegisterProfile(profile.Profile{
 	SecRule ARGS:id "@eq 0" "id:4002, phase:1,deny,status:403,msg:'Invalid id',log,auditlog"
 	SecRuleUpdateActionById 4001-4002 "log,pass"
 
-	# Test 5: Several ids in one directive - every listed rule is updated, a rule left out keeps its deny
-	SecRule ARGS:multi "@eq 1" "id:5001, phase:1,deny,status:403,log"
-	SecRule ARGS:multi "@eq 1" "id:5002, phase:1,deny,status:403,log"
-	SecRule ARGS:unlisted "@eq 1" "id:5003, phase:1,deny,status:403,log"
-	SecRuleUpdateActionById 5001 5002 "log,pass"
+	# Test 5: block in an update resolves to the SecDefaultAction disruptive action
+	SecDefaultAction "phase:2,deny,status:403,log"
+	SecRule ARGS:single "@contains attack1" "phase:2,id:5001,deny"
+	SecRuleUpdateActionById 5001 "block"
+	SecRule ARGS:range "@contains attack1" "phase:2,id:5002,pass"
+	SecRule ARGS:range "@contains attack1" "phase:2,id:5003,pass"
+	SecRuleUpdateActionById 5002-5003 "block"
 
-	# Test 6: A one-id range followed by another id - both rules are updated
+	# Test 6: Several ids in one directive - every listed rule is updated, a rule left out keeps its deny
+	SecRule ARGS:multi "@eq 1" "id:5101, phase:1,deny,status:403,log"
+	SecRule ARGS:multi "@eq 1" "id:5102, phase:1,deny,status:403,log"
+	SecRule ARGS:unlisted "@eq 1" "id:5103, phase:1,deny,status:403,log"
+	SecRuleUpdateActionById 5101 5102 "log,pass"
+
+	# Test 7: A one-id range followed by another id - both rules are updated
 	SecRule ARGS:multirange "@eq 1" "id:6001, phase:1,deny,status:403,log"
 	SecRule ARGS:multirange "@eq 1" "id:6002, phase:1,deny,status:403,log"
 	SecRuleUpdateActionById 6001-6001 6002 "log,pass"
 
-	# Test 7: A one-id range applies the update once - the added setvar runs once, so tx.once is 1, not 2
+	# Test 8: A one-id range applies the update once - the added setvar runs once, so tx.once is 1, not 2
 	SecRule ARGS:once "@eq 1" "id:7001, phase:1,pass,log"
 	SecRuleUpdateActionById 7001-7001 "setvar:tx.once=+1"
 	SecRule TX:once "@eq 2" "id:7002, phase:1,deny,status:403,log"
 	SecRule TX:once "@eq 1" "id:7003, phase:1,pass,log"
-	# Test 8: A missing id in the list (8002) is skipped, and the ids after it are still updated
+	# Test 9: A missing id in the list (8002) is skipped, and the ids after it are still updated
 	SecRule ARGS:skip "@eq 1" "id:8001, phase:1,deny,status:403,log"
 	SecRule ARGS:skip "@eq 1" "id:8003, phase:1,deny,status:403,log"
 	SecRuleUpdateActionById 8001 8002 8003 "log,pass"

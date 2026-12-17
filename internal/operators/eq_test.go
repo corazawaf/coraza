@@ -39,7 +39,7 @@ func TestEq(t *testing.T) {
 		testCases := map[string]bool{
 			"1":   true,
 			"01":  true,
-			"1.0": false,
+			"1.0": true, // the leading digits count, as in ModSecurity
 		}
 
 		for value, want := range testCases {

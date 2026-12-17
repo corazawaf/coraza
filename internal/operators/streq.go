@@ -43,8 +43,8 @@ func newStrEq(options plugintypes.OperatorOptions) (plugintypes.Operator, error)
 }
 
 func (o *streq) Evaluate(tx plugintypes.TransactionState, value string) bool {
-	data := o.data.Expand(tx)
-	return data == value
+	data, ok := expandFitting(o.data, tx, len(value), true)
+	return ok && data == value
 }
 
 func init() {
