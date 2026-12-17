@@ -77,6 +77,12 @@ func TestRbl(t *testing.T) {
 		}
 	})
 
+	t.Run("Name too long for DNS", func(t *testing.T) {
+		if op.Evaluate(nil, strings.Repeat("a", 300)) {
+			t.Errorf("Unexpected result for a name too long for DNS")
+		}
+	})
+
 	t.Run("Blocked hostname", func(t *testing.T) {
 		tx := corazawaf.NewWAF().NewTransaction()
 		if !op.Evaluate(tx, "blocked") {
