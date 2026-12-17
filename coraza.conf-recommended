@@ -86,6 +86,10 @@ SecRequestBodyJsonDepthLimit 1024
 # 200005 below reject a request whose query, path or body arguments were
 # dropped; rule 200012 does the same for parsed responses. If legitimate
 # requests send more values, raise this value rather than removing those rules.
+# To let one route send more body arguments, remove rules 200005 and 200002 on
+# that route (ctl:ruleRemoveById) and add a rule on REQBODY_PROCESSOR_ERROR for
+# it: an argument overflow does not set that variable, so a body that fails to
+# parse is still rejected there.
 SecArgumentsLimit 1000
 
 # Maximum request body size (bytes) Coraza will accept for buffering. When
@@ -111,13 +115,28 @@ SecRequestBodyInMemoryLimit 131072
 #
 SecRequestBodyLimitAction Reject
 
+# Rejects requests when the argument limit has been reached and arguments
+# were dropped. Filler parameters could otherwise push a malicious payload
+# past the limit, out of sight of all ARGS-targeted rules. These rules come
+# before 200002: a request-body overflow also sets REQBODY_ERROR, and placing
+# 200005 first keeps it reported as an argument overflow. Rule 200002 still
+# catches it in configurations that do not load 200005.
+#
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200004',phase:1,t:none,log,deny,status:400, \
+    msg:'Argument limit reached; request rejected (GET/PATH args)'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200005',phase:2,t:none,log,deny,status:400, \
+    msg:'Argument limit reached; request rejected (POST args)'"
+
 # Verifies that the request body was correctly processed.
 # As a rule of thumb, when failing to process a request body
 # the request should be rejected (when deployed in blocking mode)
 # or a high-severity alert logged (when deployed in detection-only mode).
 #
 # It also fires for valid JSON whose flattened form exceeds its memory budget,
-# and for a request body with more arguments than SecArgumentsLimit.
+# and for a request body with more arguments than SecArgumentsLimit, which
+# rule 200005 above reports first.
 #
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
@@ -176,19 +195,6 @@ SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
     "id:'200007',phase:2,t:none,t:lowercase,log,deny,status:400, \
     msg:'Multipart filename* declares a charset outside the allowlist.', \
     logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
-
-# Rejects requests when the argument limit has been reached and arguments
-# were dropped. Filler parameters could otherwise push a malicious payload
-# past the limit, out of sight of all ARGS-targeted rules. A request-body
-# overflow also sets REQBODY_ERROR, so rule 200002 catches it before 200005;
-# 200005 still covers it when 200002 is not loaded.
-#
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200004',phase:1,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (GET/PATH args)'"
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200005',phase:2,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (POST args)'"
 
 # Rejects parsed (JSON) responses whose values past the limit were dropped from
 # RESPONSE_ARGS. The chain keeps it off transactions whose response was not parsed.
