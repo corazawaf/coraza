@@ -5,7 +5,6 @@ package collections
 
 import (
 	"regexp"
-	"strings"
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/internal/corazarules"
@@ -58,12 +57,45 @@ func NewConcatKeyed(variable variables.RuleVariable, data ...collection.Keyed) *
 }
 
 func (c *ConcatKeyed) Get(key string) []string {
-	keyL := strings.ToLower(key)
 	var res []string
 	for _, c := range c.data {
-		res = append(res, c.Get(keyL)...)
+		res = append(res, c.Get(key)...)
 	}
 	return res
+}
+
+// GetFirst returns the first value for key from the first member that has one.
+// The key is passed as written: each member folds it if its keys are case-insensitive.
+func (c *ConcatKeyed) GetFirst(key string) (string, bool) {
+	for _, m := range c.data {
+		if fg, ok := m.(interface{ GetFirst(string) (string, bool) }); ok {
+			if v, found := fg.GetFirst(key); found {
+				return v, true
+			}
+			continue
+		}
+		if v := m.Get(key); len(v) > 0 {
+			return v[0], true
+		}
+	}
+	return "", false
+}
+
+// First returns the first value of the first collection that has one, without
+// copying the others.
+func (c *ConcatKeyed) First() (string, bool) {
+	for _, m := range c.data {
+		if f, ok := m.(interface{ First() (string, bool) }); ok {
+			if v, found := f.First(); found {
+				return v, true
+			}
+			continue
+		}
+		if all := m.FindAll(); len(all) > 0 {
+			return all[0].Value(), true
+		}
+	}
+	return "", false
 }
 
 // FindRegex returns a slice of MatchData for the regex

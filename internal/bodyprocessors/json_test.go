@@ -678,6 +678,10 @@ func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
 			name: "long key under many single-element arrays",
 			body: `{"` + strings.Repeat("a", 20000) + `":` + strings.Repeat("[", 200) + strings.Repeat("]", 200) + `}`,
 		},
+		{
+			name: "body-sized key repeated per leaf",
+			body: `{"` + strings.Repeat("a", 2<<20) + `":{"a0":1,"a1":1,"a2":1,"a3":1,"a4":1,"a5":1,"a6":1,"a7":1}}`,
+		},
 	}
 
 	for _, tt := range tests {

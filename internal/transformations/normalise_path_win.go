@@ -13,10 +13,15 @@ func normalisePathWin(data string) (string, bool, error) {
 	}
 	original := data
 
-	clean, _, err := normalisePath(strings.ReplaceAll(data, "\\", "/"))
+	// A drive letter directly followed by a name or dots ("C:..\x") is
+	// relative to the drive's current directory. Hold it out so the ".."
+	// is not taken for part of one component name.
+	drive, rest := splitRelativeDrive(strings.ReplaceAll(data, "\\", "/"))
+	clean, _, err := normalisePath(rest)
 	if err != nil {
 		return clean, false, err
 	}
+	clean = drive + clean
 
 	// Windows resolves an NTFS Alternate Data Stream suffix ("file:stream",
 	// "file::$DATA") against the base file, and silently strips trailing
@@ -25,7 +30,11 @@ func normalisePathWin(data string) (string, bool, error) {
 	// for a WAF: a rule matching a blocklisted filename/extension against
 	// the normalized path can be defeated by appending either, while
 	// Windows/IIS still resolves the request to the exact blocked resource.
-	stripped := stripWindowsTrailingDotsAndSpaces(stripWindowsADS(clean))
+	// Trim before and after the stream strip: either may expose what the other removes
+	// ("dir::$INDEX_ALLOCATION./x", "file.txt::$DATA/ ", "file.txt. :s").
+	drive, rest = splitRelativeDrive(clean)
+	drive, rest = splitRelativeDrive(stripWindowsADS(drive + stripWindowsTrailingDotsAndSpaces(rest)))
+	stripped := drive + stripWindowsTrailingDotsAndSpaces(rest)
 
 	// Compare against the true original input rather than reusing
 	// normalisePath's own changed flag, which only sees the
@@ -34,10 +43,22 @@ func normalisePathWin(data string) (string, bool, error) {
 	return stripped, original != stripped, nil
 }
 
-// stripWindowsADS truncates the final path segment at its first ':',
+// splitRelativeDrive splits a leading "X:" off when it is followed by
+// something other than a separator; otherwise it returns data unchanged.
+func splitRelativeDrive(data string) (string, string) {
+	if len(data) > 2 && data[1] == ':' && isASCIILetter(data[0]) && data[2] != '/' {
+		return data[:2], data[2:]
+	}
+	return "", data
+}
+
+// stripWindowsADS truncates the last path segment at its first ':',
 // mirroring how Windows resolves an Alternate Data Stream suffix
-// ("file.txt::$DATA" or "file.txt:hidden" both open "file.txt"'s data). A
-// leading drive letter ("C:/...") is left untouched.
+// ("file.txt::$DATA" or "file.txt:hidden" both open "file.txt"'s data), and
+// removes a directory index stream suffix ("::$INDEX_ALLOCATION",
+// ":$I30:$INDEX_ALLOCATION") from the other segments. A data stream has no
+// children, so any other colon in a middle segment stays. A leading drive
+// letter ("C:/...") is left untouched.
 func stripWindowsADS(data string) string {
 	prefix := ""
 	if len(data) >= 2 && data[1] == ':' && isASCIILetter(data[0]) {
@@ -52,15 +73,44 @@ func stripWindowsADS(data string) string {
 		trailingSlash, data = "/", data[:len(data)-1]
 	}
 
-	if idx := strings.LastIndexByte(data, '/'); idx >= 0 {
-		if colon := strings.IndexByte(data[idx+1:], ':'); colon >= 0 {
-			data = data[:idx+1+colon]
-		}
-	} else if colon := strings.IndexByte(data, ':'); colon >= 0 {
-		data = data[:colon]
+	if strings.IndexByte(data, ':') < 0 {
+		return prefix + data + trailingSlash
 	}
 
-	return prefix + data + trailingSlash
+	var buf strings.Builder
+	buf.Grow(len(data))
+	for start := 0; start <= len(data); {
+		end := len(data)
+		if idx := strings.IndexByte(data[start:], '/'); idx >= 0 {
+			end = start + idx
+		}
+		seg := data[start:end]
+		if end == len(data) {
+			if colon := strings.IndexByte(seg, ':'); colon >= 0 {
+				seg = seg[:colon]
+			}
+		} else {
+			seg = trimDirectoryStream(seg)
+		}
+		if start > 0 {
+			buf.WriteByte('/')
+		}
+		buf.WriteString(seg)
+		start = end + 1
+	}
+
+	return prefix + buf.String() + trailingSlash
+}
+
+// trimDirectoryStream removes a directory index stream suffix, which Windows
+// resolves to the directory itself.
+func trimDirectoryStream(seg string) string {
+	for _, suffix := range [...]string{"::$INDEX_ALLOCATION", ":$I30:$INDEX_ALLOCATION"} {
+		if n := len(seg) - len(suffix); n >= 0 && strings.EqualFold(seg[n:], suffix) {
+			return seg[:n]
+		}
+	}
+	return seg
 }
 
 // stripWindowsTrailingDotsAndSpaces mimics the Windows API (CreateFile et
@@ -80,6 +130,7 @@ func stripWindowsTrailingDotsAndSpaces(data string) string {
 	buf.Grow(len(data))
 	start := 0
 	wroteAny := false
+	lead := false
 	for i := 0; i <= len(data); i++ {
 		if i != len(data) && data[i] != '/' {
 			continue
@@ -94,12 +145,18 @@ func stripWindowsTrailingDotsAndSpaces(data string) string {
 				// uniformly dots that isAllDots caught it, e.g. " "):
 				// Windows drops it rather than resolving to an empty
 				// component, which would otherwise surface as "//".
+				// A blank first or last part still leaves its slash.
+				if i != len(data) && !wroteAny {
+					lead = true
+				} else if i == len(data) && (wroteAny || lead) {
+					buf.WriteByte('/')
+				}
 				continue
 			}
 			seg = trimmed
 		}
 
-		if wroteAny {
+		if wroteAny || lead {
 			buf.WriteByte('/')
 		}
 		buf.WriteString(seg)

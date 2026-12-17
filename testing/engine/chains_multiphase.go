@@ -354,7 +354,7 @@ SecDebugLogLevel 9
 SecRequestBodyAccess On
 
 SecRule ARGS "@rx (?i)(?:(?:url|jar):)?(?:a(?:cap|f[ps]|ttachment)|b(?:eshare|itcoin|lob)|c(?:a(?:llto|p)|id|vs|ompress.(?:zlib|bzip2))|d(?:a(?:v|ta)|ict|n(?:s|tp))|e(?:d2k|xpect)|f(?:(?:ee)?d|i(?:le|nger|sh)|tps?)|g(?:it|o(?:pher)?|lob)|h(?:323|ttps?)|i(?:ax|cap|(?:ma|p)ps?|rc[6s]?)|ja(?:bbe)?r|l(?:dap[is]?|ocal_file)|m(?:a(?:ilto|ven)|ms|umble)|n(?:e(?:tdoc|ws)|fs|ntps?)|ogg|p(?:aparazzi|h(?:ar|p)|op(?:2|3s?)|r(?:es|oxy)|syc)|r(?:mi|sync|tm(?:f?p)?|ar)|s(?:3|ftp|ips?|m(?:[bs]|tps?)|n(?:ews|mp)|sh(?:2(?:.(?:s(?:hell|(?:ft|c)p)|exec|tunnel))?)?|vn(?:\+ssh)?)|t(?:e(?:amspeak|lnet)|ftp|urns?)|u(?:dp|nreal|t2004)|v(?:entrilo|iew-source|nc)|w(?:ebcal|ss?)|x(?:mpp|ri)|zip)://(?:[^@]+@)?([^/]*)" \
-    "id:931130, phase:2, deny, status:403, t:none,\
+    "id:931130, phase:2, deny, status:403, t:none, capture,\
     setvar:'tx.rfi_parameter_%{MATCHED_VAR_NAME}=.%{tx.1}',\
 	log,\
     chain"
@@ -462,5 +462,44 @@ SecRuleEngine On
 SecRequestBodyAccess On
 SecRule REQUEST_URI "@rx ^/" "id:1,phase:2,deny,status:403,chain"
 	SecRule REQUEST_BODY "@rx ^$"
+`,
+})
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Description: "A chain starter on a request variable still lets a later chained target (RESPONSE_BODY) be inspected",
+		Enabled:     true,
+		Name:        "chains_multiphase_late_target.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "marker_in_response_body",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/export/salaries.txt",
+						},
+						Output: profile.ExpectedOutput{
+							Headers:        map[string]string{"content-type": "text/plain"},
+							Data:           "salaries 2026, INTERNAL-ONLY",
+							TriggeredRules: []int{1000},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 1000,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecResponseBodyAccess On
+SecResponseBodyMimeType text/plain
+
+SecRule REQUEST_FILENAME "@beginsWith /export/" "id:1000, phase:4, deny, status:403, log, chain"
+	SecRule RESPONSE_HEADERS|RESPONSE_BODY "@contains INTERNAL-ONLY" "t:none"
 `,
 })

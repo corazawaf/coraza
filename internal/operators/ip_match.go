@@ -6,7 +6,10 @@
 package operators
 
 import (
+	"bytes"
+	"fmt"
 	"net"
+	"sort"
 	"strings"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -19,6 +22,7 @@ import (
 //
 // Arguments:
 // Comma-separated list of IP addresses with optional CIDR blocks (e.g., "192.168.1.0/24, 10.0.0.1").
+// An entry that is not an address or CIDR block makes the rule fail to load.
 //
 // Returns:
 // true if the input IP address matches any of the provided IPs or ranges, false otherwise
@@ -32,8 +36,12 @@ import (
 // SecRule REMOTE_ADDR "@ipMatch 10.0.0.0/8,172.16.0.0/12" "id:161,pass"
 // ```
 type ipMatch struct {
-	subnets []net.IPNet
+	// Sorted, non-overlapping address ranges, so a lookup is a binary search
+	v4, v6 []ipRange
 }
+
+// ipRange holds the first and last address of a subnet, left-aligned in 16 bytes.
+type ipRange struct{ lo, hi [16]byte }
 
 var _ plugintypes.Operator = (*ipMatch)(nil)
 
@@ -55,21 +63,73 @@ func newIPMatch(options plugintypes.OperatorOptions) (plugintypes.Operator, erro
 		}
 		_, subnet, err := net.ParseCIDR(sb)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("invalid IP address or CIDR block %q", sb)
 		}
 		subnets = append(subnets, *subnet)
 	}
-	return &ipMatch{subnets: subnets}, nil
+	m := &ipMatch{}
+	var v4, v6 []ipRange
+	for _, n := range subnets {
+		ip, mask := n.IP, n.Mask
+		if ip4 := ip.To4(); ip4 != nil {
+			// An IPv4-mapped network is an IPv4 network, as net.IPNet.Contains reads it
+			ip = ip4
+			if len(mask) == net.IPv6len {
+				mask = mask[12:]
+			}
+		}
+		if len(ip) != len(mask) {
+			continue
+		}
+		var r ipRange
+		copy(r.lo[:], ip)
+		copy(r.hi[:], ip)
+		for i := range mask {
+			r.hi[i] |= ^mask[i]
+		}
+		if len(ip) == net.IPv4len {
+			v4 = append(v4, r)
+		} else {
+			v6 = append(v6, r)
+		}
+	}
+	m.v4, m.v6 = mergeIPRanges(v4), mergeIPRanges(v6)
+	return m, nil
+}
+
+func mergeIPRanges(rs []ipRange) []ipRange {
+	sort.Slice(rs, func(i, j int) bool { return bytes.Compare(rs[i].lo[:], rs[j].lo[:]) < 0 })
+	var out []ipRange
+	for _, r := range rs {
+		if n := len(out); n > 0 && bytes.Compare(r.lo[:], out[n-1].hi[:]) <= 0 {
+			if bytes.Compare(r.hi[:], out[n-1].hi[:]) > 0 {
+				out[n-1].hi = r.hi
+			}
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func containsIP(rs []ipRange, ip [16]byte) bool {
+	// First range that starts after ip; the one before it is the only candidate
+	i := sort.Search(len(rs), func(i int) bool { return bytes.Compare(rs[i].lo[:], ip[:]) > 0 })
+	return i > 0 && bytes.Compare(ip[:], rs[i-1].hi[:]) <= 0
 }
 
 func (o *ipMatch) Evaluate(tx plugintypes.TransactionState, value string) bool {
 	ip := net.ParseIP(value)
-	for _, subnet := range o.subnets {
-		if subnet.Contains(ip) {
-			return true
-		}
+	if ip == nil {
+		return false
 	}
-	return false
+	var key [16]byte
+	if ip4 := ip.To4(); ip4 != nil {
+		copy(key[:], ip4)
+		return containsIP(o.v4, key)
+	}
+	copy(key[:], ip)
+	return containsIP(o.v6, key)
 }
 
 func init() {

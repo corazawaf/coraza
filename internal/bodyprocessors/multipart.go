@@ -4,14 +4,18 @@
 package bodyprocessors
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"os"
 	"strings"
 
+	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/collections"
 	"github.com/corazawaf/coraza/v3/internal/environment"
@@ -30,7 +34,38 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	if !strings.HasPrefix(mediaType, "multipart/") {
 		return errors.New("not a multipart body")
 	}
-	mr := multipart.NewReader(reader, params["boundary"])
+	if hasBackslashBeforeClosingQuote(mimeType) {
+		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
+		v.MultipartStrictError().(*collections.Single).Set("1")
+	}
+	// A backend that finds the boundary by substring may frame the body
+	// differently; flag it, but keep parsing with the RFC value.
+	if substringBoundary(mimeType) != params["boundary"] {
+		v.MultipartStrictError().(*collections.Single).Set("1")
+	}
+	boundary := params["boundary"]
+	closing := &closingDelimiterWatcher{r: reader, delimiter: []byte("--" + boundary + "--")}
+	counter := &boundaryCounter{r: closing, marker: []byte("--" + boundary)}
+	lines := newPartHeaderLineChecker(counter, boundary)
+	endings := newLineEndings(lines, boundary)
+	foldScanner := newHeaderFoldingScanner(endings, boundary)
+	// A folded part header is read differently by other parsers: flag it.
+	defer func() {
+		if foldScanner.folded {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+		}
+	}()
+	delimScanner := newDelimiterScanner(foldScanner, boundary)
+	// Delimiter lines that other parsers read differently are flagged.
+	defer func() {
+		_, _ = io.Copy(io.Discard, delimScanner)
+		delimScanner.finish()
+		if delimScanner.flagged {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+		}
+	}()
+	mr := multipart.NewReader(delimScanner, boundary)
+	parts := 0
 	totalSize := int64(0)
 	filesCol := v.Files()
 	filesTmpNamesCol := v.FilesTmpNames()
@@ -43,9 +78,30 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	multipartFilenameCharsetCol := v.MultipartFilenameCharset()
 	multipartFilenameLanguageCol := v.MultipartFilenameLanguage()
 	multipartNameCol := v.MultipartName()
+	argsStored := 0
+	tempWriter := bufio.NewWriterSize(nil, 4096)
 	for {
-		p, err := mr.NextPart()
+		// NextRawPart keeps the transfer-encoding header and the bytes as sent.
+		p, err := mr.NextRawPart()
+		// Lines read so far include every header line of the part just returned.
+		if lines.tooLong {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+		}
 		if err == io.EOF {
+			// Drain the epilogue through the full reader chain (not just
+			// counter directly): every wrapping scanner needs to see those
+			// bytes too, to track its own framing past the closing delimiter.
+			_, _ = io.Copy(io.Discard, delimScanner)
+			// A complete body holds one "--boundary" per part plus the closing
+			// one. More means text a backend may read as a delimiter.
+			if boundary != "" && counter.count > parts+1 {
+				v.MultipartStrictError().(*collections.Single).Set("1")
+			}
+			// NextRawPart returns a bare io.EOF both at the closing delimiter and when the
+			// body ends inside the next part's header block; only the first is complete.
+			if !closing.seen() {
+				flagUnexpectedEOF(v)
+			}
 			break
 		}
 		// A body cut by SecRequestBodyLimit under ProcessPartial can also end
@@ -60,15 +116,30 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			v.MultipartStrictError().(*collections.Single).Set("1")
 			return err
 		}
+		parts++
 		partName := p.FormName()
 		duplicateHeader := false
+		invalidHeaderName := false
+		nestedMultipart := false
 		for key, values := range p.Header {
 			if len(values) > 1 {
 				duplicateHeader = true
 			}
+			// net/textproto accepts a space in a header name; other parsers
+			// read such a line as part of the value, so the body is invalid.
+			if strings.Contains(key, " ") {
+				invalidHeaderName = true
+			}
 			for _, value := range values {
+				if isNestedMultipart(key, value) {
+					nestedMultipart = true
+				}
 				headersNames.Add(partName, fmt.Sprintf("%s: %s", key, value))
 			}
+		}
+		if invalidHeaderName {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+			return errors.New("multipart: invalid part header name (contains a space)")
 		}
 		fields := originFileName(p)
 		if duplicateHeader || fields.duplicateParam {
@@ -77,7 +148,11 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		if fields.invalidQuoting {
 			v.MultipartInvalidQuoting().(*collections.Single).Set("1")
 		}
-		if duplicateHeader || fields.duplicateParam || fields.malformed || fields.invalidQuoting {
+		// Go's mime/multipart decodes a quoted-printable part and other readers
+		// may decode any transfer encoding: the body is read differently.
+		_, hasTransferEncoding := p.Header["Content-Transfer-Encoding"]
+		quotedPrintable := strings.EqualFold(p.Header.Get("Content-Transfer-Encoding"), "quoted-printable")
+		if duplicateHeader || nestedMultipart || fields.duplicateParam || fields.malformed || fields.invalidQuoting || hasTransferEncoding {
 			v.MultipartStrictError().(*collections.Single).Set("1")
 		}
 		// Add, not Set: distinct parts sharing one "name" (e.g. a multi-file
@@ -114,6 +189,11 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		}
 		if filename != "" {
 			var size int64
+			var asField bytes.Buffer
+			var src io.Reader = p
+			if fields.readAsFieldByGo {
+				src = io.TeeReader(p, &asField)
+			}
 			seenUnexpectedEOF := false
 			if environment.HasAccessToFS {
 				// Only copy file to temp when not running in TinyGo
@@ -122,7 +202,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 					v.MultipartStrictError().(*collections.Single).Set("1")
 					return err
 				}
-				sz, err := io.Copy(temp, p)
+				sz, err := copyBuffered(tempWriter, temp, src)
 				if cerr := temp.Close(); cerr != nil && err == nil {
 					err = cerr
 				}
@@ -139,8 +219,20 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 					seenUnexpectedEOF = true
 				}
 				size = sz
+				// Go's mime/multipart hands the decoded content to the application,
+				// so it is stored too, next to the bytes as sent that other backends read.
+				if quotedPrintable {
+					decoded, err := storeDecodedQP(storagePath, temp.Name())
+					if decoded != "" {
+						filesTmpNamesCol.Add("", decoded)
+					}
+					if err != nil {
+						v.MultipartStrictError().(*collections.Single).Set("1")
+						return err
+					}
+				}
 			} else {
-				sz, err := io.Copy(io.Discard, p)
+				sz, err := io.Copy(io.Discard, src)
 				if err != nil {
 					if !errors.Is(err, io.ErrUnexpectedEOF) {
 						v.MultipartStrictError().(*collections.Single).Set("1")
@@ -152,8 +244,12 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				size = sz
 			}
 			totalSize += size
+			if fields.readAsFieldByGo {
+				addField(postCol, p.FormName(), asField.String(), quotedPrintable)
+			}
 			filesCol.Add("", filename)
-			fileSizesCol.SetIndex(filename, 0, fmt.Sprintf("%d", size))
+			// Add, not SetIndex: a repeated filename must keep every size.
+			fileSizesCol.Add(filename, fmt.Sprintf("%d", size))
 			if fields.altFilename != "" && fields.altFilename != filename {
 				// Same part, same bytes, same size -- just a second name a
 				// differently-implemented backend might resolve instead.
@@ -161,7 +257,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				// fields.filename was empty and altFilename was already
 				// promoted to primary above -- not two distinct readings.)
 				filesCol.Add("", fields.altFilename)
-				fileSizesCol.SetIndex(fields.altFilename, 0, fmt.Sprintf("%d", size))
+				fileSizesCol.Add(fields.altFilename, fmt.Sprintf("%d", size))
 			}
 			filesNamesCol.Add("", p.FormName())
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
@@ -179,14 +275,221 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				flagUnexpectedEOF(v)
 			}
 			totalSize += int64(len(data))
-			postCol.Add(p.FormName(), string(data))
+			// Past SecArgumentsLimit fields are dropped and the flag is set.
+			if options.ArgumentLimit > 0 && argsStored >= options.ArgumentLimit {
+				v.ArgumentsLimitReached().(*collections.Single).Set("1")
+			} else {
+				addField(postCol, p.FormName(), string(data), quotedPrintable)
+				argsStored++
+			}
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				break
 			}
 		}
 	}
+	// A bare LF on a framing line next to CRLF lines: a backend that splits
+	// at CRLF only reads other headers than the reader above.
+	if endings.sawBareLF && !endings.sawCRLF {
+		// Bytes after the closing delimiter are never read above.
+		if _, err := io.Copy(io.Discard, endings); err != nil {
+			v.MultipartStrictError().(*collections.Single).Set("1")
+			return err
+		}
+	}
+	if endings.sawBareLF && endings.sawCRLF {
+		v.MultipartStrictError().(*collections.Single).Set("1")
+	}
 	return nil
+}
+
+// storeDecodedQP writes the quoted-printable decoding of the file raw to a new
+// temporary file and returns its name, also when a later write fails.
+func storeDecodedQP(storagePath, raw string) (string, error) {
+	in, err := os.Open(raw)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(storagePath, "crzmp*")
+	if err != nil {
+		return "", err
+	}
+	// On a decoding error Go's reader fails; keep what was decoded up to it.
+	_, _ = io.Copy(out, quotedprintable.NewReader(in))
+	return out.Name(), out.Close()
+}
+
+// addField adds a field value to ARGS_POST, also under its PHP name. A
+// quoted-printable value is added decoded as well, as Go's mime/multipart
+// hands it to the application, next to the bytes as sent that other backends read.
+func addField(col collection.Map, name, value string, quotedPrintable bool) {
+	col.Add(name, value)
+	addPHPAlias(col, name, value)
+	if !quotedPrintable {
+		return
+	}
+	// On a decoding error Go's reader fails; keep what was decoded up to it.
+	decoded, _ := io.ReadAll(quotedprintable.NewReader(strings.NewReader(value)))
+	if string(decoded) != value {
+		col.Add(name, string(decoded))
+		addPHPAlias(col, name, string(decoded))
+	}
+}
+
+// boundaryCounter passes reads through and counts non-overlapping occurrences
+// of marker in the bytes read, including ones split across reads.
+type boundaryCounter struct {
+	r      io.Reader
+	marker []byte
+	carry  []byte
+	buf    []byte
+	count  int
+}
+
+func (c *boundaryCounter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 && len(c.marker) > 0 {
+		c.scan(p[:n])
+	}
+	return n, err
+}
+
+func (c *boundaryCounter) scan(chunk []byte) {
+	c.buf = append(append(c.buf[:0], c.carry...), chunk...)
+	pos := 0
+	for {
+		i := bytes.Index(c.buf[pos:], c.marker)
+		if i < 0 {
+			break
+		}
+		c.count++
+		pos += i + len(c.marker)
+	}
+	keep := len(c.marker) - 1
+	if keep > len(c.buf)-pos {
+		keep = len(c.buf) - pos
+	}
+	c.carry = append(c.carry[:0], c.buf[len(c.buf)-keep:]...)
+}
+
+// total drains the unread rest of the body (the epilogue) and returns the count.
+func (c *boundaryCounter) total() int {
+	_, _ = io.Copy(io.Discard, c)
+	return c.count
+}
+
+const (
+	linePreamble = iota
+	lineHeaders
+	lineContent
+	lineEpilogue
+)
+
+// lineEndings passes bytes through and records how lines end. Framing lines
+// are delimiter lines, part header lines and the empty line closing a header
+// block: sawBareLF is set when one ends in LF alone, sawCRLF when any line
+// ends in CRLF.
+type lineEndings struct {
+	r         io.Reader
+	delim     []byte
+	state     int
+	n         int  // bytes in the current line
+	last      byte // last byte of the current line
+	delimOK   bool // the current line can still be a delimiter line
+	dashes    int  // dashes after the delimiter prefix
+	blank     bool // blank seen after the delimiter prefix
+	cr        bool // a CR was seen after the delimiter prefix
+	sawBareLF bool
+	sawCRLF   bool
+}
+
+func newLineEndings(r io.Reader, boundary string) *lineEndings {
+	return &lineEndings{r: r, delim: []byte("--" + boundary), delimOK: true}
+}
+
+func (l *lineEndings) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	for rest := p[:n]; len(rest) > 0; {
+		i := bytes.IndexByte(rest, '\n')
+		if i < 0 {
+			l.feed(rest)
+			break
+		}
+		l.feed(rest[:i])
+		l.endLine()
+		rest = rest[i+1:]
+	}
+	return n, err
+}
+
+// isNestedMultipart reports whether a part header says the part is itself a
+// multipart body with a boundary. Loose on purpose: backends differ on spelling.
+func isNestedMultipart(header, value string) bool {
+	if !strings.EqualFold(strings.TrimSpace(header), "Content-Type") {
+		return false
+	}
+	value = strings.ToLower(value)
+	return strings.Contains(value, "multipart/") && strings.Contains(value, "boundary")
+}
+
+// feed adds the bytes of a line, without its LF.
+func (l *lineEndings) feed(seg []byte) {
+	if len(seg) == 0 {
+		return
+	}
+	if l.state == linePreamble || l.state == lineContent {
+		for i := 0; i < len(seg) && l.delimOK; i++ {
+			l.delimByte(seg[i], l.n+i)
+		}
+	}
+	l.n += len(seg)
+	l.last = seg[len(seg)-1]
+}
+
+func (l *lineEndings) delimByte(c byte, pos int) {
+	switch {
+	case pos < len(l.delim):
+		l.delimOK = c == l.delim[pos]
+	case c == '\r':
+		l.cr = true
+	case l.cr:
+		l.delimOK = false
+	case c == '-' && !l.blank && l.dashes < 2:
+		l.dashes++
+	case c == ' ' || c == '\t':
+		l.blank = true
+	default:
+		l.delimOK = false
+	}
+}
+
+func (l *lineEndings) endLine() {
+	crlf := l.n > 0 && l.last == '\r'
+	empty := l.n == 0 || (l.n == 1 && crlf)
+	isDelim := l.delimOK && l.n >= len(l.delim) && l.dashes != 1
+	framing := false
+	switch l.state {
+	case linePreamble, lineContent:
+		if isDelim {
+			framing = true
+			l.state = lineHeaders
+			if l.dashes == 2 {
+				l.state = lineEpilogue
+			}
+		}
+	case lineHeaders:
+		framing = true
+		if empty {
+			l.state = lineContent
+		}
+	}
+	if crlf {
+		l.sawCRLF = true
+	} else if framing {
+		l.sawBareLF = true
+	}
+	l.n, l.last, l.delimOK, l.dashes, l.blank, l.cr = 0, 0, true, 0, false, false
 }
 
 // flagUnexpectedEOF records that a part ended mid-content (io.ErrUnexpectedEOF)
@@ -233,9 +536,14 @@ type filenameFields struct {
 	// found, independent of whether charset/language themselves are empty
 	// (language is optional and legitimately blank even when present).
 	hasExtended bool
+	// readAsFieldByGo reports that Go's mime/multipart treats this part as a
+	// field while the part is a file here (see originFileName), so its content
+	// is also exposed in ARGS_POST.
+	readAsFieldByGo bool
 	// malformed reports that a Content-Disposition header was present but
 	// could not be parsed, or carried a "filename*" that did not match the
-	// RFC 5987 "charset'[language]'value" shape at all. The part is still
+	// RFC 5987 "charset'[language]'value" shape at all, or held an RFC 2047
+	// encoded-word. The part is still
 	// processed with whatever plain "filename" could be recovered; the flag
 	// exists so the caller can raise MULTIPART_STRICT_ERROR rather than
 	// dropping the discrepancy silently.
@@ -286,7 +594,7 @@ func originFileName(p *multipart.Part) filenameFields {
 	cd := p.Header.Get("Content-Disposition")
 	var f filenameFields
 
-	_, dispositionParams, err := mime.ParseMediaType(cd)
+	disposition, dispositionParams, err := mime.ParseMediaType(cd)
 	if err != nil {
 		// A part with no Content-Disposition at all simply carries no
 		// filename; only a header that is present but unparseable is a
@@ -296,6 +604,22 @@ func originFileName(p *multipart.Part) filenameFields {
 			f.duplicateParam = hasDuplicateParam(cd)
 		}
 		return f
+	}
+	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd) || hasSingleQuote(cd)
+	// ParseMediaType folds the type and parameter names; other parsers read
+	// them as written, so any such spelling is flagged.
+	if disposition != "form-data" || hasUnexpectedParamName(cd) {
+		f.malformed = true
+	}
+	// A backend may decode an RFC 2047 encoded-word in a name or filename that
+	// the stdlib leaves as text; flag it so MULTIPART_STRICT_ERROR fires.
+	if hasEncodedWord(strings.ReplaceAll(cd, `\`, "")) {
+		f.malformed = true
+	}
+	// Regex-based backends only see a filename written as "; filename=...";
+	// flag any other spelling next to a filename instead of trusting the stdlib.
+	if _, ok := findParam(cd, "filename"); ok && hasLooseParamSpacing(cd) {
+		f.malformed = true
 	}
 	plainFilename := dispositionParams["filename"]
 	f.filename = plainFilename
@@ -379,6 +703,24 @@ func originFileName(p *multipart.Part) filenameFields {
 			f.altFilename = rawPlain
 		}
 	}
+	// Go's mime.ParseMediaType only uses a "filename*" whose charset is
+	// utf-8 or us-ascii. Without a plain "filename" the part is then a field
+	// for Go's reader but a file here, and a decoded empty "filename*" next
+	// to a plain "filename" makes it a field for Go (the empty value replaces
+	// the plain one) while it is a file here. The two readings put the body in
+	// different places (FILES against ARGS_POST), so the content of the part is
+	// exposed in both.
+	if isGoExtendedCharset(f.charset) && filename == "" && f.altFilename != "" {
+		f.readAsFieldByGo = true
+	}
+	if !isGoExtendedCharset(f.charset) && filename != "" && !hasPlainFilename(cd) {
+		f.readAsFieldByGo = true
+	}
+	// Go drops a "filename*" whose escapes do not decode, so without a plain
+	// "filename" the part is a field for Go there too.
+	if isGoExtendedCharset(f.charset) && invalidEscape && !hasPlainFilename(cd) {
+		f.readAsFieldByGo = true
+	}
 	// An unresolvable "%" escape leaves the raw bytes in place (see
 	// percentDecodeLenient) rather than falling back to a decoy plain
 	// filename, but it must still raise MULTIPART_STRICT_ERROR: a backend
@@ -391,10 +733,17 @@ func originFileName(p *multipart.Part) filenameFields {
 	return f
 }
 
+// hasEncodedWord reports whether s may hold an RFC 2047 encoded-word: "=?"
+// followed later by "?=". It is loose on purpose, decoders differ in tolerance.
+func hasEncodedWord(s string) bool {
+	_, rest, found := strings.Cut(s, "=?")
+	return found && strings.Contains(rest, "?=")
+}
+
 // unquoteIfQuoted strips a surrounding RFC 2045 quoted-string from s,
-// unescaping any backslash-escaped character, and reports whether s was
-// quoted at all. s is returned unchanged with ok=false when it is not a
-// quoted-string (no surrounding double quotes).
+// unescaping only a backslash before a quote or a backslash, and reports
+// whether s was quoted at all. s is returned unchanged with ok=false when it
+// is not a quoted-string (no surrounding double quotes).
 func unquoteIfQuoted(s string) (unquoted string, ok bool) {
 	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
 		return s, false
@@ -403,7 +752,8 @@ func unquoteIfQuoted(s string) (unquoted string, ok bool) {
 	var buf strings.Builder
 	buf.Grow(len(inner))
 	for i := 0; i < len(inner); i++ {
-		if inner[i] == '\\' && i+1 < len(inner) {
+		// Any other backslash is kept, as readers of a plain filename keep it.
+		if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '\\') {
 			i++
 		}
 		buf.WriteByte(inner[i])
@@ -488,6 +838,88 @@ func hasDuplicateParam(s string) bool {
 	return duplicate
 }
 
+// hasBackslashBeforeClosingQuote reports whether a quoted string is closed
+// right after an escaped backslash (x="\\"). Go ends the string there, but other
+// parsers read the quote as escaped and merge the next parameters into it.
+func hasBackslashBeforeClosingQuote(s string) bool {
+	inQuotes := false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\\' && inQuotes:
+			i++ // an escaped character, which a closing quote is not
+		case s[i] == '"':
+			if inQuotes && s[i-1] == '\\' {
+				return true
+			}
+			inQuotes = !inQuotes
+		}
+	}
+	return false
+}
+
+// hasUnexpectedParamName reports whether a parameter name is written as
+// anything other than exactly "name", "filename" or "filename*".
+func hasUnexpectedParamName(s string) bool {
+	found := false
+	forEachParam(s, func(seg string) bool {
+		// The disposition type has no "=" and is skipped.
+		key, _, ok := strings.Cut(seg, "=")
+		if !ok {
+			return true
+		}
+		switch strings.TrimLeft(key, " \t") {
+		case "name", "filename", "filename*":
+		default:
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// hasSingleQuote reports a single quote outside a double-quoted value, which
+// other parsers read as opening a quoted string. The charset and language
+// quotes of a filename* parameter (at most two) are not counted.
+func hasSingleQuote(s string) bool {
+	if !strings.Contains(s, "'") {
+		return false
+	}
+	found := false
+	forEachParam(s, func(seg string) bool {
+		key, value, _ := strings.Cut(seg, "=")
+		if strings.HasPrefix(strings.TrimSpace(value), `"`) {
+			value = ""
+		}
+		quotes := strings.Count(value, "'")
+		k := strings.ToLower(strings.TrimSpace(key))
+		if quotes <= 2 && strings.HasPrefix(k, "filename") && strings.HasSuffix(k, "*") {
+			quotes = 0
+		}
+		found = quotes > 0 || strings.Contains(key, "'")
+		return !found
+	})
+	return found
+}
+
+// hasLooseParamSpacing reports whether a parameter is written other than as
+// "; name=value": no or extra white space behind the ';', white space around
+// the '=' or before the next ';', or an empty segment. Quoted values are ignored.
+func hasLooseParamSpacing(s string) bool {
+	first := true
+	loose := false
+	forEachParam(s, func(seg string) bool {
+		if first {
+			first = false // the disposition type, not a parameter
+			return true
+		}
+		name, value, found := strings.Cut(seg, "=")
+		name, spaced := strings.CutPrefix(name, " ")
+		loose = !found || !spaced || name != strings.TrimSpace(name) || value != strings.TrimSpace(value)
+		return !loose
+	})
+	return loose
+}
+
 // forEachParam walks a Content-Disposition-style parameter list, calling fn
 // with each "name=value" segment, and stops early when fn returns false.
 func forEachParam(s string, fn func(seg string) bool) {
@@ -557,4 +989,123 @@ func init() {
 	RegisterBodyProcessor("multipart", func() plugintypes.BodyProcessor {
 		return &multipartBodyProcessor{}
 	})
+}
+
+// substringBoundary returns the boundary a parser that searches the header for
+// the word "boundary" would use, or "" when such a parser finds none.
+func substringBoundary(contentType string) string {
+	const name = "boundary"
+	i := strings.Index(contentType, name)
+	for j := 0; i < 0 && j+len(name) <= len(contentType); j++ {
+		if strings.EqualFold(contentType[j:j+len(name)], name) {
+			i = j
+		}
+	}
+	if i < 0 {
+		return ""
+	}
+	rest := contentType[i+len(name):]
+	eq := strings.IndexByte(rest, '=')
+	if eq < 0 {
+		return ""
+	}
+	value := rest[eq+1:]
+	if strings.HasPrefix(value, `"`) {
+		value = value[1:]
+		end := strings.IndexByte(value, '"')
+		if end < 0 {
+			return ""
+		}
+		return value[:end]
+	}
+	if end := strings.IndexAny(value, ",;"); end >= 0 {
+		value = value[:end]
+	}
+	// White space before the next parameter is not part of the value for any parser.
+	return strings.TrimRight(value, " \t")
+}
+
+// copyBuffered copies src to dst through bw so that many tiny reads become few
+// writes. The wrapper hides dst's ReadFrom, which would bypass the buffer.
+func copyBuffered(bw *bufio.Writer, dst io.Writer, src io.Reader) (int64, error) {
+	bw.Reset(struct{ io.Writer }{dst})
+	n, err := io.Copy(bw, src)
+	if ferr := bw.Flush(); ferr != nil && err == nil {
+		err = ferr
+	}
+	return n, err
+}
+
+// isGoExtendedCharset reports whether mime.ParseMediaType decodes a
+// "filename*" with this charset (utf-8 and us-ascii only).
+func isGoExtendedCharset(charset string) bool {
+	switch strings.ToLower(charset) {
+	case "utf-8", "us-ascii":
+		return true
+	}
+	return false
+}
+
+// hasPlainFilename reports whether the header carries a non-empty plain
+// "filename" parameter.
+func hasPlainFilename(cd string) bool {
+	raw, ok := findParam(cd, "filename")
+	if !ok {
+		return false
+	}
+	if unquoted, wasQuoted := unquoteIfQuoted(raw); wasQuoted {
+		raw = unquoted
+	}
+	return raw != ""
+}
+
+// closingDelimiterWatcher passes the body through unchanged and records whether
+// a line holding the closing delimiter ("--boundary--", optionally followed by
+// white space) went by.
+type closingDelimiterWatcher struct {
+	r         io.Reader
+	delimiter []byte
+	line      []byte
+	found     bool
+}
+
+func (w *closingDelimiterWatcher) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	rest := p[:n]
+	for len(rest) > 0 {
+		end := bytes.IndexByte(rest, '\n')
+		chunk := rest
+		if end >= 0 {
+			chunk = rest[:end]
+		}
+		// keep room for 64 bytes of trailing white space and one more byte, so a line with other text never matches
+		if room := len(w.delimiter) + 65 - len(w.line); room > 0 {
+			if len(chunk) < room {
+				room = len(chunk)
+			}
+			w.line = append(w.line, chunk[:room]...)
+		}
+		if end < 0 {
+			break
+		}
+		w.endLine()
+		rest = rest[end+1:]
+	}
+	return n, err
+}
+
+func (w *closingDelimiterWatcher) endLine() {
+	if bytes.Equal(bytes.TrimRight(w.line, " \t\r"), w.delimiter) {
+		w.found = true
+	}
+	w.line = w.line[:0]
+}
+
+// seen reports whether the closing delimiter line has been read, counting a
+// last line that has no line feed.
+func (w *closingDelimiterWatcher) seen() bool {
+	if !w.found {
+		w.endLine()
+	}
+	return w.found
 }

@@ -24,6 +24,11 @@ import (
 type WAF interface {
 	// NewTransaction Creates a new initialized transaction for this WAF instance
 	NewTransaction() types.Transaction
+	// NewTransactionWithID creates a transaction using id as its unique ID.
+	// The ID is written to audit logs and, with SecAuditLogType Concurrent,
+	// becomes part of the audit record file name. An ID containing a path
+	// separator ('/' or '\') or an ASCII control character is not used: a
+	// random ID is generated instead and a warning is logged.
 	NewTransactionWithID(id string) types.Transaction
 }
 
@@ -76,7 +81,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 		}
 	}
 
-	populateAuditLog(waf, c)
+	if err := populateAuditLog(waf, c); err != nil {
+		return nil, fmt.Errorf("invalid WAF config from audit log: %w", err)
+	}
 
 	if err := waf.InitAuditLogWriter(); err != nil {
 		return nil, fmt.Errorf("invalid WAF config from audit log: %w", err)
@@ -112,6 +119,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 
 	// In DetectionOnly mode, set ProcessPartial for body limit actions to avoid disrupting transactions during initial deployment.
 	if waf.RuleEngine == types.RuleEngineDetectionOnly {
+		waf.ConfiguredRequestBodyLimitAction = waf.RequestBodyLimitAction
+		waf.ConfiguredResponseBodyLimitAction = waf.ResponseBodyLimitAction
+		waf.DetectionOnlyOverrodeBodyLimits = true
 		if waf.RequestBodyLimitAction != types.BodyLimitActionProcessPartial {
 			waf.RequestBodyLimitAction = types.BodyLimitActionProcessPartial
 			waf.Logger.Debug().Msg("DetectionOnly mode: SecRequestBodyLimitAction enforced to ProcessPartial")
@@ -130,9 +140,9 @@ func NewWAF(config WAFConfig) (WAF, error) {
 	return wafWrapper{waf: waf}, nil
 }
 
-func populateAuditLog(waf *corazawaf.WAF, c *wafConfig) {
+func populateAuditLog(waf *corazawaf.WAF, c *wafConfig) error {
 	if c.auditLog == nil {
-		return
+		return nil
 	}
 
 	if c.auditLog.relevantOnly {
@@ -141,13 +151,20 @@ func populateAuditLog(waf *corazawaf.WAF, c *wafConfig) {
 		waf.AuditEngine = types.AuditEngineOn
 	}
 
-	if len(c.auditLog.parts) > 0 {
-		waf.AuditLogParts = c.auditLog.parts
+	// nil means the parts were never set; an empty list is checked like any other
+	if c.auditLog.parts != nil {
+		// Same rule as SecAuditLogParts: A first, Z last, known parts in between.
+		parts, err := types.ParseAuditLogParts(string(c.auditLog.parts))
+		if err != nil {
+			return err
+		}
+		waf.AuditLogParts = parts
 	}
 
 	if c.auditLog.writer != nil {
 		waf.SetAuditLogWriter(c.auditLog.writer)
 	}
+	return nil
 }
 
 type wafWrapper struct {
@@ -161,7 +178,7 @@ func (w wafWrapper) NewTransaction() types.Transaction {
 
 // NewTransactionWithID implements the same method on WAF.
 func (w wafWrapper) NewTransactionWithID(id string) types.Transaction {
-	id = strings.TrimSpace(id)
+	id = strings.Trim(id, " ")
 	if len(id) == 0 {
 		w.waf.Logger.Warn().Msg("Empty ID passed for new transaction")
 	}

@@ -20,6 +20,8 @@ import (
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
+func init() { sensorFormatters["ocsf"] = &ocsfFormatter{} }
+
 func TestOCSFFormatter(t *testing.T) {
 	for _, al := range createAuditLogs() {
 		f := &ocsfFormatter{}
@@ -42,8 +44,9 @@ func TestOCSFFormatter(t *testing.T) {
 		}
 
 		// validate Unix Timestamp
-		if wra.Time != al.Transaction().UnixTimestamp() {
-			t.Errorf("failed to match audit log Unix Timestamp, \ngot: %s\nexpected: %s", fmt.Sprint(wra.Time), fmt.Sprint(al.Transaction().UnixTimestamp()))
+		// the transaction holds nanoseconds, the OCSF time is milliseconds
+		if wantTime := al.Transaction().UnixTimestamp() / 1e6; wra.Time != wantTime {
+			t.Errorf("failed to match audit log Unix Timestamp, \ngot: %s\nexpected: %s", fmt.Sprint(wra.Time), fmt.Sprint(wantTime))
 		}
 
 		// validate transaction interruption
@@ -63,6 +66,13 @@ func TestOCSFFormatter(t *testing.T) {
 			if wra.ActionId != enums.WEB_RESOURCES_ACTIVITY_ACTION_ID_WEB_RESOURCES_ACTIVITY_ACTION_ID_ALLOWED {
 				t.Errorf("failed to match audit log Action ID, \ngot: %s\nexpected: %s", wra.ActionId, enums.WEB_RESOURCES_ACTIVITY_ACTION_ID_WEB_RESOURCES_ACTIVITY_ACTION_ID_ALLOWED)
 			}
+		}
+
+		// validate severity: an empty or unparsable highest severity (no matched
+		// rule set one) must not be reported as "emergency"
+		wantSeverity := map[string]string{"2": "critical"}[al.Transaction().HighestSeverity()]
+		if wra.Severity != wantSeverity {
+			t.Errorf("failed to match audit log Severity for highest severity %q, \ngot: %q\nexpected: %q", al.Transaction().HighestSeverity(), wra.Severity, wantSeverity)
 		}
 
 		// validate Server ID
@@ -313,10 +323,11 @@ func createAuditLogs() []*Log {
 			types.AuditLogPartRulesMatched,
 		},
 		Transaction_: Transaction{
-			Timestamp_:     "02/Jan/2006:15:04:20 -0700",
-			UnixTimestamp_: 1136239460,
-			ID_:            "123",
-			IsInterrupted_: true,
+			Timestamp_:       "02/Jan/2006:15:04:20 -0700",
+			UnixTimestamp_:   1136239460,
+			ID_:              "123",
+			HighestSeverity_: "2",
+			IsInterrupted_:   true,
 			Request_: &TransactionRequest{
 				URI_:    "/test.php?qkey=qvalue",
 				Method_: "GET",
@@ -377,11 +388,12 @@ func createAuditLogs() []*Log {
 			types.AuditLogPartRulesMatched,
 		},
 		Transaction_: Transaction{
-			Timestamp_:     "",
-			UnixTimestamp_: 0,
-			ID_:            "",
-			IsInterrupted_: true,
-			ServerID_:      "someServer",
+			Timestamp_:       "",
+			UnixTimestamp_:   0,
+			ID_:              "",
+			HighestSeverity_: "255",
+			IsInterrupted_:   true,
+			ServerID_:        "someServer",
 			Request_: &TransactionRequest{
 				URI_:    "",
 				Method_: "",
@@ -537,4 +549,22 @@ func createAuditLogs() []*Log {
 	})
 
 	return transactionLogs
+}
+
+func TestOCSFSeverityFromHighestSeverity(t *testing.T) {
+	tests := map[string]string{"2": "critical", "5": "notice", "255": "", "": ""}
+	for hs, want := range tests {
+		al := &Log{Transaction_: Transaction{HighestSeverity_: hs, Request_: &TransactionRequest{}}}
+		data, err := (&ocsfFormatter{}).Format(al)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wra application.WebResourcesActivity
+		if err := json.Unmarshal(data, &wra); err != nil {
+			t.Fatal(err)
+		}
+		if wra.Severity != want {
+			t.Errorf("highest severity %q: expected severity %q, got %q", hs, want, wra.Severity)
+		}
+	}
 }

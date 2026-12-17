@@ -18,6 +18,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -481,6 +483,43 @@ func TestWriteHeaderSetsHeadersBeforeInterruptionCheck(t *testing.T) {
 			t.Error("expected transaction not to be interrupted")
 		}
 	})
+}
+
+func TestWriteImplicitHeaderInterruption(t *testing.T) {
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().
+		WithDirectives(`
+			SecRuleEngine On
+			SecResponseBodyAccess On
+			SecResponseBodyMimeType text/html
+			SecRule RESPONSE_HEADERS:X-Block "@streq true" "id:1,phase:3,deny,status:403"
+		`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, contentType := range map[string]string{
+		"buffered":        "text/html",
+		"unbuffered":      "application/json",
+		"no content type": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if contentType != "" {
+					w.Header().Set("Content-Type", contentType)
+				}
+				w.Header().Set("X-Block", "true")
+				_, _ = w.Write([]byte("secret"))
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+			if got, want := rec.Code, http.StatusForbidden; got != want {
+				t.Errorf("unexpected status code, got=%d, want=%d", got, want)
+			}
+			if rec.Body.Len() != 0 {
+				t.Errorf("response body leaked after interruption: %q", rec.Body.String())
+			}
+		})
+	}
 }
 
 func TestHijackTrackerSetsIsHijacked(t *testing.T) {
@@ -994,6 +1033,50 @@ func TestResponseBody(t *testing.T) {
 	}
 }
 
+// TestResponseBodyPhaseRunsForUnbufferedResponse checks that phase 4 rules on
+// the status run even when the response body is not buffered.
+func TestResponseBodyPhaseRunsForUnbufferedResponse(t *testing.T) {
+	testCases := []struct {
+		name        string
+		contentType string
+		bodyAccess  string
+		explicit    bool
+	}{
+		{"Buffered", "text/plain", "On", true},
+		{"UnbufferedMimeType", "application/json", "On", true},
+		{"BodyAccessOff", "text/plain", "Off", true},
+		{"UnbufferedWriteOnly", "application/json", "On", false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(`
+				SecRuleEngine On
+				SecResponseBodyAccess ` + tc.bodyAccess + `
+				SecResponseBodyMimeType text/plain
+				SecRule RESPONSE_STATUS "@rx ^[25]" "id:100,phase:4,deny,status:403"
+			`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				if tc.explicit {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				_, _ = w.Write([]byte("{}"))
+			}))
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, httptest.NewRequest("GET", "/", nil))
+			if got, want := res.Code, http.StatusForbidden; got != want {
+				t.Errorf("unexpected status code, got=%d, want=%d", got, want)
+			}
+			if got := res.Body.String(); got != "" {
+				t.Errorf("unexpected response body, got=%q, want empty", got)
+			}
+		})
+	}
+}
+
 // TestOutboundDataErrorVariable verifies the documented behavior of OUTBOUND_DATA_ERROR:
 //   - ProcessPartial: the variable is set to 1 and Phase 4 rules CAN inspect it.
 //   - Reject: the variable is set internally but Phase 4 rules never run because the
@@ -1263,4 +1346,184 @@ func wsReadFrame(br *bufio.Reader) ([]byte, error) {
 		}
 	}
 	return payload, nil
+}
+
+// Wire-level check of delivered headers and trailers, which a profile cannot express.
+func TestHeadersSetAfterWriteHeaderAreNotSentAsHeaders(t *testing.T) {
+	tests := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{name: "BufferedBody", contentType: "text/plain", body: "hello"},
+		{name: "UnbufferedBody", contentType: "application/octet-stream", body: "hello"},
+		{name: "EmptyBody", contentType: "text/plain", body: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(`
+				SecRuleEngine On
+				SecResponseBodyAccess On
+				SecResponseBodyMimeType text/plain
+			`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.Header().Set("Trailer", "X-Declared")
+				w.WriteHeader(http.StatusOK)
+				if tc.body != "" {
+					_, _ = io.WriteString(w, tc.body)
+				}
+				w.Header().Set("X-Declared", "trailer-value")
+				w.Header().Set("X-Late", "late-value")
+				w.Header().Set(http.TrailerPrefix+"X-Prefixed", "prefixed-value")
+			}))
+			ts := httptest.NewServer(handler)
+			t.Cleanup(ts.Close)
+
+			res, err := http.Get(ts.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if _, err := io.ReadAll(res.Body); err != nil {
+				t.Fatal(err)
+			}
+			for _, k := range []string{"X-Declared", "X-Late"} {
+				if v := res.Header.Get(k); v != "" {
+					t.Errorf("%s sent in the header block: %q", k, v)
+				}
+			}
+			if got, want := res.Trailer.Get("X-Declared"), "trailer-value"; got != want {
+				t.Errorf("declared trailer, got=%q, want=%q", got, want)
+			}
+			if got, want := res.Trailer.Get("X-Prefixed"), "prefixed-value"; got != want {
+				t.Errorf("prefixed trailer, got=%q, want=%q", got, want)
+			}
+		})
+	}
+}
+
+// TestWriteAfterInterruption is a Go API contract of the response writer, not
+// rules plus request, so it cannot be an engine profile.
+func TestWriteAfterInterruption(t *testing.T) {
+	const rows = 100000
+	tests := map[string]struct {
+		directives string
+		handler    string // "loop", "proxy" or "panic"
+		wantStatus int
+		wantStop   bool
+		wantPanic  bool
+	}{
+		"allowed response is written in full": {
+			directives: `SecResponseBodyAccess On
+SecResponseBodyMimeType text/plain
+SecResponseBodyLimit 1048576
+SecResponseBodyLimitAction ProcessPartial`,
+			handler: "loop", wantStatus: 200,
+		},
+		"phase 3 deny stops the writer": {
+			directives: `SecRule RESPONSE_STATUS "@streq 200" "id:1,phase:3,deny,status:403"`,
+			handler:    "loop", wantStatus: 403, wantStop: true,
+		},
+		"phase 4 deny stops the writer": {
+			directives: `SecResponseBodyAccess On
+SecResponseBodyMimeType text/plain
+SecRule RESPONSE_BODY "@contains row 5" "id:1,phase:4,deny,status:403"`,
+			handler: "loop", wantStatus: 403, wantStop: true,
+		},
+		"reject stops the writer": {
+			directives: `SecResponseBodyAccess On
+SecResponseBodyMimeType text/plain
+SecResponseBodyLimit 1000
+SecResponseBodyLimitAction Reject`,
+			handler: "loop", wantStatus: 500, wantStop: true,
+		},
+		"reverse proxy client gets the deny status": {
+			directives: `SecRule RESPONSE_STATUS "@streq 200" "id:1,phase:3,deny,status:403"`,
+			handler:    "proxy", wantStatus: 403, wantStop: true,
+		},
+		"unrelated panic after a deny still propagates": {
+			directives: `SecRule RESPONSE_STATUS "@streq 200" "id:1,phase:3,deny,status:403"`,
+			handler:    "panic", wantPanic: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives("SecRuleEngine On\n" + tc.directives))
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				for i := 0; i < rows; i++ {
+					if _, err := fmt.Fprintf(w, "row %d\n", i); err != nil {
+						return
+					}
+				}
+			}))
+			defer upstream.Close()
+			target, _ := url.Parse(upstream.URL)
+
+			stopped := make(chan bool, 1)
+			panicked := make(chan bool, 1)
+			app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch tc.handler {
+				case "proxy":
+					stopped <- true
+					httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+				case "panic":
+					w.Header().Set("Content-Type", "text/plain")
+					w.WriteHeader(200)
+					panic("unrelated failure")
+				default:
+					w.Header().Set("Content-Type", "text/plain")
+					for i := 0; i < rows; i++ {
+						if _, err := fmt.Fprintf(w, "row %d\n", i); err != nil {
+							stopped <- true
+							return
+						}
+					}
+					stopped <- false
+				}
+			})
+			outer := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer func() {
+					if recover() != nil {
+						panicked <- true
+					}
+				}()
+				WrapHandler(waf, app).ServeHTTP(w, r)
+			})
+			ts := httptest.NewServer(outer)
+			defer ts.Close()
+
+			res, err := http.Get(ts.URL)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, res.Body)
+				res.Body.Close()
+			}
+			if tc.wantPanic {
+				select {
+				case <-panicked:
+				case <-time.After(5 * time.Second):
+					t.Fatal("expected the panic to reach the outer handler")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.StatusCode != tc.wantStatus {
+				t.Errorf("status = %d, want %d", res.StatusCode, tc.wantStatus)
+			}
+			if tc.handler == "loop" {
+				if got := <-stopped; got != tc.wantStop {
+					t.Errorf("writer stopped on error = %v, want %v", got, tc.wantStop)
+				}
+			}
+		})
+	}
 }
