@@ -286,8 +286,9 @@ SecDataDir /tmp/
 
 # Configure the audit logging engine, which logs transaction details.
 # Possible values: On, Off, RelevantOnly
-# RelevantOnly logs the transactions marked by a matched rule with auditlog,
-# or relevant transaction based on response status (see SecAuditLogRelevantStatus).
+# RelevantOnly logs the transactions marked by a matched rule (every rule marks it unless
+# it carries noauditlog, or nolog without auditlog), or relevant transactions based on
+# response status (see SecAuditLogRelevantStatus).
 #
 SecAuditEngine RelevantOnly
 

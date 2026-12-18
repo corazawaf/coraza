@@ -975,7 +975,7 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 			audit:          true,
 			wantInAuditLog: true,
 			wantInErrorLog: true,
-			desc:           "log sets both flags: rule appears in error log and audit log",
+			desc:           "log,auditlog: rule appears in error log and audit log",
 		},
 		{
 			name:           "nolog action (log=false, audit=false)",
@@ -997,9 +997,9 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 			name:           "log,noauditlog (log=true, audit=false)",
 			log:            true,
 			audit:          false,
-			wantInAuditLog: false,
+			wantInAuditLog: true,
 			wantInErrorLog: true,
-			desc:           "log,noauditlog: rule appears in error log only",
+			desc:           "log,noauditlog: noauditlog only affects relevance, the record still lists the rule (ADR-0035)",
 		},
 	}
 
@@ -1041,8 +1041,8 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 }
 
 func TestAuditLogHPartMessageFiltering(t *testing.T) {
-	// When only H (AuditLogTrailer) is set without K (RulesMatched),
-	// error messages should still be filtered by the Audit flag.
+	// When only H (AuditLogTrailer) is set without K (RulesMatched), the error messages
+	// of rules that log or carry auditlog are still listed (ADR-0035).
 	tests := []struct {
 		name           string
 		log            bool
@@ -1056,10 +1056,10 @@ func TestAuditLogHPartMessageFiltering(t *testing.T) {
 			wantInAuditLog: true,
 		},
 		{
-			name:           "log,noaudit: excluded from H-only messages",
+			name:           "log,noaudit: appears in H-only messages",
 			log:            true,
 			audit:          false,
-			wantInAuditLog: false,
+			wantInAuditLog: true,
 		},
 		{
 			name:           "nolog,audit: appears in H-only messages",
@@ -1181,69 +1181,18 @@ func TestResetCapture(t *testing.T) {
 }
 
 func TestRelevantAuditLogging(t *testing.T) {
+	// With SecAuditEngine RelevantOnly a transaction is audit logged if a rule
+	// marked it for audit logging (tx.audit) OR its status matches
+	// SecAuditLogRelevantStatus.
+	// Regression test for https://github.com/corazawaf/coraza/issues/1576 and
+	// https://github.com/corazawaf/coraza/issues/1809
 	tests := []struct {
-		name         string
-		status       string
-		interruption *types.Interruption
-		relevantLog  bool
-	}{
-		{
-			name:         "TestRelevantAuditLogging",
-			status:       "403",
-			interruption: nil,
-			relevantLog:  true,
-		},
-		{
-			name:         "TestNotRelevantAuditLogging",
-			status:       "200",
-			interruption: nil,
-			relevantLog:  false,
-		},
-		{
-			name: "TestRelevantAuditLoggingWithInterruption",
-			interruption: &types.Interruption{
-				Status: 403,
-				Action: "deny",
-			},
-			relevantLog: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tx := makeTransaction(t)
-			debugLog := bytes.Buffer{}
-			tx.debugLogger = debuglog.Default().WithLevel(debuglog.LevelDebug).WithOutput(&debugLog)
-			tx.WAF.AuditLogRelevantStatus = regexp.MustCompile(`(403)`)
-			tx.variables.responseStatus.Set(tt.status)
-			tx.interruption = tt.interruption
-			tx.AuditEngine = types.AuditEngineRelevantOnly
-			tx.audit = true // Mimics that there is something to audit
-			tx.ProcessLogging()
-			// TODO how do we check if the log was written?
-			if err := tx.Close(); err != nil {
-				t.Error(err)
-			}
-			if tt.relevantLog && strings.Contains(debugLog.String(), "Transaction status not marked for audit logging") {
-				t.Errorf("unexpected debug log: %q. Transaction status should be marked for audit logging", debugLog.String())
-			}
-			if !tt.relevantLog && !strings.Contains(debugLog.String(), "Transaction status not marked for audit logging") {
-				t.Errorf("missing debug log. Transaction status should be not marked for audit logging not being relevant")
-			}
-		})
-	}
-}
-
-func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
-	// Regression test for https://github.com/corazawaf/coraza/issues/1576
-	// When tx.audit is false (no rule with auditlog action matched),
-	// SecAuditLogRelevantStatus should still cause logging if the status matches.
-	tests := []struct {
-		name         string
-		status       string
-		audit        bool
-		interruption *types.Interruption
-		shouldLog    bool
+		name             string
+		status           string
+		audit            bool
+		noRelevantStatus bool
+		interruption     *types.Interruption
+		shouldLog        bool
 	}{
 		{
 			name:      "audit=false, relevant status via response → should log",
@@ -1267,16 +1216,17 @@ func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
 			shouldLog: true,
 		},
 		{
-			name:      "audit=true, relevant status → should log",
-			status:    "403",
-			audit:     true,
-			shouldLog: true,
+			name:             "audit=false, no relevant status configured → should not log",
+			status:           "403",
+			audit:            false,
+			noRelevantStatus: true,
+			shouldLog:        false,
 		},
 		{
-			name:      "audit=true, non-relevant status → should not log",
+			name:      "audit=true, non-relevant status → should log",
 			status:    "200",
 			audit:     true,
-			shouldLog: false,
+			shouldLog: true,
 		},
 	}
 
@@ -1285,7 +1235,9 @@ func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
 			tx := makeTransaction(t)
 			debugLog := bytes.Buffer{}
 			tx.debugLogger = debuglog.Default().WithLevel(debuglog.LevelDebug).WithOutput(&debugLog)
-			tx.WAF.AuditLogRelevantStatus = regexp.MustCompile(`^(?:5|4[0-9][0-35-9])`)
+			if !tt.noRelevantStatus {
+				tx.WAF.AuditLogRelevantStatus = regexp.MustCompile(`^(?:5|4[0-9][0-35-9])`)
+			}
 			tx.variables.responseStatus.Set(tt.status)
 			tx.interruption = tt.interruption
 			tx.AuditEngine = types.AuditEngineRelevantOnly
