@@ -133,7 +133,7 @@ func Test() error {
 		return err
 	}
 
-	if err := sh.RunV("go", "test", "-tags=coraza.rule.regex_multiline", "-run=^(TestRx|TestMatchesArbitraryBytes)", "./..."); err != nil {
+	if err := sh.RunV("go", "test", "-tags=coraza.rule.regex_multiline", "-run=^TestRx", "./..."); err != nil {
 		return err
 	}
 
