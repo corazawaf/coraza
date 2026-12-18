@@ -152,6 +152,48 @@ func TestParseCookies(t *testing.T) {
 				"":       {"payload"},
 			},
 		},
+		{
+			name: "Latin1LoneNBSPAndNELBytesTrimmed",
+			args: args{rawCookies: "\xa0lang=x; role=admin\x85"},
+			want: map[string][]string{
+				"\xa0lang": {"x"},
+				"lang":     {"x"},
+				"role":     {"admin\x85", "admin"},
+			},
+		},
+		{
+			name: "ValidMultibyteUTF8EndingInA0NotTrimmed",
+			args: args{rawCookies: "\xc3\xa0=1; k=\xc3\xa0"},
+			want: map[string][]string{
+				"\xc3\xa0": {"1"},
+				"k":        {"\xc3\xa0"},
+			},
+		},
+		{
+			name: "OtherInvalidUTF8BytesNotTrimmed",
+			args: args{rawCookies: "\xfflang=x; role=admin\xff"},
+			want: map[string][]string{
+				"\xfflang": {"x"},
+				"role":     {"admin\xff"},
+			},
+		},
+		{
+			name: "UnicodeWhitespacePairWithoutEquals",
+			args: args{rawCookies: "\u00a0foo\u00a0"},
+			want: map[string][]string{
+				"\u00a0foo\u00a0": {""},
+				"foo":             {""},
+				"":                {"\u00a0foo\u00a0", "foo"},
+			},
+		},
+		{
+			name: "UnicodeWhitespaceTrailingASCIIAfterUnicode",
+			args: args{rawCookies: "lang \u00a0=admin \u00a0"},
+			want: map[string][]string{
+				"lang \u00a0": {"admin \u00a0"},
+				"lang":        {"admin"},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

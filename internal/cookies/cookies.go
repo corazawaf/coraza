@@ -98,6 +98,10 @@ func trimUnicodeSpaceAndCTL(s string) string {
 		}
 		r, size := utf8.DecodeRuneInString(s)
 		if r == utf8.RuneError && size == 1 {
+			if s[0] == 0x85 || s[0] == 0xa0 {
+				s = s[1:]
+				continue
+			}
 			break
 		}
 		if unicode.IsSpace(r) {
@@ -117,6 +121,10 @@ func trimUnicodeSpaceAndCTL(s string) string {
 		}
 		r, size := utf8.DecodeLastRuneInString(s)
 		if r == utf8.RuneError && size == 1 {
+			if last == 0x85 || last == 0xa0 {
+				s = s[:len(s)-1]
+				continue
+			}
 			break
 		}
 		if unicode.IsSpace(r) {
