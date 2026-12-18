@@ -2402,6 +2402,16 @@ func TestAddArgsRepeatedKeyOverlimit(t *testing.T) {
 			if total > limit {
 				t.Fatalf("expected at most %d total values under a repeated key, got %d", limit, total)
 			}
+			// Only a dropped request-body argument is a request body error; after many drops the reason is recorded once.
+			wantBodyError := name == "post"
+			if got := tx.variables.reqbodyError.Get() == "1"; got != wantBodyError {
+				t.Fatalf("REQBODY_ERROR set: got %v, want %v", got, wantBodyError)
+			}
+			if wantBodyError {
+				if got := tx.variables.reqbodyErrorMsg.Get(); got != argumentsLimitExceededMsg {
+					t.Fatalf("REQBODY_ERROR_MSG: got %q, want %q", got, argumentsLimitExceededMsg)
+				}
+			}
 
 			if err := tx.Close(); err != nil {
 				t.Fatalf("Failed to close transaction: %s", err.Error())
@@ -3002,6 +3012,45 @@ func TestProcessURIRequestURIHasNoSchemeOrHost(t *testing.T) {
 			}
 			if got := tx.variables.requestURIRaw.Get(); got != tc.uri {
 				t.Errorf("REQUEST_URI_RAW = %q, want %q", got, tc.uri)
+			}
+		})
+	}
+}
+
+// Not a profile: a profile cannot seed an existing REQBODY_ERROR_MSG before the helper runs.
+func TestRecordRequestBodyError(t *testing.T) {
+	tests := []struct {
+		name      string
+		processor string
+		existing  string
+		reason    string
+		want      string
+	}{
+		{"first reason is prefixed", "JSON", "", "invalid JSON", "JSON: invalid JSON"},
+		{"no processor, no prefix", "", "", "SecArgumentsLimit exceeded", "SecArgumentsLimit exceeded"},
+		{"second reason is appended", "JSON", "JSON: SecArgumentsLimit exceeded", "invalid JSON", "JSON: SecArgumentsLimit exceeded; JSON: invalid JSON"},
+		{"repeated reason is recorded once", "URLENCODED", "URLENCODED: SecArgumentsLimit exceeded", "SecArgumentsLimit exceeded", "URLENCODED: SecArgumentsLimit exceeded"},
+		{"substring of an earlier reason is not a repeat", "JSON", "JSON: unexpected EOF", "EOF", "JSON: unexpected EOF; JSON: EOF"},
+		{"suffix after a colon is not a repeat", "JSON", "JSON: parse error: EOF", "EOF", "JSON: parse error: EOF; JSON: EOF"},
+		{"processor set after a bare reason prefixes the new one", "JSON", "SecArgumentsLimit exceeded", "invalid JSON", "SecArgumentsLimit exceeded; JSON: invalid JSON"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := NewTransactionVariables()
+			v.reqbodyProcessor.Set(tt.processor)
+			if tt.existing != "" {
+				v.reqbodyError.Set("1")
+				v.reqbodyErrorMsg.Set(tt.existing)
+			}
+
+			v.recordRequestBodyError(tt.reason)
+
+			if v.reqbodyError.Get() != "1" {
+				t.Error("expected REQBODY_ERROR to be set")
+			}
+			if got := v.reqbodyErrorMsg.Get(); got != tt.want {
+				t.Errorf("REQBODY_ERROR_MSG: got %q, want %q", got, tt.want)
 			}
 		})
 	}
