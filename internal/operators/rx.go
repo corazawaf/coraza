@@ -137,10 +137,8 @@ func newStaticRX(options plugintypes.OperatorOptions) (plugintypes.Operator, err
 		// - Flag usage: https://groups.google.com/g/golang-nuts/c/jiVdamGFU9E
 		data = fmt.Sprintf("(?s)%s", options.Arguments)
 	} else {
-		// TODO: deprecate multiline modifier set by default in Coraza v4
-		// CRS rules will explicitly set the multiline modifier when needed
-		// Having it enabled by default can lead to false positives and less performance
-		// See https://github.com/corazawaf/coraza/pull/876
+		// coraza.rule.regex_multiline: the pre-v3.9.0 default, where ^ and $ also match at
+		// each line break of the value. See ADR-0076 and https://github.com/corazawaf/coraza/pull/876
 		data = fmt.Sprintf("(?sm)%s", options.Arguments)
 	}
 

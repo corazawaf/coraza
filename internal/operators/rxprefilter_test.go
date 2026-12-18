@@ -523,7 +523,7 @@ func TestPrefilterWithSMPrefix(t *testing.T) {
 			want:    false,
 		},
 		// Multiline: ^ matches at line start (only when (?sm) is prepended;
-		// with no_regex_multiline, only (?s) is prepended so ^ matches start of string only).
+		// by default (without coraza.rule.regex_multiline), only (?s) is prepended so ^ matches start of string only).
 		{
 			name:    "multiline_anchor",
 			pattern: "^hello.*world",
