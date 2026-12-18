@@ -86,10 +86,6 @@ SecRequestBodyJsonDepthLimit 1024
 # 200005 below reject a request whose query, path or body arguments were
 # dropped; rule 200012 does the same for parsed responses. If legitimate
 # requests send more values, raise this value rather than removing those rules.
-# To let one route send more body arguments, remove rules 200005 and 200002 on
-# that route (ctl:ruleRemoveById) and add a rule on REQBODY_PROCESSOR_ERROR for
-# it: an argument overflow does not set that variable, so a body that fails to
-# parse is still rejected there.
 SecArgumentsLimit 1000
 
 # Maximum request body size (bytes) Coraza will accept for buffering. When
