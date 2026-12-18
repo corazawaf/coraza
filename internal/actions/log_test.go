@@ -21,7 +21,8 @@ func TestLogInit(t *testing.T) {
 		t.Errorf("unexpected log value, want %t, have %t", want, have)
 	}
 
-	if want, have := true, r.Audit; want != have {
-		t.Errorf("unexpected audit value, want %t, have %t", want, have)
+	// The audit mark is left to auditlog, noauditlog and nolog.
+	if r.Audit {
+		t.Error("log must not set the audit mark")
 	}
 }

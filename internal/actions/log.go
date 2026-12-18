@@ -11,11 +11,13 @@ import (
 // Action Group: Non-disruptive
 //
 // Description:
-// Indicates that a successful match of the rule needs to be logged.
+// Writes a successful match of the rule to the error log. It does not decide whether the
+// match marks the transaction for the audit log: only `auditlog`, `noauditlog` and `nolog`
+// do, and a rule with none of them marks it.
 //
 // Example:
 // ```seclang
-// # log matches from the error log file to the Coraza audit log.
+// # Write the match to the error log.
 // SecAction "phase:1,id:117,pass,initcol:ip=%{REMOTE_ADDR},log"
 // ```
 type logFn struct{}
@@ -25,8 +27,9 @@ func (a *logFn) Init(r plugintypes.RuleMetadata, data string) error {
 		return ErrUnexpectedArguments
 	}
 
+	// log does not change the audit mark: only auditlog, noauditlog and nolog do,
+	// so an inherited noauditlog still applies (see the seclang parser's auditMark).
 	r.(*corazawaf.Rule).Log = true
-	r.(*corazawaf.Rule).Audit = true
 	return nil
 }
 
