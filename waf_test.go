@@ -5,7 +5,7 @@ package coraza
 
 import (
 	"errors"
-	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -143,8 +143,9 @@ func TestPopulateAuditLog(t *testing.T) {
 	writer := &testAuditLogWriter{}
 
 	testCases := map[string]struct {
-		config *wafConfig
-		check  func(*testing.T, *corazawaf.WAF)
+		config  *wafConfig
+		check   func(*testing.T, *corazawaf.WAF)
+		wantErr bool
 	}{
 		"empty config": {
 			config: &wafConfig{},
@@ -165,27 +166,43 @@ func TestPopulateAuditLog(t *testing.T) {
 		"with parts": {
 			config: &wafConfig{
 				auditLog: &auditLogConfig{
-					parts: []types.AuditLogPart{
-						types.AuditLogPartRequestHeaders,
-						types.AuditLogPartResponseBody,
-					},
+					parts: types.AuditLogParts("ABEZ"),
 				},
 			},
 			check: func(t *testing.T, waf *corazawaf.WAF) {
-				if want, have := []types.AuditLogPart{
-					types.AuditLogPartRequestHeaders,
-					types.AuditLogPartResponseBody,
-				}, waf.AuditLogParts; len(want) != len(have) {
-					t.Fatalf("unexpected AuditLogParts: want %v, have %v", want, have)
+				if want, have := "ABEZ", string(waf.AuditLogParts); want != have {
+					t.Fatalf("unexpected AuditLogParts: want %s, have %s", want, have)
 				}
 			},
+		},
+		"with parts missing A and Z": {
+			config: &wafConfig{
+				auditLog: &auditLogConfig{
+					parts: types.AuditLogParts("BE"),
+				},
+			},
+			check: func(t *testing.T, waf *corazawaf.WAF) {
+				if waf.AuditLogParts != nil {
+					t.Fatalf("expected AuditLogParts to stay unset, have %q", waf.AuditLogParts)
+				}
+			},
+			wantErr: true,
+		},
+		"with empty parts": {
+			config: &wafConfig{
+				auditLog: &auditLogConfig{
+					parts: types.AuditLogParts(""),
+				},
+			},
+			check:   func(*testing.T, *corazawaf.WAF) {},
+			wantErr: true,
 		},
 		"with audit log writer": {
 			config: &wafConfig{
 				auditLog: &auditLogConfig{writer: writer},
 			},
 			check: func(t *testing.T, waf *corazawaf.WAF) {
-				if reflect.DeepEqual(waf.AuditLogWriter(), &writer) {
+				if waf.AuditLogWriter() != writer {
 					t.Fatal("expected AuditLogWriter to be set")
 				}
 			},
@@ -195,9 +212,18 @@ func TestPopulateAuditLog(t *testing.T) {
 	for name, tCase := range testCases {
 		t.Run(name, func(t *testing.T) {
 			waf := &corazawaf.WAF{}
-			populateAuditLog(waf, tCase.config)
+			if err := populateAuditLog(waf, tCase.config); (err != nil) != tCase.wantErr {
+				t.Fatalf("populateAuditLog() error = %v, wantErr %v", err, tCase.wantErr)
+			}
 			tCase.check(t, waf)
 		})
+	}
+}
+
+func TestNewWAFRejectsAuditLogPartsWithoutAAndZ(t *testing.T) {
+	_, err := NewWAF(&wafConfig{auditLog: &auditLogConfig{parts: types.AuditLogParts("BE")}})
+	if err == nil || !strings.Contains(err.Error(), "invalid WAF config from audit log") {
+		t.Fatalf("NewWAF() error = %v, want an invalid audit log config error", err)
 	}
 }
 
