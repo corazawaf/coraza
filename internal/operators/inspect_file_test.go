@@ -7,6 +7,7 @@ package operators
 
 import (
 	_ "fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -28,10 +29,6 @@ func TestInspectFileExitCode(t *testing.T) {
 			path:   existCommand,
 			exists: true,
 		},
-		{
-			path:   filepath.Join(t.TempDir(), "nonexistent.txt"),
-			exists: false,
-		},
 	}
 
 	for _, tc := range tests {
@@ -45,6 +42,28 @@ func TestInspectFileExitCode(t *testing.T) {
 				t.Errorf("inspectfile path %s: want %v, have %v", tt.path, want, have)
 			}
 		})
+	}
+}
+
+// The program is removed after it was accepted at load time, so it cannot start during
+// evaluation. A profile cannot remove a file between load and evaluation, hence a unit test.
+func TestInspectFileRemovedAfterLoadDoesNotMatch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell approver")
+	}
+	script := filepath.Join(t.TempDir(), "approve.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ipf, err := newInspectFile(plugintypes.OperatorOptions{Arguments: script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(script); err != nil {
+		t.Fatal(err)
+	}
+	if ipf.Evaluate(nil, "/x") {
+		t.Error("a program that cannot start must not match")
 	}
 }
 
