@@ -15,7 +15,7 @@ func htmlEntityDecode(data string) (string, bool, error) {
 	}
 	normalized := normalizeCoreHTMLEntityCase(data)
 	transformedData := html.UnescapeString(normalized)
-	return transformedData, len(data) != len(transformedData), nil
+	return transformedData, transformedData != data, nil
 }
 
 // normalizeCoreHTMLEntityCase lowercases mixed-case spellings of the five core
