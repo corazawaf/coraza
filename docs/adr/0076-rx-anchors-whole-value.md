@@ -42,7 +42,8 @@ ADR-0075) make the difference visible in more rules.
 Chosen: **`(?s)` by default, `coraza.rule.regex_multiline` restores `(?sm)`**. `^` and `$`
 match only at the start and end of the value unless the pattern writes `(?m)`. The
 `coraza.rule.no_regex_multiline` tag becomes the default and has no effect. A negated
-`@rx` keeps anchoring to the whole value under either tag. The OWASP CRS regression suite
+`@rx` keeps anchoring to the whole value under either tag, unless its pattern writes `(?m)`
+itself. The OWASP CRS regression suite
 passes under both modes, and CI keeps running the full matrix with the opt-in tag.
 
 ## Technical Discussion
