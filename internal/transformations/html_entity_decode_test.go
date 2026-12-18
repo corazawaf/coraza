@@ -66,6 +66,18 @@ func TestHTMLEntityDecode(t *testing.T) {
 			want:        "\u00a9<>",
 			wantChanged: true,
 		},
+		{
+			name:        "same-length decoded output reports changed for mixed-case nbsp",
+			input:       "&nBsp&nLt;&nLt;&nLt;",
+			want:        "\u00a0\u226a\u20d2\u226a\u20d2\u226a\u20d2",
+			wantChanged: true,
+		},
+		{
+			name:        "same-length decoded output reports changed for lowercase nbsp",
+			input:       "&nbsp&nLt;&nLt;&nLt;",
+			want:        "\u00a0\u226a\u20d2\u226a\u20d2\u226a\u20d2",
+			wantChanged: true,
+		},
 	}
 
 	for _, tc := range tests {
