@@ -130,11 +130,13 @@ Chosen: **decode once, `%XX` only**.
    router keeps whole, would end it, and `@restpath` would decode `REQUEST_URI` a
    second time. `OriginFormTarget` moved from `internal/corazawaf` to
    `internal/url` (and changed as decision 2 says), and `StripRawFragment` was extracted there from
-   `ProcessURI`, so `ProcessURI` and the operator cut the target the same way. When
-   a transformation changes the value, the operator cannot map it back to the
-   target as sent: it matches the decoded value, where an encoded `/` or `?` ends
-   the placeholder. The operator's documentation says so and points such rules at
-   `REQUEST_URI_RAW`, which `@restpath` decodes itself.
+   `ProcessURI`, so `ProcessURI` and the operator cut the target the same way.
+   `t:lowercase`, the usual transformation, is applied to the target as sent too.
+   When another transformation changes the value, the operator cannot map it back
+   to the target as sent: it matches the decoded value, where an encoded `/` or `?`
+   ends the placeholder. The operator's documentation says so and points such rules
+   at `REQUEST_URI_RAW`, which `@restpath` decodes itself (a CONNECT target there
+   still starts with its `host:port`).
 6. The audit log records the target as sent (`REQUEST_URI_RAW`), as libmodsecurity
    v3 records its raw `m_uri` (`Transaction::toOldAuditLogFormat`,
    `Transaction::toJSON`). A decoded space or control byte would make the request
@@ -163,7 +165,8 @@ No substantive technical discussion recorded on the PR thread yet.
     `@contains %2e%2e`, no longer matches. Move it to `REQUEST_URI_RAW`.
   - A rule that applies `t:urlDecode` or `t:urlDecodeUni` to `REQUEST_URI` now
     decodes twice: `%2527` reaches the operator as `'`. Drop the transformation,
-    or apply it to `REQUEST_URI_RAW`.
+    or apply it to `REQUEST_URI_RAW` when the rule needs what `REQUEST_URI` does not
+    decode: `%uXXXX` escapes (`t:urlDecodeUni`) or `+` as a space.
   - Decoding can produce any byte, including NUL, `/`, `?` and `#`. A rule that
     relies on the request's own delimiters in `REQUEST_URI`, for example
     `^/admin(?:\?|$)`, sees `/admin%3Fx` as `/admin?x`. Such rules read
@@ -174,8 +177,9 @@ No substantive technical discussion recorded on the PR thread yet.
     stops matching a path such as `/a/%5C\q`, which now reads `\\q`, an escaped
     backslash. A request whose escape now matches in both `REQUEST_URI` and `ARGS`
     scores the rule once per variable.
-  - `@restpath` with a transformation on `REQUEST_URI` ends a placeholder at an
-    encoded `/` or `?` (decision 5), where it kept the escape before.
+  - `@restpath` with a transformation other than `t:lowercase` on `REQUEST_URI`
+    ends a placeholder at an encoded `/` or `?` (decision 5), where it kept the
+    escape before.
   - A CONNECT target with a path (`host:443/p`) gives `/p` in `REQUEST_URI` and
     `REQUEST_FILENAME`, where it gave the target as sent and an empty filename. A
     bare `host:port` is checked as Go checks it, so `127.0.0.1:443` no longer sets

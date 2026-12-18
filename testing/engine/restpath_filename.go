@@ -32,6 +32,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 	Tests: []profile.Test{
 		restpathFilenameTest("REQUEST_FILENAME keeps the whole segment", "/users/1%3Fx?page=2", []int{854}, nil),
 		restpathFilenameTest("REQUEST_FILENAME keeps the whole segment with a transformation", "/users/1%3Fx?page=2", []int{856}, nil),
+		restpathFilenameTest("REQUEST_URI keeps the whole segment with t:lowercase", "/Users/X%3Fsuffix", []int{867}, nil),
 		restpathFilenameTest("REQUEST_FILENAME keeps the segment before a literal", "/users/1%3Fx/posts/2", []int{858}, nil),
 		restpathFilenameTest("REQUEST_URI still ends at the query string", "/users/1%3Fx?page=2", []int{860}, nil),
 		restpathFilenameTest("REQUEST_URI ends at the first raw question mark", "/users/1?x=2", []int{860}, []int{861}),
@@ -57,5 +58,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 		"SecRule REQUEST_FILENAME \"@restpath /admin\" \"id:862,phase:1,pass,log\"\n" +
 		"SecRule REQUEST_FILENAME \"@streq /adm%69n\" \"id:863,phase:1,pass,log\"\n" +
 		"SecRule ARGS_PATH:id \"@streq a/b\" \"id:864,phase:2,pass,log\"\n" +
-		"SecRule ARGS_PATH:raw \"@streq a/b\" \"id:865,phase:2,pass,log\"\n",
+		"SecRule ARGS_PATH:raw \"@streq a/b\" \"id:865,phase:2,pass,log\"\n" +
+		"SecRule REQUEST_URI \"@restpath /users/{low}\" \"id:866,phase:1,pass,nolog,t:lowercase\"\n" +
+		"SecRule ARGS_PATH:low \"@streq x?suffix\" \"id:867,phase:2,pass,log\"\n",
 })

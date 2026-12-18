@@ -37,9 +37,9 @@ var rePathTokenRe = regexp.MustCompile(`\{([^\}]+)\}`)
 //
 // On REQUEST_URI and REQUEST_FILENAME, which are percent-decoded, an encoded '/' or '?' stays
 // inside a placeholder as a router keeps it, but only when the rule applies no transformation
-// that changes the value. With such a transformation (for example t:lowercase) the decoded
-// value is matched and an encoded '/' or '?' ends the placeholder. Apply @restpath to
-// REQUEST_URI_RAW instead when the rule needs transformations.
+// that changes the value, or only t:lowercase. With another such transformation (for example
+// t:normalizePath) the decoded value is matched and an encoded '/' or '?' ends the placeholder.
+// Apply @restpath to REQUEST_URI_RAW instead when the rule needs those transformations.
 //
 // Example:
 // ```seclang
@@ -123,8 +123,12 @@ func (o *restpath) EvaluateVariable(tx plugintypes.TransactionState, variable va
 		if variable == variables.RequestFilename {
 			raw, _, _ = strings.Cut(raw, "?")
 		}
-		if urlutil.PercentDecode(raw) == value {
+		switch decoded := urlutil.PercentDecode(raw); value {
+		case decoded:
 			return o.evaluate(tx, o.re, canonicalPath(raw), true)
+		case lowerASCII(decoded, false):
+			// t:lowercase, the usual transformation: the target is lowercased the same way.
+			return o.evaluate(tx, o.re, lowerASCII(canonicalPath(raw), true), true)
 		}
 		// Not decoded again: the value is decoded already.
 		if variable == variables.RequestFilename {
@@ -216,6 +220,21 @@ func unhexByte(c byte) (byte, bool) {
 		return c - 'A' + 10, true
 	}
 	return 0, false
+}
+
+// lowerASCII lowercases ASCII letters as t:lowercase does. With keepEscapes, the two characters
+// after a '%' are kept, so the escapes canonicalPath kept still read as escapes.
+func lowerASCII(s string, keepEscapes bool) string {
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case c == '%' && keepEscapes:
+			i += 2
+		case 'A' <= c && c <= 'Z':
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // restoreSeparators decodes the three escapes canonicalPath kept.
