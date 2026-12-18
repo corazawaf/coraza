@@ -24,6 +24,10 @@ import (
 // Performs regular expression pattern matching using RE2 syntax. This is the default operator
 // if no @ prefix is specified. Supports capturing groups (up to 9, stored in TX:1 to TX:9) for use in rule actions.
 // By default enables dotall mode (?s) where . matches newlines for compatibility with ModSecurity.
+// ^ and $ match only at the start and end of the value, as in ModSecurity v2; a pattern that
+// needs them to match at each line break writes (?m) itself. A build with the
+// coraza.rule.regex_multiline tag compiles every pattern in multiline mode instead, which was
+// the default before v3.9.0 (see ADR-0076).
 //
 // The pattern runs on UTF-8 characters, so . and negated classes count a multi-byte
 // sequence once. For a pattern that counts characters this way and names no non-ASCII
