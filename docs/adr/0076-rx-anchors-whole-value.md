@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-18 (expected)
 - **Version:** unreleased (post-v3.8.2)
-- **PR:** No PR yet (update before merge)
+- **PR:** [#1922](https://github.com/corazawaf/coraza/pull/1922)
 - **Issue(s):** No linked issue
 - **Deciders:** @fzipi
 - **Category:** Parity
@@ -20,8 +20,7 @@ PR #876 added the `coraza.rule.no_regex_multiline` build tag and the README anno
 the multiline default would go away in the next major version. v3.8.2 already removed it
 for negated `@rx` (`!@rx`), which describes the whole value by intent. A positive and a
 negated `@rx` with the same pattern now anchor differently, and values that can carry a
-line break (decoded arguments, headers, and `REQUEST_URI` once it is percent-decoded,
-ADR-0075) make the difference visible in more rules.
+line break (decoded arguments and headers) make the difference visible in more rules.
 
 ## Decision Drivers
 
@@ -65,6 +64,5 @@ No substantive technical discussion recorded yet; this ADR is written alongside 
 
 ## References
 
-- PR: https://github.com/corazawaf/coraza/pull/876
-- Related ADRs: ADR-0075
+- PR #876 (`coraza.rule.no_regex_multiline` build tag): https://github.com/corazawaf/coraza/pull/876
 - seclang-spec ADR-0027 (`@rx` compile mode)
