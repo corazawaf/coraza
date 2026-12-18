@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/corazawaf/coraza/v3/internal/environment"
 	"github.com/corazawaf/coraza/v3/types"
@@ -69,40 +70,44 @@ func (br *BodyBuffer) Write(data []byte) (n int, err error) {
 	// Local tests show these buffer limits:
 	// 32-bit machine: 1073741824 (2^30, 1GiB)
 	// 64-bit machine: 34359738368 (2^35, 32GiB) (Not reached the ErrTooLarge panic, the OS triggered an OOM)
-	if targetLen > br.options.MemoryLimit {
-		if !environment.HasAccessToFS {
-			// TinyGo MemoryLimit should be equal to Limit. Therefore, Write function has been called without Limit check.
-			return 0, errors.New("memoryLimit reached while writing")
-		} else {
-			if br.writer == nil {
-				br.writer, err = os.CreateTemp(br.options.TmpPath, "body*")
-				if err != nil {
-					return 0, err
-				}
-				// we dump the previous buffer
-				if _, err := br.writer.Write(br.buffer.Bytes()); err != nil {
-					return 0, err
-				}
-				br.buffer.Reset()
+	// Without filesystem access there is nowhere to spool, so the body stays in memory up to Limit,
+	// which was checked above.
+	if targetLen > br.options.MemoryLimit && environment.HasAccessToFS {
+		if br.writer == nil {
+			br.writer, err = os.CreateTemp(br.options.TmpPath, "body*")
+			if err != nil {
+				return 0, err
 			}
-			br.length = targetLen
-			return br.writer.Write(data)
+			// we dump the previous buffer
+			if _, err := br.writer.Write(br.buffer.Bytes()); err != nil {
+				return 0, err
+			}
+			br.buffer.Reset()
 		}
+		br.length = targetLen
+		return br.writer.Write(data)
 	}
 
 	br.length = targetLen
 	return br.buffer.Write(data)
 }
 
+var errBodyReaderClosed = errors.New("body read after the transaction was closed")
+
 type bodyBufferReader struct {
-	pos int
-	br  *BodyBuffer
+	mu       sync.Mutex // Read and Close can run in different goroutines
+	pos      int
+	br       *BodyBuffer
+	closeErr error // what Read returns after Close
 }
 
 func (b *bodyBufferReader) Read(p []byte) (n int, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
 	if b.br == nil {
 		// reader has been closed and hence we don't attempt to do anymore read
-		return 0, io.EOF
+		return 0, b.closeErr
 	}
 
 	if !environment.HasAccessToFS || b.br.writer == nil {
@@ -128,6 +133,17 @@ func (b *bodyBufferReader) Read(p []byte) (n int, err error) {
 
 // Close closes the reader
 func (b *bodyBufferReader) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.br == nil {
+		return
+	}
+	// io.EOF would make a body that is cut here look complete
+	b.closeErr = io.EOF
+	if int64(b.pos) < b.br.length {
+		b.closeErr = errBodyReaderClosed
+	}
 	b.br = nil
 	b.pos = 0
 }
@@ -148,9 +164,6 @@ func (br *BodyBuffer) Size() int64 {
 
 // Reset will reset buffers and delete temporary files
 func (br *BodyBuffer) Reset() error {
-	br.buffer.Reset()
-	br.length = 0
-
 	// close all readers, this is important because connectors may have
 	// a reference to a reader but the transaction is already closed and
 	// hence the reader is not valid anymore.
@@ -158,6 +171,9 @@ func (br *BodyBuffer) Reset() error {
 		r.Close()
 	}
 	br.readers = nil
+
+	br.buffer.Reset()
+	br.length = 0
 
 	if environment.HasAccessToFS && br.writer != nil {
 		w := br.writer

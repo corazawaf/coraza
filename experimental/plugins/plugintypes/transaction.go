@@ -124,7 +124,8 @@ type TransactionVariables interface {
 	MultipartDuplicatePartHeader() collection.Single
 
 	// MultipartInvalidQuoting is 1 when a multipart part's "filename*" Content-Disposition
-	// parameter was quoted, which RFC 5987 does not permit
+	// parameter was quoted, which RFC 5987 does not permit, or a quoted value was closed
+	// right after an escaped backslash
 	MultipartInvalidQuoting() collection.Single
 	ArgumentsLimitReached() collection.Single
 }

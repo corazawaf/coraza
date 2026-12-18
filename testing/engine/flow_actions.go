@@ -44,3 +44,89 @@ var _ = profile.RegisterProfile(profile.Profile{
 	SecMarker "END"
 `,
 })
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "M4tteoP",
+		Description: "allow and skip act in the phase the rule is defined for",
+		Enabled:     true,
+		Name:        "flow_actions_own_phase.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "phase 3 allow does not pass a phase 2 deny",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method:  "POST",
+							URI:     "/download",
+							Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+							Data:    "q=<script",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{200},
+							NonTriggeredRules: []int{300},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 200,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRuleEngine On
+SecRequestBodyAccess On
+SecRule ARGS_POST "@contains <script" "id:200,phase:2,deny,log,status:403"
+SecRule REQUEST_URI "@beginsWith /download" "id:300,phase:3,allow,log"
+`,
+})
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "M4tteoP",
+		Description: "skip counts the rules of the phase the rule is defined for",
+		Enabled:     true,
+		Name:        "flow_actions_own_phase_skip.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			Title: "phase 2 skip",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "POST",
+							URI:    "/app",
+							Headers: map[string]string{
+								"Content-Type":   "application/json",
+								"X-Original-URL": "/admin",
+							},
+							Data: "{}",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{420},
+							NonTriggeredRules: []int{410},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 403,
+								RuleID: 420,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRuleEngine On
+SecRequestBodyAccess On
+SecRule REQUEST_HEADERS:Content-Type "@beginsWith application/json" "id:400,phase:2,pass,log,skip:1"
+SecRule REQUEST_BODY "@contains <script" "id:410,phase:2,deny,log,status:403"
+SecRule REQUEST_HEADERS:X-Original-URL "@rx ." "id:420,phase:2,deny,log,status:403"
+`,
+})

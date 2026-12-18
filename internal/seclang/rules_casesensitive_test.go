@@ -131,3 +131,38 @@ func TestCaseSensitiveURIQueryParam(t *testing.T) {
 			len(tx.MatchedRules()), tx.MatchedRules())
 	}
 }
+
+// Not a profile row: it needs the case-sensitive args build tag.
+func TestCaseSensitiveArgumentExceptions(t *testing.T) {
+	forms := map[string]string{
+		"inline":        `SecRule ARGS|!ARGS:Password "@rx attack" "id:1,phase:2,deny,status:403"`,
+		"update target": `SecRule ARGS "@rx attack" "id:1,phase:2,deny,status:403"` + "\n" + `SecRuleUpdateTargetById 1 "!ARGS:Password"`,
+		// The ctl comes first so multiphase evaluation, which runs rule 1 on ARGS_GET in phase 1, sees it.
+		"ctl":          `SecAction "id:2,phase:1,pass,nolog,ctl:ruleRemoveTargetById=1;ARGS:Password"` + "\n" + `SecRule ARGS "@rx attack" "id:1,phase:2,deny,status:403"`,
+		"inline regex": `SecRule ARGS|!ARGS:/^Password$/ "@rx attack" "id:1,phase:2,deny,status:403"`,
+		"ctl regex":    `SecAction "id:2,phase:1,pass,nolog,ctl:ruleRemoveTargetById=1;ARGS:/^Password$/"` + "\n" + `SecRule ARGS "@rx attack" "id:1,phase:2,deny,status:403"`,
+	}
+	for name, rules := range forms {
+		t.Run(name, func(t *testing.T) {
+			for uri, wantDeny := range map[string]bool{
+				"/login?Password=attack": false,
+				"/login?password=attack": true,
+				"/login?other=attack":    true,
+			} {
+				waf := corazawaf.NewWAF()
+				if err := NewParser(waf).FromString("SecRuleEngine On\n" + rules); err != nil {
+					t.Fatal(err)
+				}
+				tx := waf.NewTransaction()
+				tx.ProcessURI(uri, "GET", "HTTP/1.1")
+				tx.ProcessRequestHeaders()
+				if _, err := tx.ProcessRequestBody(); err != nil {
+					t.Fatal(err)
+				}
+				if got := tx.Interruption() != nil; got != wantDeny {
+					t.Errorf("%s: interrupted=%v, want %v", uri, got, wantDeny)
+				}
+			}
+		})
+	}
+}

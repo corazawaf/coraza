@@ -6,8 +6,6 @@
 package operators
 
 import (
-	"strings"
-
 	"github.com/corazawaf/coraza/v3/experimental/plugins/macro"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -47,7 +45,7 @@ func newWithin(options plugintypes.OperatorOptions) (plugintypes.Operator, error
 
 func (o *within) Evaluate(tx plugintypes.TransactionState, value string) bool {
 	data := o.data.Expand(tx)
-	return strings.Contains(data, value)
+	return containsLinear(data, value)
 }
 
 func init() {
