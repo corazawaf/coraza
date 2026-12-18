@@ -136,7 +136,9 @@ Chosen: **decode once, `%XX` only**.
    to the target as sent: it matches the decoded value, where an encoded `/` or `?`
    ends the placeholder. The operator's documentation says so and points such rules
    at `REQUEST_URI_RAW`, which `@restpath` decodes itself (a CONNECT target there
-   still starts with its `host:port`).
+   still starts with its `host:port`). A transformation there that decodes, such as
+   `t:urlDecode`, turns `%2F` into `/` before the operator runs, so the placeholder
+   ends there too.
 6. The audit log records the target as sent (`REQUEST_URI_RAW`), as libmodsecurity
    v3 records its raw `m_uri` (`Transaction::toOldAuditLogFormat`,
    `Transaction::toJSON`). A decoded space or control byte would make the request
@@ -148,11 +150,26 @@ target without escapes costs one byte scan.
 
 ## Technical Discussion
 
-No substantive technical discussion recorded on the PR thread yet.
+On `@restpath` with a transformation on `REQUEST_URI`, which shaped decision 5:
+
+> Important: with a transformation that changes the value, `@restpath` on `REQUEST_URI` now cuts a placeholder at an encoded `/` or `?`. Before this PR the same rule kept the whole segment.
+>
+> The trigger is common. With `t:lowercase`, one upper-case letter anywhere in the target makes `PercentDecode(raw) != value`. The rule then falls through to this line and matches the already-decoded value with `o.re` (`[^?/]+`). For `/users/X%3Fsuffix` the placeholder is `x`, while a router gets the id `X?suffix`. Before this change the transformed raw value went through `canonicalPath`, which keeps `%3F`/`%2F`, so `ARGS_PATH:id` held the whole segment.
+>
+> […] For other transformations, consider warning at rule load when `@restpath` on `REQUEST_URI` has transformations, rather than relying on the doc comment alone.
+> — @fzipi ([comment](https://github.com/corazawaf/coraza/pull/1915#discussion_r4971183979))
+
+> Good catch, confirmed. On main `REQUEST_URI` was the raw target, so `t:lowercase` + `@restpath` still went through `canonicalPath`. Fixed in 4bbe1960: when the value is the decoded target lowercased as `t:lowercase` does it, `@restpath` matches the raw target lowercased the same way, leaving the kept `%2F`/`%3F`/`%25` alone. `/users/X%3Fsuffix` now gives `x?suffix`; the new profile case fails without the fix. […]
+>
+> Other transformations still fall back to the decoded value, as the doc comment and ADR say. I'd keep a load-time warning for a follow-up if you want it.
+> — @M4tteoP ([comment](https://github.com/corazawaf/coraza/pull/1915#discussion_r4978867218))
+
+The load-time warning for other transformations is tracked in [#1926](https://github.com/corazawaf/coraza/issues/1926).
 
 ## Participants
 
 - @M4tteoP — author
+- @fzipi — review
 
 ## Consequences
 
@@ -166,7 +183,9 @@ No substantive technical discussion recorded on the PR thread yet.
   - A rule that applies `t:urlDecode` or `t:urlDecodeUni` to `REQUEST_URI` now
     decodes twice: `%2527` reaches the operator as `'`. Drop the transformation,
     or apply it to `REQUEST_URI_RAW` when the rule needs what `REQUEST_URI` does not
-    decode: `%uXXXX` escapes (`t:urlDecodeUni`) or `+` as a space.
+    decode: `%uXXXX` escapes (`t:urlDecodeUni`) or `+` as a space. `REQUEST_URI_RAW`
+    keeps the scheme and host of an absolute-form target, so a rule anchored at `/`
+    does not match that target there.
   - Decoding can produce any byte, including NUL, `/`, `?` and `#`. A rule that
     relies on the request's own delimiters in `REQUEST_URI`, for example
     `^/admin(?:\?|$)`, sees `/admin%3Fx` as `/admin?x`. Such rules read
