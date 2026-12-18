@@ -38,13 +38,6 @@ func normalizeCoreHTMLEntityCase(s string) string {
 		if n < 2 || n > 4 {
 			continue
 		}
-		hasSemicolon := end < len(s) && s[end] == ';'
-		// Without a semicolon, html.UnescapeString only decodes legacy
-		// entities (lt, gt, amp, quot) when not followed by an ASCII
-		// alphanumeric or '='; nbsp requires a semicolon.
-		if !hasSemicolon && end < len(s) && (isASCIIDigit(s[end]) || s[end] == '=') {
-			continue
-		}
 		name := s[start:end]
 		var lower string
 		switch n {
@@ -61,7 +54,7 @@ func normalizeCoreHTMLEntityCase(s string) string {
 		case 4:
 			if strings.EqualFold(name, "quot") {
 				lower = "quot"
-			} else if hasSemicolon && strings.EqualFold(name, "nbsp") {
+			} else if strings.EqualFold(name, "nbsp") {
 				lower = "nbsp"
 			}
 		}
@@ -85,8 +78,4 @@ func normalizeCoreHTMLEntityCase(s string) string {
 
 func isASCIIAlpha(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func isASCIIDigit(c byte) bool {
-	return c >= '0' && c <= '9'
 }
