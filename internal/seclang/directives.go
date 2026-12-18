@@ -1635,10 +1635,15 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	var actions string
 	if q := strings.IndexByte(options.Opts, '"'); q >= 0 {
 		// A quoted action list is one argument, blanks inside it included
-		// (SecRuleUpdateActionById 1001 "deny, status:403"): it runs from the
-		// opening quote to the end of the line, like the action list of SecRule.
+		// (SecRuleUpdateActionById 1001 "deny, status:403"). Like the action list of
+		// SecRule, it ends at its first unescaped closing quote and nothing may follow,
+		// so a stray line continuation cannot pull the next directive into it.
 		idsOrRanges = strings.Fields(options.Opts[:q])
-		actions = strings.TrimSpace(options.Opts[q:])
+		list, after, err := cutQuotedString(options.Opts[q:])
+		if err != nil || strings.TrimSpace(after) != "" {
+			return fmt.Errorf("SecRuleUpdateActionById: invalid action list: %q", options.Opts[q:])
+		}
+		actions = list
 	} else {
 		idsOrRanges = strings.Fields(options.Opts)
 		if len(idsOrRanges) > 0 {

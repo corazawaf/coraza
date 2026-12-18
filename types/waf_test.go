@@ -16,6 +16,8 @@ func TestParseAuditLogParts(t *testing.T) {
 		{"DEFGHZ", nil, true},
 		{"ABCD", nil, true},
 		{"AMZ", nil, true},
+		// U+0142 is 0xC5 0x82; its low byte 0x42 is 'B'
+		{"A\u0142Z", nil, true},
 	}
 
 	for _, test := range tests {
