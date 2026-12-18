@@ -11,11 +11,13 @@ import (
 // Action Group: Non-disruptive
 //
 // Description:
-// Indicates that a successful match of the rule needs to be logged.
+// Writes a successful match of the rule to the error log. It does not decide whether the
+// match marks the transaction for the audit log: only `auditlog`, `noauditlog` and `nolog`
+// do, and a rule with none of them marks it.
 //
 // Example:
 // ```seclang
-// # log matches from the error log file to the Coraza audit log.
+// # Write the match to the error log.
 // SecAction "phase:1,id:117,pass,initcol:ip=%{REMOTE_ADDR},log"
 // ```
 type logFn struct{}
