@@ -275,9 +275,9 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				flagUnexpectedEOF(v)
 			}
 			totalSize += int64(len(data))
-			// Past SecArgumentsLimit fields are dropped and the flags are set.
+			// Past SecArgumentsLimit fields are dropped and the flag is set.
 			if options.ArgumentLimit > 0 && argsStored >= options.ArgumentLimit {
-				setRequestArgumentsLimitReached(v)
+				v.ArgumentsLimitReached().(*collections.Single).Set("1")
 			} else {
 				addField(postCol, p.FormName(), string(data), quotedPrintable)
 				argsStored++

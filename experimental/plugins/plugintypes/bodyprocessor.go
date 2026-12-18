@@ -27,8 +27,9 @@ type BodyProcessorOptions struct {
 	ResponseBodyRecursionLimit int
 	// ArgumentLimit is the maximum number of arguments accepted per collection.
 	// When exceeded, additional arguments are dropped and ArgumentsLimitReached is set.
-	// A built-in request body processor that drops arguments also sets RequestBodyError
-	// and RequestBodyErrorMsg.
+	// A request body processor only needs to set ArgumentsLimitReached: the transaction
+	// then also sets RequestBodyError and adds "SecArgumentsLimit exceeded" to
+	// RequestBodyErrorMsg.
 	ArgumentLimit int
 }
 

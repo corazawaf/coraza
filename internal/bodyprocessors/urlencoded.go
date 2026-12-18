@@ -35,7 +35,7 @@ func (*urlencodedBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.T
 		addPHPAlias(argsCol, kv.Key, kv.Value)
 	}
 	if truncated {
-		setRequestArgumentsLimitReached(v)
+		v.ArgumentsLimitReached().(*collections.Single).Set("1")
 	}
 	v.RequestBody().(*collections.Single).Set(b)
 	v.RequestBodyLength().(*collections.Single).Set(strconv.Itoa(len(b)))

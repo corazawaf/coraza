@@ -145,12 +145,18 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
-			Title: "query string over the limit sets the flag but is not a request body error",
+			// Rule 1 runs in phase 2, after the body processor: the query overflow flag must survive it.
+			Title: "query string over the limit keeps the flag through a body within the limit, without a request body error",
 			Stages: []profile.Stage{
 				{
 					Stage: profile.SubStage{
 						Input: profile.StageInput{
-							URI: "/?a=1&b=2&c=3",
+							URI:    "/?a=1&b=2&c=3",
+							Method: "POST",
+							Headers: map[string]string{
+								"content-type": "application/x-www-form-urlencoded",
+							},
+							Data: "x=1",
 						},
 						Output: profile.ExpectedOutput{
 							TriggeredRules:    []int{1},
@@ -166,7 +172,7 @@ SecRuleEngine On
 SecRequestBodyAccess On
 SecArgumentsLimit 2
 SecRule REQUEST_HEADERS:Content-Type "application/json" "id:100, phase:1, pass, nolog, ctl:requestBodyProcessor=JSON"
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:1, phase:1, pass, log"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:1, phase:2, pass, log"
 SecRule REQBODY_PROCESSOR_ERROR "@eq 1" "id:2, phase:2, pass, log"
 SecRule REQBODY_ERROR "!@eq 0" "id:200002, phase:2, log, deny, status:400, msg:'Failed to parse request body.', logdata:'%{reqbody_error_msg}'"
 `,

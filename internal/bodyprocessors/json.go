@@ -48,7 +48,7 @@ func (js *jsonBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.Tran
 		}
 	}
 	if truncated {
-		setRequestArgumentsLimitReached(v)
+		v.ArgumentsLimitReached().(*collections.Single).Set("1")
 	}
 	if err != nil {
 		return err
