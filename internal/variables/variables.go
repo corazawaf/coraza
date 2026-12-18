@@ -705,9 +705,9 @@ const (
 	// Description: Holds the authentication scheme of the first Authorization request
 	// header, such as Basic or Bearer.
 	AuthType
-	// Description: Contains the full request: the request line and a newline, each
-	// request header as "name: value" and a newline, a blank line, and the request body
-	// when SecRequestBodyAccess is On. Header names keep the case they were received
+	// Description: Contains the full request, laid out as in ModSecurity v2: the request
+	// line followed by a blank line, each request header as "name: value" and a newline,
+	// a blank line, and the request body when SecRequestBodyAccess is On. Header names keep the case they were received
 	// in. Available starting with phase 2. FULL_REQUEST_LENGTH holds its length.
 	FullRequest
 	// Description: Holds the decoded request path, the same value as REQUEST_FILENAME.
