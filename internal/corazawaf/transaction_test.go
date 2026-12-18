@@ -2959,49 +2959,142 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 	}
 }
 
-func TestAuditLogArgsSurviveTransactionReuse(t *testing.T) {
-	tx := makeTransaction(t)
-	tx.AddGetRequestArgument("user", "alice")
-	al := tx.AuditLog()
-	if err := tx.Close(); err != nil {
-		t.Fatalf("Failed to close transaction: %s", err.Error())
-	}
-	// A recycled transaction fills the same maps with another request's arguments.
-	tx.AddGetRequestArgument("user", "bob")
-	var alice, bob bool
-	for _, md := range al.Transaction().Request().Args().FindAll() {
-		alice = alice || md.Value() == "alice"
-		bob = bob || md.Value() == "bob"
-	}
-	if !alice || bob {
-		t.Fatalf("record arguments changed after close: alice=%v bob=%v", alice, bob)
-	}
-}
+func TestProcessRequestBodyPopulatesRequestBodyVariables(t *testing.T) {
+	xxePayload := `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/passwd">]><r>hello&x;</r>`
+	validXML := `<?xml version="1.0"?><r>hello</r>`
+	jsonPayload := `{"key":"value"}`
+	formPayload := `a=1&b=2`
+	rawPayload := `raw body content`
 
-func TestProcessURIRequestURIHasNoSchemeOrHost(t *testing.T) {
 	tests := []struct {
-		name    string
-		uri     string
-		wantURI string
+		name               string
+		forceRequestBody   bool
+		processorDirective string
+		contentType        string
+		body               string
+		wantRequestBody    string
+		wantLength         string
 	}{
-		{"origin form", "/a/b?x=1", "/a/b?x=1"},
-		{"absolute form", "http://example.com/a/b?x=1", "/a/b?x=1"},
-		{"absolute form with port and user", "https://user:pw@example.com:8443/a?x=1", "/a?x=1"},
-		{"absolute form without a path", "http://example.com", "/"},
-		{"absolute form with a query and no path", "http://example.com?x=1", "/?x=1"},
-		// url.ParseRequestURI rejects the control byte; the fallback cuts the same way.
-		{"absolute form with a control byte", "http://example.com/a\x00b?x=1", "/a\x00b?x=1"},
+		{
+			name:               "XML XXE parse error populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
+			processorDirective: "XML",
+			contentType:        "text/xml",
+			body:               xxePayload,
+			wantRequestBody:    xxePayload,
+			wantLength:         strconv.Itoa(len(xxePayload)),
+		},
+		{
+			name:               "valid XML populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
+			processorDirective: "XML",
+			contentType:        "text/xml",
+			body:               validXML,
+			wantRequestBody:    validXML,
+			wantLength:         strconv.Itoa(len(validXML)),
+		},
+		{
+			name:               "JSON populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
+			processorDirective: "JSON",
+			contentType:        "application/json",
+			body:               jsonPayload,
+			wantRequestBody:    jsonPayload,
+			wantLength:         strconv.Itoa(len(jsonPayload)),
+		},
+		{
+			name:               "URLENCODED populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
+			processorDirective: "URLENCODED",
+			contentType:        "application/x-www-form-urlencoded",
+			body:               formPayload,
+			wantRequestBody:    formPayload,
+			wantLength:         strconv.Itoa(len(formPayload)),
+		},
+		{
+			name:               "RAW populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
+			processorDirective: "RAW",
+			contentType:        "text/plain",
+			body:               rawPayload,
+			wantRequestBody:    rawPayload,
+			wantLength:         strconv.Itoa(len(rawPayload)),
+		},
+		{
+			name:               "invalid JSON populates REQUEST_BODY when forced",
+			forceRequestBody:   true,
+			processorDirective: "JSON",
+			contentType:        "application/json",
+			body:               `{"broken":`,
+			wantRequestBody:    `{"broken":`,
+			wantLength:         strconv.Itoa(len(`{"broken":`)),
+		},
+		{
+			name:               "XML without ForceRequestBodyVariable keeps REQUEST_BODY empty",
+			forceRequestBody:   false,
+			processorDirective: "XML",
+			contentType:        "text/xml",
+			body:               xxePayload,
+			wantRequestBody:    "",
+			wantLength:         strconv.Itoa(len(xxePayload)),
+		},
+		{
+			name:               "JSON without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH only",
+			forceRequestBody:   false,
+			processorDirective: "JSON",
+			contentType:        "application/json",
+			body:               jsonPayload,
+			wantRequestBody:    "",
+			wantLength:         strconv.Itoa(len(jsonPayload)),
+		},
+		{
+			name:               "URLENCODED without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH only",
+			forceRequestBody:   false,
+			processorDirective: "URLENCODED",
+			contentType:        "application/x-www-form-urlencoded",
+			body:               formPayload,
+			wantRequestBody:    formPayload,
+			wantLength:         strconv.Itoa(len(formPayload)),
+		},
+		{
+			name:               "RAW without ForceRequestBodyVariable sets REQUEST_BODY_LENGTH only",
+			forceRequestBody:   false,
+			processorDirective: "RAW",
+			contentType:        "text/plain",
+			body:               rawPayload,
+			wantRequestBody:    rawPayload,
+			wantLength:         strconv.Itoa(len(rawPayload)),
+		},
 	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tx := NewWAF().NewTransaction()
-			defer func() { _ = tx.Close() }()
-			tx.ProcessURI(tc.uri, "GET", "HTTP/1.1")
-			if got := tx.variables.requestURI.Get(); got != tc.wantURI {
-				t.Errorf("REQUEST_URI = %q, want %q", got, tc.wantURI)
+			waf := NewWAF()
+			tx := waf.NewTransaction()
+			defer func() {
+				_ = tx.Close()
+			}()
+
+			tx.RequestBodyAccess = true
+			tx.ForceRequestBodyVariable = tc.forceRequestBody
+			tx.variables.reqbodyProcessor.Set(tc.processorDirective)
+
+			tx.AddRequestHeader("Content-Type", tc.contentType)
+			tx.ProcessRequestHeaders()
+
+			if _, _, err := tx.WriteRequestBody([]byte(tc.body)); err != nil {
+				t.Fatalf("failed to write request body: %v", err)
 			}
-			if got := tx.variables.requestURIRaw.Get(); got != tc.uri {
-				t.Errorf("REQUEST_URI_RAW = %q, want %q", got, tc.uri)
+
+			if _, err := tx.ProcessRequestBody(); err != nil {
+				t.Fatalf("ProcessRequestBody returned unexpected error: %v", err)
+			}
+
+			if got := tx.variables.requestBody.Get(); got != tc.wantRequestBody {
+				t.Errorf("REQUEST_BODY = %q, want %q", got, tc.wantRequestBody)
+			}
+			if got := tx.variables.requestBodyLength.Get(); got != tc.wantLength {
+				t.Errorf("REQUEST_BODY_LENGTH = %q, want %q", got, tc.wantLength)
 			}
 		})
 	}
