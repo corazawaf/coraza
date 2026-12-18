@@ -1530,6 +1530,7 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 	if length < 2 {
 		return errors.New("syntax error: SecRuleUpdateTargetById id \"VARIABLES\"")
 	}
+	defer options.WAF.Rules.MarkChanged()
 	// The last element is expected to be the variable(s)
 	variables := idsOrRanges[length-1]
 	for _, idOrRange := range idsOrRanges[:length-1] {
@@ -1655,6 +1656,7 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	if len(idsOrRanges) < 1 || actions == "" {
 		return errors.New("syntax error: SecRuleUpdateActionById id \"ACTION1,ACTION2,...\"")
 	}
+	defer options.WAF.Rules.MarkChanged()
 	for _, idOrRange := range idsOrRanges {
 		if idx := strings.Index(idOrRange, "-"); idx == -1 {
 			id, err := strconv.Atoi(idOrRange)
@@ -1835,6 +1837,7 @@ func directiveSecRuleUpdateTargetByTag(options *DirectiveOptions) error {
 	if len(tagAndvars) != 2 {
 		return errors.New("syntax error: SecRuleUpdateTargetByTag tag \"VARIABLES\"")
 	}
+	defer options.WAF.Rules.MarkChanged()
 
 	// Indexed, not ranged: see the note in directiveSecRuleUpdateTargetByID.
 	rules := options.WAF.Rules.GetRules()
@@ -1882,6 +1885,7 @@ func directiveSecRuleUpdateTargetByMsg(options *DirectiveOptions) error {
 		return errors.New(syntaxErr)
 	}
 
+	defer options.WAF.Rules.MarkChanged()
 	// Indexed, not ranged: see the note in directiveSecRuleUpdateTargetByID.
 	rules := options.WAF.Rules.GetRules()
 	for i := range rules {

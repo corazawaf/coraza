@@ -386,6 +386,51 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "ruleRemoveTargetByTag shared by rules with removals of their own",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "GET",
+							URI:    "/api/bulk?a=attack&b=attack",
+						},
+						Output: profile.ExpectedOutput{
+							// 391 removes ARGS:b itself, 392 does not.
+							TriggeredRules:    []int{390, 392, 394},
+							NonTriggeredRules: []int{391, 393},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "GET",
+							URI:    "/api/bulk?a=attack&c=attack",
+						},
+						Output: profile.ExpectedOutput{
+							// 392 removes ARGS:c itself, 391 does not.
+							TriggeredRules:    []int{390, 391, 394},
+							NonTriggeredRules: []int{392, 393},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "POST",
+							URI:    "/api/bulk",
+							Data:   "a=attack&b=attack",
+						},
+						Output: profile.ExpectedOutput{
+							// The removals reach ARGS_POST and ARGS_POST_NAMES under multiphase evaluation.
+							TriggeredRules:    []int{390, 392, 394},
+							NonTriggeredRules: []int{391, 393},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecDebugLogLevel 9
@@ -480,6 +525,21 @@ SecRule REQUEST_METHOD "@rx ^GET$" "id:351,phase:1,log,tag:OWASP_CRS,chain"
 SecRule REQUEST_URI "@beginsWith /api/chain-msg" "id:360,phase:1,pass,log,ctl:ruleRemoveTargetByMsg=argument too long;ARGS_GET:json.content"
 SecRule REQUEST_METHOD "@rx ^GET$" "id:361,phase:1,log,msg:'argument too long',chain"
     SecRule ARGS_GET "@rx attack" ""
+
+# Shared and per-rule target removals:
+# Rule 390 removes ARGS:a and ARGS_NAMES:a from the rules tagged bulk-test (391, 392
+# and 393), then ARGS:b from 391 only and ARGS:c from 392 only. Each rule must keep
+# its own removals: 391 still inspects c and 392 still inspects b. Rule 394 is not
+# tagged and still inspects a.
+SecRule REQUEST_URI "@beginsWith /api/bulk" "id:390,phase:1,pass,log,\
+	ctl:ruleRemoveTargetByTag=bulk-test;ARGS:a,\
+	ctl:ruleRemoveTargetByTag=bulk-test;ARGS_NAMES:a,\
+	ctl:ruleRemoveTargetById=391;ARGS:b,\
+	ctl:ruleRemoveTargetById=392;ARGS:c"
+SecRule ARGS "@rx attack" "id:391,phase:2,log,tag:bulk-test"
+SecRule ARGS "@rx attack" "id:392,phase:2,log,tag:bulk-test"
+SecRule ARGS_NAMES "@streq a" "id:393,phase:2,log,tag:bulk-test"
+SecRule ARGS:a "@rx attack" "id:394,phase:2,log"
 
 # ruleEngine=Off is final (seclang-spec ADR-0034):
 # Rule 400 turns the engine off. Rules 402 and 403 come later in the same phase and

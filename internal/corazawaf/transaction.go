@@ -834,8 +834,12 @@ func exceptionKey(key string, foldCase bool) string {
 // key for pattern-based matching (e.g. removing all ARGS matching
 // /^json\.\d+\.field$/ from a given rule).
 func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVariable, key string, keyRx *regexp.Regexp) {
-	// ID 0 names no rule: markers and id-less rules share it.
-	if id == noID {
+	tx.RemoveRuleTargetByIDs([]int{id}, variable, key, keyRx)
+}
+
+// RemoveRuleTargetByIDs is RemoveRuleTargetByID for every rule in ids.
+func (tx *Transaction) RemoveRuleTargetByIDs(ids []int, variable variables.RuleVariable, key string, keyRx *regexp.Regexp) {
+	if len(ids) == 0 {
 		return
 	}
 	c := ruleVariableParams{
@@ -848,7 +852,25 @@ func (tx *Transaction) RemoveRuleTargetByID(id int, variable variables.RuleVaria
 	// against a rule's own split variables (ArgsGet/ArgsPost/ArgsPath) is
 	// resolved via ruleVariableParams.writtenVariable() when exceptions are
 	// applied, so no splitting is needed here.
-	tx.addRuleRemoveTarget(id, c)
+	//
+	// cs is shared by every rule in ids that has no removal yet. Its length
+	// equals its capacity, so a later append for one of them copies instead
+	// of writing into the others.
+	cs := []ruleVariableParams{c}
+	if tx.ruleRemoveTargetByID == nil {
+		tx.ruleRemoveTargetByID = make(map[int][]ruleVariableParams, len(ids))
+	}
+	for _, id := range ids {
+		// ID 0 names no rule: markers and id-less rules share it.
+		if id == noID {
+			continue
+		}
+		if len(tx.ruleRemoveTargetByID[id]) == 0 {
+			tx.ruleRemoveTargetByID[id] = cs
+			continue
+		}
+		tx.addRuleRemoveTarget(id, c)
+	}
 }
 
 // addRuleRemoveTarget stores the exclusion unless the rule already has an identical one,
