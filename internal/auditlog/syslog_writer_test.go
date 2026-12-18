@@ -33,6 +33,7 @@ func Test_syslogWriter_Init(t *testing.T) {
 		args    args
 		want    want
 		wantErr bool
+		noDial  bool
 	}{
 		{
 			name: "Default",
@@ -59,6 +60,18 @@ func Test_syslogWriter_Init(t *testing.T) {
 			},
 		},
 		{
+			name: "HostnameOnly",
+			args: args{
+				c: plugintypes.AuditLogConfig{
+					Target: "localhost:514",
+				},
+			},
+			want: want{
+				network: "tcp",
+				raddr:   "localhost:514",
+			},
+		},
+		{
 			name: "UDP",
 			args: args{
 				c: plugintypes.AuditLogConfig{
@@ -81,6 +94,30 @@ func Test_syslogWriter_Init(t *testing.T) {
 				network: "unixgram",
 				raddr:   "/var/run/syslog",
 			},
+		},
+		{
+			name: "SocketSingleSlash",
+			args: args{
+				c: plugintypes.AuditLogConfig{
+					Target: "unixgram:/var/run/syslog",
+				},
+			},
+			want: want{
+				network: "unixgram",
+				raddr:   "/var/run/syslog",
+			},
+		},
+		{
+			// The zone is not escaped as %25, so the URL does not parse. The
+			// target asks for udp and must not be dialed over tcp instead.
+			name: "UnparsableURL",
+			args: args{
+				c: plugintypes.AuditLogConfig{
+					Target: "udp://[fe80::1%eth0]:514",
+				},
+			},
+			wantErr: true,
+			noDial:  true,
 		},
 		{
 			name: "Formatter",
@@ -110,6 +147,13 @@ func Test_syslogWriter_Init(t *testing.T) {
 
 			if err := w.Init(tt.args.c); (err != nil) != tt.wantErr {
 				t.Errorf("syslogWriter.Init() error = %v, wantErr %v", err, tt.wantErr)
+				return
+			}
+
+			if tt.noDial {
+				if SyslogDialer.dialed {
+					t.Errorf("syslogWriter.dialer called with network %q, raddr %q, want no dial", SyslogDialer.network, SyslogDialer.raddr)
+				}
 				return
 			}
 
@@ -180,6 +224,36 @@ func Test_syslogWriter_Write(t *testing.T) {
 			},
 			want: want{
 				priority: syslog.LOG_ERR,
+			},
+		},
+		{
+			name: "MultiLineRecord",
+			fields: fields{
+				formatter: linesFormatter("a\n<34>b\nc\n"),
+			},
+			args: args{
+				al: &Log{},
+			},
+			want: want{
+				priority: syslog.LOG_INFO,
+				message:  "a#012<34>b#012c",
+			},
+		},
+		{
+			name: "MultiLineRecordInterrupted",
+			fields: fields{
+				formatter: linesFormatter("a\r\n<34>b\x00c\r\n"),
+			},
+			args: args{
+				al: &Log{
+					Transaction_: Transaction{
+						IsInterrupted_: true,
+					},
+				},
+			},
+			want: want{
+				priority: syslog.LOG_ERR,
+				message:  "a#015#012<34>b#000c",
 			},
 		},
 		{
@@ -268,6 +342,12 @@ func (s *syslogDialerStub) Lock() {
 	s.dialed = false
 	s.Mutex.Lock()
 }
+
+// linesFormatter returns a fixed payload.
+type linesFormatter string
+
+func (f linesFormatter) Format(plugintypes.AuditLog) ([]byte, error) { return []byte(f), nil }
+func (linesFormatter) MIME() string                                  { return "" }
 
 type syslogMock func(syslog.Priority, string) error
 

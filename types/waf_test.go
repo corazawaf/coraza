@@ -16,6 +16,8 @@ func TestParseAuditLogParts(t *testing.T) {
 		{"DEFGHZ", nil, true},
 		{"ABCD", nil, true},
 		{"AMZ", nil, true},
+		// U+0142 is 0xC5 0x82; its low byte 0x42 is 'B'
+		{"A\u0142Z", nil, true},
 	}
 
 	for _, test := range tests {
@@ -114,6 +116,20 @@ func TestApplyAuditLogParts(t *testing.T) {
 			modification:     "+X",
 			expectedParts:    nil,
 			expectedHasError: true,
+		},
+		{
+			name:             "add part keeps mandatory A and Z",
+			base:             AuditLogParts("ABHZ"),
+			modification:     "+E",
+			expectedParts:    AuditLogParts("ABEHZ"),
+			expectedHasError: false,
+		},
+		{
+			name:             "remove part keeps mandatory A and Z",
+			base:             AuditLogParts("ABZ"),
+			modification:     "-B",
+			expectedParts:    AuditLogParts("AZ"),
+			expectedHasError: false,
 		},
 		{
 			name:             "invalid part in removal",

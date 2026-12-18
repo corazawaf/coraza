@@ -76,10 +76,12 @@ const (
 //
 //  1. Option `ruleRemoveTargetById`, `ruleRemoveTargetByMsg`, and `ruleRemoveTargetByTag` accept a collection key in two forms:
 //     - **Exact string**: `ARGS:user` — removes only the variable whose name is exactly `user`.
+//     - **Empty key**: `ARGS:` (with the colon) removes only the variable whose name is empty; `ARGS` without a colon removes the whole collection.
 //     - **Regular expression** (delimited by `/`): `ARGS:/^json\.\d+\.field$/` — removes all variables whose
 //     names match the pattern. The closing `/` must not be preceded by an odd number of backslashes
 //     (e.g. `/foo\/` is treated as the literal string `/foo\/`, not a regex). An empty pattern (`//`) is rejected.
-//     Pattern matching is always case-insensitive because variable names are lowercased before comparison.
+//     Keys are compared the way the collection compares them: case-insensitive, except for ARGS keys
+//     when built with the case-sensitive args tag.
 //     Users do not need to use the `!` character before the target list.
 //
 //  2. Options `ruleRemoveById`, `ruleRemoveByMsg`, and `ruleRemoveByTag` are per-transaction run-time removals
@@ -96,6 +98,13 @@ const (
 //
 //  4. Option `forceRequestBodyVariable“ allows you to configure the `REQUEST_BODY` variable to be set when there is no request body processor configured.
 //     This allows for inspection of request bodies of unknown types.
+//
+//  5. Option `ruleEngine` changes the engine mode for the rest of the transaction, and `ctl:ruleEngine=Off` is final:
+//     once the rule that sets it has run, no further rule or chain link is evaluated, in any phase, the logging phase included.
+//     A `ctl:ruleEngine=On` or `=DetectionOnly` in a later rule therefore never runs, and a rule that must still run has to come before the `Off`.
+//     The actions of one rule still run in order, as in ModSecurity v2: a rule that lists `ctl:ruleEngine=Off` and then another `ctl:ruleEngine` ends with the second mode.
+//     When a chain link other than the last sets `Off`, it applies as soon as that link matches and the chain stops there without matching:
+//     put the `ctl` on the last link to scope it to the whole chain. The audit log is still written.
 //
 // Example:
 // ```seclang
@@ -396,23 +405,38 @@ func (a *ctlFn) Type() plugintypes.ActionType {
 	return plugintypes.ActionTypeNondisruptive
 }
 
+// emptyKeyRx matches only a variable whose name is empty.
+var emptyKeyRx = regexp.MustCompile(`^$`)
+
 func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, string, variables.RuleVariable, string, *regexp.Regexp, error) {
 	action, ctlVal, ok := strings.Cut(data, "=")
 	if !ok {
 		return ctlUnknown, "", 0, "", nil, errors.New("invalid syntax")
 	}
 	value, col, ok := strings.Cut(ctlVal, ";")
+	if action == "ruleRemoveByMsg" || action == "ruleRemoveByTag" {
+		// The text may contain ";": keep it whole, as SecRuleRemoveByMsg/ByTag do.
+		value, ok = ctlVal, false
+	}
 	var colkey, colname string
+	var hasColon bool
 	if ok {
-		colname, colkey, _ = strings.Cut(col, ":")
+		colname, colkey, hasColon = strings.Cut(col, ":")
 		colkey = strings.TrimSpace(colkey)
 	}
 	collection, _ := variables.Parse(strings.TrimSpace(colname))
 	var keyRx *regexp.Regexp
-	if isRegex, rxPattern := utils.HasRegex(colkey); isRegex {
+	if hasColon && colkey == "" && collection.CanBeSelected() {
+		// "ARGS:" names the empty-named variable only; "ARGS" alone is the whole collection.
+		keyRx = emptyKeyRx
+	} else if isRegex, rxPattern := utils.HasRegex(colkey); isRegex {
+		rxPattern = utils.KeyRegexExpr(rxPattern)
 		if len(rxPattern) == 0 {
 			return ctlUnknown, "", 0, "", nil, errors.New("empty regex pattern in ctl collection key")
 		}
+		rxPattern = corazawaf.FoldKeyRegex(collection, rxPattern)
+		// As in a rule's own regex selector, the dot matches a line feed in a name too.
+		rxPattern = "(?s)" + rxPattern
 		var err error
 		if memoizer != nil {
 			re, compileErr := memoizer.Do("regexp:"+rxPattern, func() (any, error) { return regexp.Compile(rxPattern) })
@@ -427,8 +451,6 @@ func parseCtl(data string, memoizer plugintypes.Memoizer) (ctlFunctionType, stri
 			}
 		}
 		colkey = ""
-	} else {
-		colkey = strings.ToLower(colkey)
 	}
 	var act ctlFunctionType
 	switch action {
