@@ -1848,6 +1848,14 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 	var auditLogPartAuditLogTrailerSet, auditLogPartRulesMatchedSet bool
 	for _, part := range tx.AuditLogParts {
 		switch part {
+		case types.AuditLogPartAuditLogTrailer:
+			auditLogPartAuditLogTrailerSet = true
+		case types.AuditLogPartRulesMatched:
+			auditLogPartRulesMatchedSet = true
+		}
+	}
+	for _, part := range tx.AuditLogParts {
+		switch part {
 		case types.AuditLogPartRequestHeaders:
 			al.Transaction_.Request_.Headers_ = tx.variables.requestHeaders.Data()
 		case types.AuditLogPartRequestBodyAlternative:
@@ -1895,7 +1903,6 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 			al.Transaction_.Response_.Protocol_ = tx.variables.responseProtocol.Get()
 			al.Transaction_.Response_.Headers_ = tx.variables.responseHeaders.Data()
 		case types.AuditLogPartAuditLogTrailer:
-			auditLogPartAuditLogTrailerSet = true
 			al.Transaction_.Producer_ = &auditlog.TransactionProducer{
 				Connector_:  tx.WAF.ProducerConnector,
 				Version_:    tx.WAF.ProducerConnectorVersion,
@@ -1907,7 +1914,6 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				WebAppID_:   tx.WAF.WebAppID,
 			}
 		case types.AuditLogPartRulesMatched:
-			auditLogPartRulesMatchedSet = true
 			for _, mr := range tx.matchedRules {
 				// Audit flag controls whether a matched rule appears in the audit log.
 				// This aligns with ModSecurity behavior where:

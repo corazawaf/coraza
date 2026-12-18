@@ -11,7 +11,7 @@ import (
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
-// With H before K, a rule's error line must be built once, not per matched variable.
+// A rule's error line must be built once, not per matched variable, regardless of audit log part order.
 func TestAuditLogErrorLineOncePerRule(t *testing.T) {
 	for _, parts := range []string{"ABCDEFGHIJKZ", "AHKZ", "AKHZ"} {
 		t.Run(parts, func(t *testing.T) {
@@ -42,12 +42,8 @@ func TestAuditLogErrorLineOncePerRule(t *testing.T) {
 					n++
 				}
 			}
-			want := 1
-			if parts == "AKHZ" {
-				want = 0 // H after K: existing behaviour, flag not yet set
-			}
-			if n != want {
-				t.Fatalf("messages with an error line: got %d, want %d", n, want)
+			if n != 1 {
+				t.Fatalf("messages with an error line: got %d, want 1", n)
 			}
 			if err := tx.Close(); err != nil {
 				t.Fatal(err)
