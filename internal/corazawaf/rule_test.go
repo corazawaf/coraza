@@ -254,7 +254,7 @@ func TestMatchVariableRunsActionTypeNondisruptive(t *testing.T) {
 	md := &corazarules.MatchData{}
 	action := &dummyNonDisruptiveAction{}
 	_ = rule.AddAction("dummyNonDisruptiveAction", action)
-	rule.matchVariable(tx, md)
+	rule.matchVariable(tx, md, false)
 	if tx.SkipAfter != "action enforced" {
 		t.Errorf("Expected non disruptive action to be enforced during matchVariable")
 	}

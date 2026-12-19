@@ -11,6 +11,7 @@ var captureKeys = [10]string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
 // before it.
 type chainContext struct {
 	match          types.MatchData
+	runActions     bool
 	matchedVar     string
 	matchedVarName string
 	captures       [10]string
@@ -22,6 +23,7 @@ type chainContext struct {
 func newChainContext(tx *Transaction, match types.MatchData) chainContext {
 	c := chainContext{
 		match:          match,
+		runActions:     true,
 		matchedVar:     tx.variables.matchedVar.Get(),
 		matchedVarName: tx.variables.matchedVarName.Get(),
 	}

@@ -56,9 +56,9 @@ found for which the whole remaining chain matches, and only that path
 `msg`/`logdata` expansion and the logged `MatchedDatas` describe the match
 that actually satisfied the chain.
 
-Collection and map iteration order is unspecified. `evalDepth` therefore does
-not define which matching path is selected when more than one path satisfies
-the chain.
+Collection targets follow request order. When more than one path satisfies
+the chain, `evalDepth` reports the first successful path in target traversal
+order.
 
 B changes semantics for every loaded ruleset at once, which is the risk the
 issue flags for CRS. C duplicates the whole `SecRule` parsing path for one
@@ -69,10 +69,8 @@ on a chained rule is a parse error, like disruptive actions there.
 Semantics that follow from reusing the existing evaluation path:
 
 - Non-disruptive actions of the chain starter still run once per match, as
-  they do today. Those of a chained rule run every time it matches, so a
-  chained rule can run its `setvar` once per parent context it is tried with,
-  including contexts whose remaining chain later fails. Rules relying on
-  counting should keep their `setvar` on the chain starter.
+  they do today. Those of a chained rule run once after the remaining links
+  match. A failed path runs none of its chained-rule actions.
 - `multiMatch` keeps working per target; each matching transformation result
   is one context.
 - Under `coraza.rule.multiphase_evaluation` the snapshots are taken after the
@@ -93,8 +91,8 @@ Semantics that follow from reusing the existing evaluation path:
   operator evaluations (`depthFirstEvaluationLimit`). The budget is checked
   between parent contexts, so one rule evaluation may take the count past
   10000. Once exhaustion is observed, the rest of the chain is evaluated once,
-  breadth first, with the final parent context in the engine's unspecified
-  iteration order, and a warning is logged. Correlation is best-effort under
+  breadth first, with the final parent context in target traversal order, and
+  a warning is logged. Correlation is best-effort under
   attacker-controlled target padding: a matching path may not be attempted
   before the budget is exhausted, and the breadth-first fallback may not find
   it. Rules must not rely on `evalDepth` as their only blocking control when an
@@ -103,8 +101,10 @@ Semantics that follow from reusing the existing evaluation path:
 
 ## Technical Discussion
 
-No substantive technical discussion recorded on #1608 at the time of writing;
-the options and trade-offs above come from the issue body.
+No substantive technical discussion recorded when this ADR was first drafted.
+On 2026-12-18, @fzipi confirmed the action with per-match snapshots and
+requested the chained-rule action timing and request-order selection now in
+seclang-spec#17 ([comment](https://github.com/corazawaf/coraza/pull/1744#issuecomment-7838535548)).
 
 ## Consequences
 
@@ -120,6 +120,7 @@ the options and trade-offs above come from the issue body.
 ## References
 
 - [#1608](https://github.com/corazawaf/coraza/issues/1608)
+- [seclang-spec#17](https://github.com/seclang-org/seclang-spec/pull/17)
 
 ## Participants
 

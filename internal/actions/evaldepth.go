@@ -17,7 +17,8 @@ import (
 // match only. With `evalDepth`, the rest of the chain runs once per match of the
 // chain starter, with the values that match produced, until a whole chain path
 // matches. The same applies between chained rules that match several targets.
-// Target iteration order is unspecified. `MATCHED_VARS` and
+// If several paths match, the first in target traversal order is reported;
+// collection targets follow request order. `MATCHED_VARS` and
 // `MATCHED_VARS_NAMES` are not restored per match. They keep entries from every
 // attempted match, including failed paths, until the next rule is evaluated.
 //
@@ -28,8 +29,8 @@ import (
 // Correlation is therefore best-effort when attacker-controlled target padding
 // exhausts the budget: a matching path may not be tried before fallback.
 //
-// Non-disruptive actions on chained rules run for every matching parent context
-// attempted, including attempts whose remaining chain does not match.
+// A chained rule's non-disruptive actions run once after the remaining chain
+// matches. Failed paths run none of those actions.
 //
 // This action is a Coraza extension, ModSecurity always evaluates chains
 // breadth first. It can only be used in the chain starter.

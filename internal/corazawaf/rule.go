@@ -240,6 +240,7 @@ func (r *Rule) evaluate(logger debuglog.Logger, phase types.RulePhase, tx *Trans
 	var matchedValues []types.MatchData
 	var depthContexts []chainContext
 	depthFirst := r.EvalDepth && r.Chain != nil && r.ParentID_ == noID
+	deferActions := contexts != nil && chainLevel != chainLevelZero
 	if depthFirst {
 		contexts = &depthContexts
 	}
@@ -278,7 +279,10 @@ func (r *Rule) evaluate(logger debuglog.Logger, phase types.RulePhase, tx *Trans
 		if multiphaseEvaluation {
 			collectiveMatchedValues.values = append(collectiveMatchedValues.values, md)
 		}
-		r.matchVariable(tx, md)
+		r.matchVariable(tx, md, deferActions)
+		if contexts != nil {
+			*contexts = append(*contexts, newChainContext(tx, md))
+		}
 	} else {
 		// Chain children carry ID_ == noID; ctl:ruleRemoveTarget* stores exceptions
 		// under the parent's ID, so chain children must look up via ParentID_.
@@ -358,7 +362,7 @@ func (r *Rule) evaluate(logger debuglog.Logger, phase types.RulePhase, tx *Trans
 							ChainLevel_: chainLevel,
 						}
 						// Set the txn variables for expansions before usage
-						r.matchVariable(tx, mr)
+						r.matchVariable(tx, mr, deferActions)
 
 						// Expansion for parent rule of a chain is postponed in order to rely on updated MATCHED_* variables.
 						// In all other cases, we want to expand here before continuing the rule evaluation to log the matched data
@@ -391,7 +395,8 @@ func (r *Rule) evaluate(logger debuglog.Logger, phase types.RulePhase, tx *Trans
 							// part of the last rule of the chain if the evaluated chained variables already matched. This avoids incrementing the CRS anomaly score multiple
 							// time from the same variables chain.
 							tx.matchVariable(mr)
-							if !isMultiphaseMatchedChainValue(tx, phase, r, collectiveMatchedValues, mr) {
+							runActions := !isMultiphaseMatchedChainValue(tx, phase, r, collectiveMatchedValues, mr)
+							if runActions && !deferActions {
 								r.expandRuleMessages(tx)
 								for _, a := range r.actions {
 									if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
@@ -408,7 +413,9 @@ func (r *Rule) evaluate(logger debuglog.Logger, phase types.RulePhase, tx *Trans
 								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
 							}
 							if contexts != nil {
-								*contexts = append(*contexts, newChainContext(tx, mr))
+								context := newChainContext(tx, mr)
+								context.runActions = runActions
+								*contexts = append(*contexts, context)
 							}
 						}
 
@@ -438,9 +445,28 @@ func (r *Rule) evaluate(logger debuglog.Logger, phase types.RulePhase, tx *Trans
 				return nil
 			}
 			budget := depthFirstEvaluationLimit
-			path := chain.evaluateDepthFirst(logger, phase, tx, nil, chainLevel+1, cache, depthContexts, &budget)
+			var chosen []chainContext
+			path := chain.evaluateDepthFirst(logger, phase, tx, nil, chainLevel+1, cache, depthContexts, &budget, &chosen)
 			if len(path) == 0 {
 				return nil
+			}
+			member := chain
+			for _, context := range chosen[1:] {
+				if tx.IsRuleEngineOff() {
+					return nil
+				}
+				context.restore(tx)
+				if context.runActions {
+					tx.variables.rule.SetIndex("id", 0, member.LogID())
+					tx.variables.rule.SetIndex("rev", 0, member.Rev_)
+					member.expandRuleMessages(tx)
+					for _, a := range member.actions {
+						if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
+							a.Function.Evaluate(member, tx)
+						}
+					}
+				}
+				member = member.Chain
 			}
 			// Only the parent match the whole chain matched with is reported.
 			matchedValues = path
@@ -526,7 +552,7 @@ const depthFirstEvaluationLimit = 10000
 // ancestors are the matches of the path above the parents; together with one
 // parent they form the multiphase bookkeeping of that branch only, so matches
 // of a branch that failed never pair with those of another one.
-func (r *Rule) evaluateDepthFirst(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, ancestors []types.MatchData, chainLevel int, cache map[transformationKey]transformationValue, parents []chainContext, budget *int) []types.MatchData {
+func (r *Rule) evaluateDepthFirst(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, ancestors []types.MatchData, chainLevel int, cache map[transformationKey]transformationValue, parents []chainContext, budget *int, chosen *[]chainContext) []types.MatchData {
 	ruleLogger := chainRuleLogger(logger, r)
 
 	var contexts []chainContext
@@ -540,14 +566,16 @@ func (r *Rule) evaluateDepthFirst(logger debuglog.Logger, phase types.RulePhase,
 				Int("limit", depthFirstEvaluationLimit).
 				Msg("evalDepth evaluation limit reached, evaluating the rest of the chain breadth first")
 			last := parents[len(parents)-1]
-			return r.evaluateBreadthFirst(logger, phase, tx, branchMatches(ancestors, last), chainLevel, cache, last)
+			return r.evaluateBreadthFirst(logger, phase, tx, branchMatches(ancestors, last), chainLevel, cache, last, chosen)
 		}
 		parent.restore(tx)
 		branch := branchMatches(ancestors, parent)
 		collected := multiphaseMatches{values: branch}
 		if r.Chain == nil {
-			if matched := r.evaluate(ruleLogger, phase, tx, &collected, chainLevel, cache, nil, budget); len(matched) > 0 {
-				return append([]types.MatchData{parent.match}, matched...)
+			contexts = contexts[:0]
+			if matched := r.evaluate(ruleLogger, phase, tx, &collected, chainLevel, cache, &contexts, budget); len(matched) > 0 {
+				*chosen = []chainContext{parent, contexts[0]}
+				return []types.MatchData{parent.match, contexts[0].match}
 			}
 			continue
 		}
@@ -555,7 +583,8 @@ func (r *Rule) evaluateDepthFirst(logger debuglog.Logger, phase types.RulePhase,
 		if len(r.evaluate(ruleLogger, phase, tx, &collected, chainLevel, cache, &contexts, budget)) == 0 {
 			continue
 		}
-		if path := r.Chain.evaluateDepthFirst(logger, phase, tx, branch, chainLevel+1, cache, contexts, budget); len(path) > 0 {
+		if path := r.Chain.evaluateDepthFirst(logger, phase, tx, branch, chainLevel+1, cache, contexts, budget, chosen); len(path) > 0 {
+			*chosen = append([]chainContext{parent}, *chosen...)
 			return append([]types.MatchData{parent.match}, path...)
 		}
 	}
@@ -565,22 +594,26 @@ func (r *Rule) evaluateDepthFirst(logger debuglog.Logger, phase types.RulePhase,
 // evaluateBreadthFirst evaluates r and the rules chained after it once each,
 // with the state left by parent. collected starts with the matches of the
 // branch above r.
-func (r *Rule) evaluateBreadthFirst(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, collected []types.MatchData, chainLevel int, cache map[transformationKey]transformationValue, parent chainContext) []types.MatchData {
+func (r *Rule) evaluateBreadthFirst(logger debuglog.Logger, phase types.RulePhase, tx *Transaction, collected []types.MatchData, chainLevel int, cache map[transformationKey]transformationValue, parent chainContext, chosen *[]chainContext) []types.MatchData {
 	parent.restore(tx)
 	path := []types.MatchData{parent.match}
+	pathContexts := []chainContext{parent}
 	matches := multiphaseMatches{values: collected}
 	for nr := r; nr != nil; nr = nr.Chain {
 		if tx.IsRuleEngineOff() {
 			logger.Debug().Msg("Skipping remaining chain links because the rule engine is off")
 			return nil
 		}
-		matched := nr.doEvaluate(chainRuleLogger(logger, nr), phase, tx, &matches, chainLevel, cache)
+		var contexts []chainContext
+		matched := nr.evaluate(chainRuleLogger(logger, nr), phase, tx, &matches, chainLevel, cache, &contexts, nil)
 		if len(matched) == 0 {
 			return nil
 		}
 		path = append(path, matched...)
+		pathContexts = append(pathContexts, contexts[0])
 		chainLevel++
 	}
+	*chosen = pathContexts
 	return path
 }
 
@@ -719,7 +752,7 @@ func (r *Rule) expandRuleMessages(tx *Transaction) {
 	}
 }
 
-func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
+func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData, deferActions bool) {
 	rid := r.ID_
 	if rid == noID {
 		rid = r.ParentID_
@@ -733,19 +766,19 @@ func (r *Rule) matchVariable(tx *Transaction, m *corazarules.MatchData) {
 	}
 	// we must match the vars before running the chains
 
-	// We run non-disruptive actions even if there is no chain match
-	// if multiphaseEvaluation is true, the non disruptive actions execution is deferred
-	// SecActions (r.operator == nil) are always executed
+	// Multiphase evaluation and depth first chain members defer non-disruptive actions.
 	if !multiphaseEvaluation || r.operator == nil {
 		// A rule without an operator has no match to record; MATCHED_* keep the last operator match.
 		if r.operator != nil {
 			tx.matchVariable(m)
 			r.expandRuleMessages(tx)
 		}
-		for _, a := range r.actions {
-			if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
-				tx.DebugLogger().Debug().Str("action", a.Name).Msg("Evaluating action")
-				a.Function.Evaluate(r, tx)
+		if !deferActions {
+			for _, a := range r.actions {
+				if a.Function.Type() == plugintypes.ActionTypeNondisruptive {
+					tx.DebugLogger().Debug().Str("action", a.Name).Msg("Evaluating action")
+					a.Function.Evaluate(r, tx)
+				}
 			}
 		}
 	}
