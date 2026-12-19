@@ -237,6 +237,26 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "SecRuleUpdateActionById applies the update once to a rule matched by an id and a range",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test?overlap=1",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{
+								7011, 7022,
+							},
+							NonTriggeredRules: []int{
+								7021,
+							},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 	# Test 1: Updating deny to pass
@@ -288,5 +308,10 @@ var _ = profile.RegisterProfile(profile.Profile{
 	SecRule ARGS:skip "@eq 1" "id:8001, phase:1,deny,status:403,log"
 	SecRule ARGS:skip "@eq 1" "id:8003, phase:1,deny,status:403,log"
 	SecRuleUpdateActionById 8001 8002 8003 "log,pass"
+	# Test 10: A rule matched by an id and by a range of the same list is updated once - tx.overlap is 1, not 2
+	SecRule ARGS:overlap "@eq 1" "id:7011, phase:1,pass,log"
+	SecRuleUpdateActionById 7011 7010-7019 "setvar:tx.overlap=+1"
+	SecRule TX:overlap "@eq 2" "id:7021, phase:1,deny,status:403,log"
+	SecRule TX:overlap "@eq 1" "id:7022, phase:1,pass,log"
 	`,
 })

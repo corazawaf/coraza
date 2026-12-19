@@ -275,9 +275,9 @@ func TestSecRuleUpdateTargetByID(t *testing.T) {
 		})
 	}
 
-	// A target added through a plain id, a one-id range or a wider range is added once:
-	// one matching argument gives one matched value.
-	for _, ids := range []string{"182", "182-182", "180-189"} {
+	// A target added through a plain id, a one-id range, a wider range, or several of them
+	// matching the same rule, is added once: one matching argument gives one matched value.
+	for _, ids := range []string{"182", "182-182", "180-189", "182 180-189", "180-189 182", "182 182", "180-189 181-185"} {
 		t.Run("adds ARGS:c once through "+ids, func(t *testing.T) {
 			waf := corazawaf.NewWAF()
 			if err := NewParser(waf).FromString(`

@@ -1534,13 +1534,15 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 	if len(idsOrRanges) == 0 {
 		return errors.New("syntax error: SecRuleUpdateTargetById id \"VARIABLES\"")
 	}
+	// A rule matched by several ids or ranges of the list is updated once.
+	updated := map[*corazawaf.Rule]bool{}
 	for _, idOrRange := range idsOrRanges {
 		if idx := strings.Index(idOrRange, "-"); idx == -1 {
 			id, err := strconv.Atoi(idOrRange)
 			if err != nil {
 				return err
 			}
-			if err := updateTargetBySingleID(id, variables, options); err != nil {
+			if err := updateTargetBySingleID(id, variables, options, updated); err != nil {
 				return err
 			}
 		} else {
@@ -1557,7 +1559,7 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 				return err
 			}
 			if start == end {
-				if err := updateTargetBySingleID(start, variables, options); err != nil {
+				if err := updateTargetBySingleID(start, variables, options, updated); err != nil {
 					return err
 				}
 				continue
@@ -1574,6 +1576,10 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 			for i := range rules {
 				if rules[i].ID_ >= start && rules[i].ID_ <= end {
 					matched = true
+					if updated[&rules[i]] {
+						continue
+					}
+					updated[&rules[i]] = true
 					rp := RuleParser{
 						rule: &rules[i],
 						options: RuleOptions{
@@ -1651,7 +1657,7 @@ func checkTargetsWithoutRule(variables string, options *DirectiveOptions) error 
 	return rp.ParseVariables(removeArgumentQuotes(variables))
 }
 
-func updateTargetBySingleID(id int, variables string, options *DirectiveOptions) error {
+func updateTargetBySingleID(id int, variables string, options *DirectiveOptions, updated map[*corazawaf.Rule]bool) error {
 
 	rule := options.WAF.Rules.FindByID(id)
 	if rule == nil {
@@ -1661,6 +1667,10 @@ func updateTargetBySingleID(id int, variables string, options *DirectiveOptions)
 		options.WAF.Logger.Warn().Int("rule_id", id).Msg("SecRuleUpdateTargetById: rule not found, skipping")
 		return nil
 	}
+	if updated[rule] {
+		return nil
+	}
+	updated[rule] = true
 	rp := RuleParser{
 		rule: rule,
 		options: RuleOptions{
@@ -1724,13 +1734,15 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	if len(idsOrRanges) < 1 || actions == "" {
 		return errors.New("syntax error: SecRuleUpdateActionById id \"ACTION1,ACTION2,...\"")
 	}
+	// A rule matched by several ids or ranges of the list is updated once.
+	updated := map[*corazawaf.Rule]bool{}
 	for _, idOrRange := range idsOrRanges {
 		if idx := strings.Index(idOrRange, "-"); idx == -1 {
 			id, err := strconv.Atoi(idOrRange)
 			if err != nil {
 				return err
 			}
-			if err := updateActionBySingleID(id, actions, options); err != nil {
+			if err := updateActionBySingleID(id, actions, options, updated); err != nil {
 				return err
 			}
 		} else {
@@ -1747,7 +1759,7 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 				return err
 			}
 			if start == end {
-				if err := updateActionBySingleID(start, actions, options); err != nil {
+				if err := updateActionBySingleID(start, actions, options, updated); err != nil {
 					return err
 				}
 				continue
@@ -1775,6 +1787,10 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 					continue
 				}
 				matched = true
+				if updated[&rules[i]] {
+					continue
+				}
+				updated[&rules[i]] = true
 
 				ruleActions, err := resolveBlockAction(parsedActions, rules[i].Phase_, options)
 				if err != nil {
@@ -1870,7 +1886,7 @@ func checkActionsWithoutRule(actions []ruleAction, options *DirectiveOptions) er
 	return rp.applyParsedActions(actions)
 }
 
-func updateActionBySingleID(id int, actions string, options *DirectiveOptions) error {
+func updateActionBySingleID(id int, actions string, options *DirectiveOptions, updated map[*corazawaf.Rule]bool) error {
 	// Parse actions first to check if any are disruptive.
 	// Trim surrounding quotes from the SecLang action list syntax.
 	trimmedActions := strings.Trim(actions, "\"")
@@ -1887,6 +1903,10 @@ func updateActionBySingleID(id int, actions string, options *DirectiveOptions) e
 		options.WAF.Logger.Warn().Int("rule_id", id).Msg("SecRuleUpdateActionById: rule not found, skipping")
 		return nil
 	}
+	if updated[rule] {
+		return nil
+	}
+	updated[rule] = true
 
 	// Check if any of the new actions are disruptive.
 	// hasDisruptiveActions returns false when parsedActions is empty or contains
