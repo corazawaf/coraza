@@ -24,6 +24,9 @@ func TestSecRuleUpdateActionByIDQuotedListWithSpaces(t *testing.T) {
 		{"unquoted single action", `SecRuleUpdateActionById 1001 deny`, 200, false},
 		{"blank inside a quoted value", `SecRuleUpdateActionById 1001 "deny,status:403,msg:'A new message'"`, 403, false},
 		{"no id before the list", `SecRuleUpdateActionById "deny, status:403"`, 0, true},
+		{"unclosed quoted list", `SecRuleUpdateActionById 1001 "deny,status:403`, 0, true},
+		{"text after the quoted list", `SecRuleUpdateActionById 1001 "msg:'x'" SecRule ARGS "@rx a" "id:1003,phase:1,deny"`, 0, true},
+		{"line continuation joins the next rule", "SecRuleUpdateActionById 1001 \"msg:'x'\" \\\nSecRule ARGS \"@rx a\" \"id:1003,phase:1,deny\"", 0, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

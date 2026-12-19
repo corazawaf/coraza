@@ -11,6 +11,12 @@ import (
 	"testing"
 )
 
+// prefixEvent is an integrator-style Event wrapper that renames the keys of the
+// string fields written through it.
+type prefixEvent struct{ Event }
+
+func (p prefixEvent) Str(key, val string) Event { return p.Event.Str("p."+key, val) }
+
 func TestLoggerLogLevels(t *testing.T) {
 	testCases := map[string]struct {
 		logFunction                func(Logger) func() Event
@@ -163,6 +169,62 @@ func TestWithLogger(t *testing.T) {
 	if want, have := expected, buf2.String()[20:]; want != have {
 		t.Fatalf("unexpected message, want %q, have %q", want, have)
 	}
+
+	// ContextField is an exported func type, so an integrator's field may return
+	// nil, a wrapper, a new Event or a disabled one. With must keep what the
+	// fields wrote and must not panic; each of these rows panics on the old
+	// type assertion.
+	returnsNil := func(e Event) Event { e.Str("a", "1"); return nil }
+	returnsWrapper := func(e Event) Event { return prefixEvent{e.Str("b", "2")} }
+	returnsNew := func(Event) Event { return Default().Info().Str("d", "4") }
+	returnsNoop := func(Event) Event { return Noop().Info() }
+	customFields := []struct {
+		name     string
+		fields   []ContextField
+		expected string
+	}{
+		{"nil, then a wrapper", []ContextField{returnsNil, returnsWrapper, Str("c", "3")}, `[INFO] m a="1" b="2" p.c="3"` + "\n"},
+		{"a new event, then a wrapper", []ContextField{Str("a", "1"), returnsNew, returnsWrapper}, `[INFO] m d="4" b="2"` + "\n"},
+		{"a no-op event", []ContextField{Str("a", "1"), returnsNoop, Str("z", "9")}, `[INFO] m a="1" z="9"` + "\n"},
+	}
+	for _, tc := range customFields {
+		t.Run("custom fields returning "+tc.name, func(t *testing.T) {
+			buf := bytes.Buffer{}
+			Default().WithOutput(&buf).With(tc.fields...).Info().Msg("m")
+			if buf.Len() < 20 {
+				t.Fatalf("expected a log line, have %q", buf.String())
+			}
+			if want, have := tc.expected, buf.String()[20:]; want != have {
+				t.Fatalf("unexpected message, want %q, have %q", want, have)
+			}
+		})
+	}
+
+	// Siblings derived from one parent must not share its backing array, or they
+	// overwrite each other's fields: the second logger's tx_id and the second
+	// event's field land in the first one's line. Without the fix, these two
+	// With calls leave the parent at len 34, cap 64, and l1 inherits that spare
+	// capacity, so one case covers sibling loggers and sibling events.
+	t.Run("siblings do not share fields", func(t *testing.T) {
+		buf := bytes.Buffer{}
+		parent := Default().WithOutput(&buf).WithLevel(LevelDebug).
+			With(Str("service", "my-gateway-prod")).
+			With(Str("env", "p"))
+
+		l1 := parent.With(Str("tx_id", "AAA"))
+		_ = parent.With(Str("tx_id", "BBB"))
+		e1 := l1.Debug().Str("k", "1")
+		_ = l1.Debug().Str("k", "2")
+		e1.Msg("m")
+
+		if buf.Len() < 20 {
+			t.Fatalf("expected a log line, have %q", buf.String())
+		}
+		expected := `[DEBUG] m service="my-gateway-prod" env="p" tx_id="AAA" k="1"` + "\n"
+		if want, have := expected, buf.String()[20:]; want != have {
+			t.Fatalf("unexpected message, want %q, have %q", want, have)
+		}
+	})
 }
 
 func TestWithLoggerAccumulative(t *testing.T) {

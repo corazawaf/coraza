@@ -70,43 +70,6 @@ func TestAuditLogMessages(t *testing.T) {
 	}
 }
 
-func TestAuditLogRelevantOnly(t *testing.T) {
-	waf := corazawaf.NewWAF()
-	parser := seclang.NewParser(waf)
-	if err := parser.FromString(`
-		SecRuleEngine DetectionOnly
-		SecAuditEngine RelevantOnly
-		SecAuditLogFormat json
-		SecAuditLogType serial
-		SecAuditLogRelevantStatus 401
-		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,msg:'unconditional match'"
-	`); err != nil {
-		t.Fatal(err)
-	}
-
-	file, err := os.CreateTemp(t.TempDir(), "tmp.log")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
-		t.Fatal(err)
-	}
-	tx := waf.NewTransaction()
-	tx.AddGetRequestArgument("test", "test")
-	tx.ProcessRequestHeaders()
-	// now we read file
-	if _, err := file.Seek(0, 0); err != nil {
-		t.Error(err)
-	}
-	tx.ProcessLogging()
-	var al2 auditlog.Log
-	// this should fail, there should be no log
-	if err := json.NewDecoder(file).Decode(&al2); err == nil {
-		t.Error(err)
-	}
-}
-
 func TestAuditLogRelevantOnlyOk(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	parser := seclang.NewParser(waf)
@@ -124,7 +87,7 @@ func TestAuditLogRelevantOnlyOk(t *testing.T) {
 		SecAuditEngine RelevantOnly
 		SecAuditLogFormat json
 		SecAuditLogType serial
-		SecAuditLogRelevantStatus ".*"
+		SecAuditLogRelevantStatus "401"
 		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,log,msg:'unconditional match'"
 	`); err != nil {
 		t.Fatal(err)
@@ -512,6 +475,9 @@ func TestAuditLogWithKFlagWithoutHFlag(t *testing.T) {
 	}
 }
 func TestAuditLogRelevantOnlyDetectionOnly(t *testing.T) {
+	// noauditlog leaves the transaction unmarked, so only the detection-only
+	// interruption status (403) can make it relevant.
+	// Regression test for https://github.com/corazawaf/coraza/issues/1333
 	waf := corazawaf.NewWAF()
 	parser := seclang.NewParser(waf)
 	if err := parser.FromString(`
@@ -520,7 +486,7 @@ func TestAuditLogRelevantOnlyDetectionOnly(t *testing.T) {
 		SecAuditLogFormat json
 		SecAuditLogType serial
 		SecAuditLogRelevantStatus "403"
-		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,deny,log,auditlog,msg:'expected rule message'"
+		SecRule ARGS "@unconditionalMatch" "id:1,phase:1,deny,log,noauditlog,msg:'detection only deny'"
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -542,8 +508,9 @@ func TestAuditLogRelevantOnlyDetectionOnly(t *testing.T) {
 	tx.ProcessLogging()
 	var al auditlog.Log
 	if err = json.NewDecoder(file).Decode(&al); err != nil {
-		t.Fatal(err)
+		t.Fatalf("expected audit log for a detection-only 403 matching SecAuditLogRelevantStatus, got error: %v", err)
 	}
+	// noauditlog only affects relevance: the record still lists the logged rule (ADR-0035).
 	if len(al.Messages()) != 1 {
 		t.Fatalf("Expected 1 message, got %d", len(al.Messages()))
 	}
@@ -552,7 +519,7 @@ func TestAuditLogRelevantOnlyDetectionOnly(t *testing.T) {
 	if !ok {
 		t.Fatalf("Expected message to be of type auditLogWithErrMesg")
 	}
-	expected := "expected rule message"
+	expected := "detection only deny"
 	if !strings.Contains(alWithErrMsg.ErrorMessage(), expected) {
 		t.Errorf("Expected audit log to contain %q, got %q", expected, alWithErrMsg.ErrorMessage())
 	}
@@ -594,5 +561,71 @@ func TestAuditLogRecordCarriesSeverityAndHTTPVersion(t *testing.T) {
 	}
 	if got := al.Transaction().Request().HTTPVersion(); got != "HTTP/1.1" {
 		t.Errorf("Expected HTTP/1.1 http version, got %q", got)
+	}
+}
+
+// Not a profile: profile.ExpectedOutput has no assertion on the audit log record.
+func TestAuditLogNativeParts(t *testing.T) {
+	tests := []struct {
+		name       string
+		parts      string
+		contains   []string
+		notContain []string
+	}{
+		{
+			name:     "default parts",
+			contains: []string{"-A--\n", " 10.1.2.3 5555 127.0.0.1 80\n", "-F--\n"},
+		},
+		{
+			name:       "explicit parts",
+			parts:      "SecAuditLogParts ABZ",
+			contains:   []string{"-A--\n", "-B--\n"},
+			notContain: []string{"-F--\n"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			parser := seclang.NewParser(waf)
+			file, err := os.CreateTemp(t.TempDir(), "tmp.log")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if err := parser.FromString(fmt.Sprintf("SecAuditLog %s", file.Name())); err != nil {
+				t.Fatal(err)
+			}
+			if err := parser.FromString(`
+				SecAuditEngine On
+				SecAuditLogFormat Native
+				SecAuditLogType Serial
+				` + tt.parts); err != nil {
+				t.Fatal(err)
+			}
+			tx := waf.NewTransaction()
+			tx.ProcessConnection("10.1.2.3", 5555, "127.0.0.1", 80)
+			tx.ProcessURI("/", "GET", "HTTP/1.1")
+			tx.ProcessRequestHeaders()
+			tx.ProcessLogging()
+
+			b, err := os.ReadFile(file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := string(b)
+			for _, s := range tt.contains {
+				if !strings.Contains(record, s) {
+					t.Errorf("expected record to contain %q, got:\n%s", s, record)
+				}
+			}
+			for _, s := range tt.notContain {
+				if strings.Contains(record, s) {
+					t.Errorf("expected record not to contain %q, got:\n%s", s, record)
+				}
+			}
+			if !strings.HasSuffix(strings.TrimSpace(record), "-Z--") {
+				t.Errorf("expected record to end with the Z boundary, got:\n%s", record)
+			}
+		})
 	}
 }

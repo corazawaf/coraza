@@ -75,7 +75,7 @@ comparison suite against the C library, not built in this image), TinyGo-only co
   does not cover `testing/modsecurity` (needs the libmodsecurity C library, not built) or
   the TinyGo build (`internal/sync/pool_tinygo.go` and friends; TinyGo is not installed).
   `go run mage.go test` runs CI's build-tag matrix (`coraza.no_memoize`,
-  `coraza.rule.multiphase_evaluation`, `coraza.rule.no_regex_multiline`,
+  `coraza.rule.multiphase_evaluation`, `coraza.rule.regex_multiline`,
   `coraza.rule.case_sensitive_args_keys`, ...). Test binaries for every tag are already
   compiled into the build cache, so the matrix runs offline.
 - The clearest way to state "these rules + this request should/should not match" is a
