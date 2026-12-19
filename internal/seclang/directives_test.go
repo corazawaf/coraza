@@ -265,14 +265,22 @@ func TestSecRuleUpdateTargetByID(t *testing.T) {
 		t.Error(err)
 	}
 
-	// ModSecurity's replacement-target form is rejected at load with a plain error, quoted or not.
-	for _, opts := range []string{`181 "REQUEST_COOKIES" "ARGS"`, `181 REQUEST_COOKIES ARGS`} {
+	// ModSecurity's replacement-target form is rejected at load with a plain error, quoted or not,
+	// and so is a target list without its closing quote.
+	for opts, want := range map[string]string{
+		`181 "REQUEST_COOKIES" "ARGS"`: "replacement-target form",
+		`181 REQUEST_COOKIES ARGS`:     "replacement-target form",
+		`181 "ARGS:foo bar`:            "invalid target list",
+	} {
 		t.Run(opts, func(t *testing.T) {
 			err := directiveSecRuleUpdateTargetByID(&DirectiveOptions{WAF: waf, Opts: opts})
-			if err == nil || !strings.Contains(err.Error(), "replacement-target form") {
-				t.Errorf("expected the replacement-target form to be rejected, got %v", err)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("expected an error containing %q, got %v", want, err)
 			}
 		})
+	}
+	if err := directiveSecRuleUpdateTargetByID(&DirectiveOptions{WAF: waf, Opts: `181 "ARGS:foo bar"`}); err != nil {
+		t.Errorf("expected a closed target list with a blank to load, got %v", err)
 	}
 
 	// A target added through a plain id, a one-id range, a wider range, or several of them
@@ -506,6 +514,11 @@ func TestDirectives(t *testing.T) {
 			// a quoted target list is one argument, blanks inside it included; a second target argument is rejected
 			{"1 \"ARGS:wp_post|REQUEST_HEADERS:/user agent/\"", expectNoErrorOnDirective},
 			{"1002 \"REQUEST_COOKIES\" \"ARGS\"", expectErrorOnDirective},
+			// a target list without its closing quote fails, for a missing id and for a range that matches no rule
+			{"1 \"ARGS:foo bar\"", expectNoErrorOnDirective},
+			{"1 \"ARGS:foo bar", expectErrorOnDirective},
+			{"1 \"ARGS:foo", expectErrorOnDirective},
+			{"3-4 \"ARGS:foo bar", expectErrorOnDirective},
 			{"1 2 3-4 \"ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"1 \"REQUEST_BODY|ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"1 2 3-4 \"ARGS:wp_post|RESPONSE_HEADERS\"", expectNoErrorOnDirective},

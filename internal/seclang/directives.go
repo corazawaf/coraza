@@ -1607,20 +1607,22 @@ var errUpdateTargetReplacement = errors.New("SecRuleUpdateTargetById: the replac
 
 // splitUpdateTargetArguments splits the options of SecRuleUpdateTargetById into its ids and ranges
 // and its target list. A target list in double quotes is one argument, blanks inside it included,
-// as the action list of SecRuleUpdateActionById. ModSecurity's replacement-target form, a second
-// target argument after the list, is rejected rather than half applied.
+// as the action list of SecRuleUpdateActionById, and must have its closing quote. ModSecurity's
+// replacement-target form, a second target argument after the list, is rejected rather than half applied.
 func splitUpdateTargetArguments(opts string) ([]string, string, error) {
 	var ids []string
 	var variables string
 	if q := strings.IndexByte(opts, '"'); q > 0 && (opts[q-1] == ' ' || opts[q-1] == '\t') {
 		ids = strings.Fields(opts[:q])
 		variables = strings.TrimSpace(opts[q:])
-		if list, after, err := cutQuotedString(variables); err == nil {
-			if strings.TrimSpace(after) != "" {
-				return nil, "", errUpdateTargetReplacement
-			}
-			variables = list
+		list, after, err := cutQuotedString(variables)
+		if err != nil {
+			return nil, "", fmt.Errorf("SecRuleUpdateTargetById: invalid target list: %w", err)
 		}
+		if strings.TrimSpace(after) != "" {
+			return nil, "", errUpdateTargetReplacement
+		}
+		variables = list
 	} else {
 		ids = strings.Fields(opts)
 		if len(ids) > 0 {
