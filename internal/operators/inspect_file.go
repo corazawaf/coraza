@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/corazawaf/coraza/v3/debuglog"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
 
@@ -32,9 +33,9 @@ import (
 // Returns:
 // A load error if the program does not exist, is a directory or is not executable.
 // Otherwise true if the external program indicates a match (non-'1' output), false on timeout, start
-// failure or '1' output. The exit status is ignored. A value the program cannot be started
-// with (a NUL byte, or longer than the system allows for one argument) also returns true,
-// since it was not inspected.
+// failure or '1' output. A timeout and a start failure are written to the debug log. The exit status
+// is ignored. A value the program cannot be started with (a NUL byte, or longer than the system allows
+// for one argument) also returns true, since it was not inspected.
 //
 // Example:
 // ```seclang
@@ -108,15 +109,32 @@ func (o *inspectFile) Evaluate(tx plugintypes.TransactionState, value string) bo
 		return true
 	}
 	if ctx.Err() == context.DeadlineExceeded {
+		if tx != nil {
+			o.debugEvent(tx).Str("timeout", o.timeout.String()).Msg("@inspectFile program timed out")
+		}
 		return false
 	}
 	// The verdict is the output; a non-zero exit status, or a process left behind holding
 	// the output pipe, does not discard it.
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) {
+		if tx != nil {
+			o.debugEvent(tx).Err(err).Msg("@inspectFile program could not be started")
+		}
 		return false
 	}
 	return output.seen && output.b != '1'
+}
+
+// debugEvent starts a debug log entry with the program path and, when the rule has one, its id.
+func (o *inspectFile) debugEvent(tx plugintypes.TransactionState) debuglog.Event {
+	ev := tx.DebugLogger().Debug().Str("program", o.path)
+	if v := tx.Variables(); v != nil && v.Rule() != nil {
+		if ids := v.Rule().Get("id"); len(ids) > 0 {
+			ev = ev.Str("rule_id", ids[0])
+		}
+	}
+	return ev
 }
 
 // firstByte keeps the first byte written to it and discards the rest.
