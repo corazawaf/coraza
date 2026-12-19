@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-19 (expected)
 - **Version:** unreleased (post-v3.8.2)
-- **PR:** No PR yet
+- **PR:** [#1928](https://github.com/corazawaf/coraza/pull/1928)
 - **Issue(s):** [#1821](https://github.com/corazawaf/coraza/issues/1821)
 - **Deciders:** @fzipi
 - **Category:** Feature (seclang-spec S014)
