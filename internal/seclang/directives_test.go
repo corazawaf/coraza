@@ -274,6 +274,31 @@ func TestSecRuleUpdateTargetByID(t *testing.T) {
 			}
 		})
 	}
+
+	// A target added through a plain id, a one-id range or a wider range is added once:
+	// one matching argument gives one matched value.
+	for _, ids := range []string{"182", "182-182", "180-189"} {
+		t.Run("adds ARGS:c once through "+ids, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			if err := NewParser(waf).FromString(`
+				SecRule ARGS:a "@rx x" "id:182,phase:1,pass,log"
+				SecRuleUpdateTargetById ` + ids + ` "ARGS:c"
+			`); err != nil {
+				t.Fatal(err)
+			}
+			tx := waf.NewTransaction()
+			defer tx.Close()
+			tx.AddGetRequestArgument("c", "x")
+			tx.ProcessRequestHeaders()
+			mrs := tx.MatchedRules()
+			if len(mrs) != 1 {
+				t.Fatalf("expected rule 182 to match once, got %d matched rules", len(mrs))
+			}
+			if n := len(mrs[0].MatchedDatas()); n != 1 {
+				t.Errorf("expected one matched value for ARGS:c, got %d", n)
+			}
+		})
+	}
 }
 
 func TestInvalidBooleanForDirectives(t *testing.T) {
