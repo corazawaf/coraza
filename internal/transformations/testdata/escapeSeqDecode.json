@@ -35,11 +35,11 @@
 "output": "\u0007\b\f\n\r\t\u000b\\u0000?'\"\\u0000\nS\\u0000\\xff"
 },
 {
-"input": "\\8\\9\\666\\xag\\xga\\0123",
+"input": "\\\\8\\\\9\\\\666\\\\xag\\\\xga\\\\0123",
 "type": "tfn",
 "name": "escapeSeqDecode",
 "ret": 1,
-"output": "89\\xb6\\xag\\xga\\x0a3"
+"output": "89\\xb6\\x0agxga\\x0a3"
 },
 {
 "name": "escapeSeqDecode",
