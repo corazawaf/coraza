@@ -67,8 +67,10 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 	isquoted := false
 	// closedPlainQuote: the closing quote of a quoted plain key was seen
 	closedPlainQuote := false
-	// a key that starts with a slash is a regex only if a slash after it can close one
+	// An unquoted key that starts with a slash is a regex only if a slash after it can close one.
 	lastSlash := lastRegexClose(vars)
+	// literalSlash: the key starts with a slash that opens no regex
+	literalSlash := false
 	for i := 0; i < len(vars); i++ {
 		c := vars[i]
 		isSeparator := c == '|' || c == ','
@@ -76,14 +78,20 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 			// if next variable or end
 			// if regex we ignore |
 			// we wont support pipe for xpath, maybe later
+			// quotedKey: the key holds a quote; it is read as before
+			quotedKey := isquoted
 			if isquoted && curr == 1 && c == '\'' {
 				// closing quote of a quoted plain key at the end of the string
 				closedPlainQuote = true
 			} else if !isSeparator {
 				// we don't want to miss the last character
-				if curr == 0 {
+				switch {
+				case curr == 0:
 					curVar = append(curVar, c)
-				} else if curr != 2 && c != '/' {
+				case curr == 1 && !isquoted && !startsXPath(curVar, curKey):
+					// a plain key keeps its last character, a trailing slash too (#1880)
+					curKey = append(curKey, c)
+				case curr != 2 && c != '/':
 					// we don't want the last slash if it's a regex
 					curKey = append(curKey, c)
 				}
@@ -136,6 +144,13 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 			if err != nil {
 				return err
 			}
+			switch {
+			case curr == 1 && (literalSlash || !quotedKey):
+				rp.warnOneSidedSlashKey(v, key)
+			case curr == 2 && !quotedKey && regexLooksLikeTargets(curKey):
+				rp.warnKey(v, key, "regex key looks like several targets; quote it if the '|' or ',' belongs to the regex, or close or remove the slash if you meant separate targets")
+			}
+			literalSlash = false
 			curVar = nil
 			curKey = nil
 			isCount = false
@@ -157,16 +172,17 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 			}
 		case 1:
 			switch {
-			case len(curKey) == 0 && (string(curVar) == "XML" || string(curVar) == "JSON"):
+			case startsXPath(curVar, curKey):
 				// We are starting a XPATH
 				curr = 3
 				curKey = append(curKey, c)
 			case c == '/' && len(curKey) == 0:
 				// A regex starts only at the first character of a key; elsewhere a slash is literal.
-				// With no closing slash anywhere after it, the key is literal too (#1880).
-				if i < lastSlash {
+				// An unquoted key with no closing slash anywhere after it is literal too (#1880).
+				if isquoted || i < lastSlash {
 					curr = 2
 				} else {
+					literalSlash = true
 					curKey = append(curKey, c)
 				}
 			case c == '\'' && isquoted:
@@ -204,6 +220,65 @@ func (rp *RuleParser) ParseVariables(vars string) error {
 		}
 	}
 	return nil
+}
+
+// warnOneSidedSlashKey warns about a plain key with a slash at one end only. ModSecurity reads it as a
+// literal name, and so does Coraza, but it is likely a regex with a missing slash.
+func (rp *RuleParser) warnOneSidedSlashKey(v variables.RuleVariable, key string) {
+	switch {
+	case strings.HasPrefix(key, "/"):
+		rp.warnKey(v, key, "variable key starts with a slash but has no closing slash, so it is read as a literal name; a regex key needs a closing slash too")
+	case strings.HasSuffix(key, "/"):
+		rp.warnKey(v, key, "variable key ends with a slash but does not start with one, so it is read as a literal name; a regex key needs an opening slash too")
+	}
+}
+
+// warnKey logs a load warning about a variable key.
+func (rp *RuleParser) warnKey(v variables.RuleVariable, key, msg string) {
+	if rp.options.WAF == nil || rp.options.WAF.Logger == nil {
+		return
+	}
+	rp.options.WAF.Logger.Warn().Str("collection", v.Name()).Str("key", key).Msg(msg)
+}
+
+// regexLooksLikeTargets reports whether the body of an unquoted regex key holds an unescaped '|' or ','
+// followed by an optional '!' or '&', a variable name in any case, and then ':'.
+// ARGS:/bar|ARGS:foo/ is such a key: it reads like two targets, but the parser takes it as one regex.
+func regexLooksLikeTargets(body []byte) bool {
+	escaped := false
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case escaped:
+			escaped = false
+		case c == '\\':
+			escaped = true
+		case c == '|' || c == ',':
+			start := i + 1
+			if start < len(body) && (body[start] == '!' || body[start] == '&') {
+				start++
+			}
+			end := start
+			for end < len(body) && isVariableNameByte(body[end]) {
+				end++
+			}
+			if end == start || end == len(body) || body[end] != ':' {
+				continue
+			}
+			if _, err := variables.Parse(string(body[start:end])); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// startsXPath reports whether the next character starts an XPath key: the first one of an XML or JSON key.
+func startsXPath(curVar, curKey []byte) bool {
+	return len(curKey) == 0 && (string(curVar) == "XML" || string(curVar) == "JSON")
+}
+
+func isVariableNameByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
 // lastRegexClose returns the index of the last slash in vars that would close a
