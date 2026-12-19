@@ -245,7 +245,8 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 	}
 
 	if op == "rx" && opRaw[0] == '!' {
-		// A negated @rx describes the whole value: ^ and $ must not match per line.
+		// A negated @rx describes the whole value: ^ and $ must not match per line, also
+		// in a build with coraza.rule.regex_multiline.
 		opdata = "(?-m)" + opdata
 	}
 

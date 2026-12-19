@@ -128,12 +128,12 @@ func Test() error {
 		return err
 	}
 
-	// Execute FTW tests with coraza.rule.no_regex_multiline as well
-	if err := sh.RunV("go", "test", "-tags=coraza.rule.no_regex_multiline", "./testing/coreruleset"); err != nil {
+	// Execute FTW tests with coraza.rule.regex_multiline (the pre-v3.9.0 @rx default) as well
+	if err := sh.RunV("go", "test", "-tags=coraza.rule.regex_multiline", "./testing/coreruleset"); err != nil {
 		return err
 	}
 
-	if err := sh.RunV("go", "test", "-tags=coraza.rule.no_regex_multiline", "-run=^TestRx", "./..."); err != nil {
+	if err := sh.RunV("go", "test", "-tags=coraza.rule.regex_multiline", "-run=^TestRx", "./..."); err != nil {
 		return err
 	}
 

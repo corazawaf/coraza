@@ -136,5 +136,6 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0072](0072-rx-prefilter-matcher-sizing.md) | [#1806](https://github.com/corazawaf/coraza/pull/1806) | 2026-11-05 (expected) | unreleased | ⚡ | `@rx` `anyRequired` matcher sized for one needle per keyword |
 | [0073](0073-detectsqli-windowed-inspection.md) | No linked issue | 2026-11-25 | unreleased | ⚡ | Inspect long `@detectSQLi` values in overlapping windows |
 | [0074](0074-audit-error-line-once-per-rule.md) | No linked issue | 2026-12-11 | unreleased | ⚡ | Write a rule's error line once per rule in audit log part K |
+| [0076](0076-rx-anchors-whole-value.md) | [#1922](https://github.com/corazawaf/coraza/pull/1922) | 2026-12-18 (expected) | unreleased | P | `@rx` anchors `^` and `$` to the whole value by default |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor
