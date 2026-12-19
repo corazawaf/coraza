@@ -28,12 +28,36 @@ func TestEscapeSeqDecode(t *testing.T) {
 		},
 		{
 			input: "\\a\\b\\f\\n\\r\\t\\v\\u0000\\?\\'\\\"\\0\\12\\123\\x00\\xff",
-			want:  "\a\b\f\n\r\t\vu0000?'\"\x00\nS\x00\xff",
+			want:  "\a\b\f\n\r\t\v\x00?'\"\x00\nS\x00\xff",
 		},
 		{
 			input: "\\z",
 			want:  "z",
 		},
+		// \x takes one or two hex digits, greedy.
+		{input: "\\xa", want: "\n"},
+		{input: "\\xd\\xa", want: "\r\n"},
+		{input: "\\x9", want: "\t"},
+		{input: "\\X9", want: "\t"},
+		{input: "\\xag", want: "\ng"},
+		{input: "\\xabc", want: "\xabc"},
+		{input: "C:\\xampp", want: "C:\nmpp"},
+		{input: "\\x", want: "x"},
+		{input: "\\x\\x0", want: "x\x00"},
+		// \u takes one to four and \U one to eight hex digits, greedy, and
+		// yields the code point in UTF-8.
+		{input: "\\u000a", want: "\n"},
+		{input: "\\ua", want: "\n"},
+		{input: "\\u00e9", want: "\u00e9"},
+		{input: "\\u12345", want: "\u12345"},
+		{input: "\\U0000000a", want: "\n"},
+		{input: "\\U1F600", want: "\U0001F600"},
+		{input: "\\U000000000a", want: "\x000a"},
+		{input: "\\U00110000", want: "U00110000"},
+		{input: "\\ud800", want: "ud800"},
+		{input: "\\u", want: "u"},
+		{input: "C:\\users", want: "C:users"},
+		{input: "C:\\Users", want: "C:Users"},
 	}
 
 	for _, tc := range tests {
