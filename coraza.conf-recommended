@@ -79,12 +79,13 @@ SecRequestBodyJsonDepthLimit 1024
 
 # Maximum number of arguments Coraza keeps from each source, counted
 # separately: the query string (ARGS_GET), the path (ARGS_PATH), and
-# urlencoded or JSON request bodies (ARGS_POST). JSON response bodies
+# urlencoded, multipart or JSON request bodies (ARGS_POST). JSON response bodies
 # (RESPONSE_ARGS) use the same limit.
-# Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set.
-# Rules 200004 and 200005 are enforcing this limit, rejecting requests that exceed it;
-# rule 200012 does the same for parsed responses.
-# If legitimate requests send more values, raise this value rather than removing those rules.
+# Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set. A dropped
+# request-body argument also sets REQBODY_ERROR. Rules 200002, 200004 and
+# 200005 below reject a request whose query, path or body arguments were
+# dropped; rule 200012 does the same for parsed responses. If legitimate
+# requests send more values, raise this value rather than removing those rules.
 SecArgumentsLimit 1000
 
 # Maximum request body size (bytes) Coraza will accept for buffering. When
@@ -110,12 +111,28 @@ SecRequestBodyInMemoryLimit 131072
 #
 SecRequestBodyLimitAction Reject
 
+# Rejects requests when the argument limit has been reached and arguments
+# were dropped. Filler parameters could otherwise push a malicious payload
+# past the limit, out of sight of all ARGS-targeted rules. These rules come
+# before 200002: a request-body overflow also sets REQBODY_ERROR, and placing
+# 200005 first keeps it reported as an argument overflow. Rule 200002 still
+# catches it in configurations that do not load 200005.
+#
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200004',phase:1,t:none,log,deny,status:400, \
+    msg:'Argument limit reached; request rejected (GET/PATH args)'"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200005',phase:2,t:none,log,deny,status:400, \
+    msg:'Argument limit reached; request rejected (POST args)'"
+
 # Verifies that the request body was correctly processed.
 # As a rule of thumb, when failing to process a request body
 # the request should be rejected (when deployed in blocking mode)
 # or a high-severity alert logged (when deployed in detection-only mode).
 #
-# It also fires for valid JSON whose flattened form exceeds its memory budget.
+# It also fires for valid JSON whose flattened form exceeds its memory budget,
+# and for a request body with more arguments than SecArgumentsLimit, which
+# rule 200005 above reports first.
 #
 SecRule REQBODY_ERROR "!@eq 0" \
     "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
@@ -174,18 +191,6 @@ SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
     "id:'200007',phase:2,t:none,t:lowercase,log,deny,status:400, \
     msg:'Multipart filename* declares a charset outside the allowlist.', \
     logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
-
-# Rejects requests when the argument limit has been reached and arguments
-# were silently dropped. Without this rule, an attacker can flood a request
-# with filler parameters to push a malicious payload past the limit,
-# causing it to be invisible to all ARGS-targeted rules.
-#
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200004',phase:1,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (GET/PATH args)'"
-SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
-    "id:'200005',phase:2,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (POST args)'"
 
 # Rejects parsed (JSON) responses whose values past the limit were dropped from
 # RESPONSE_ARGS. The chain keeps it off transactions whose response was not parsed.
@@ -281,8 +286,9 @@ SecDataDir /tmp/
 
 # Configure the audit logging engine, which logs transaction details.
 # Possible values: On, Off, RelevantOnly
-# RelevantOnly logs the transactions marked by a matched rule with auditlog,
-# or relevant transaction based on response status (see SecAuditLogRelevantStatus).
+# RelevantOnly logs the transactions marked by a matched rule (every rule marks it unless
+# it carries noauditlog, or nolog without auditlog), or relevant transactions based on
+# response status (see SecAuditLogRelevantStatus).
 #
 SecAuditEngine RelevantOnly
 

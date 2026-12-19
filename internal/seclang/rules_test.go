@@ -198,43 +198,92 @@ func TestSecAuditLogs(t *testing.T) {
 }
 
 func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
+	// wantMark is whether a match marks the transaction for the audit log (relevance);
+	// wantAuditMessages is whether the written record lists the rule. noauditlog only
+	// affects the first (seclang-spec ADR-0035). defaults is an optional phase 1
+	// SecDefaultAction; without it the built-in log,auditlog,pass applies.
 	tests := []struct {
 		name              string
+		defaults          string
 		actions           string
 		wantErrorLog      bool
+		wantMark          bool
 		wantAuditMessages bool
 	}{
 		{
 			name:              "log includes rule in both error and audit log",
 			actions:           "log,auditlog",
 			wantErrorLog:      true,
+			wantMark:          true,
 			wantAuditMessages: true,
 		},
 		{
 			name:              "nolog excludes rule from both logs",
 			actions:           "nolog",
 			wantErrorLog:      false,
+			wantMark:          false,
 			wantAuditMessages: false,
 		},
 		{
 			name:              "nolog,auditlog includes rule in audit log only",
 			actions:           "nolog,auditlog",
 			wantErrorLog:      false,
+			wantMark:          true,
 			wantAuditMessages: true,
 		},
 		{
-			name:              "log,noauditlog includes rule in error log only",
+			name:              "auditlog,nolog marks like nolog,auditlog",
+			actions:           "auditlog,nolog",
+			wantErrorLog:      false,
+			wantMark:          true,
+			wantAuditMessages: true,
+		},
+		{
+			name:              "log,noauditlog does not mark but is listed",
 			actions:           "log,noauditlog",
 			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			name:              "noauditlog,log does not mark either",
+			actions:           "noauditlog,log",
+			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			// The built-in default of every phase provides log, so the rule reaches the error log.
+			name:              "noauditlog without log on phase 1 logs and is listed",
+			actions:           "noauditlog",
+			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			// CRS "error log only" setup: the rule's own log keeps the inherited noauditlog.
+			name:              "log keeps an inherited noauditlog",
+			defaults:          "phase:1,log,noauditlog,pass",
+			actions:           "log",
+			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			// CRS defaults: an inherited auditlog does not mark a rule that says nolog.
+			name:              "nolog is not marked by an inherited auditlog",
+			defaults:          "phase:1,log,auditlog,pass",
+			actions:           "nolog",
+			wantErrorLog:      false,
+			wantMark:          false,
 			wantAuditMessages: false,
 		},
 		{
-			// noauditlog without explicit log on a phase 1 rule: the built-in default of every
-			// phase provides log, so the rule reaches the error log only.
-			name:              "noauditlog without log on phase 1 still logs to the error log",
-			actions:           "noauditlog",
-			wantErrorLog:      true,
-			wantAuditMessages: false,
+			name:              "inherited nolog,auditlog marks",
+			defaults:          "phase:1,nolog,auditlog,pass",
+			wantErrorLog:      false,
+			wantMark:          true,
+			wantAuditMessages: true,
 		},
 	}
 
@@ -247,14 +296,26 @@ func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
 			})
 
 			parser := NewParser(waf)
+			defaults := ""
+			if tt.defaults != "" {
+				defaults = `SecDefaultAction "` + tt.defaults + `"`
+			}
+			actions := "id:100,phase:1,pass,msg:'test rule'"
+			if tt.actions != "" {
+				actions += "," + tt.actions
+			}
 			err := parser.FromString(`
 				SecAuditEngine On
 				SecAuditLogParts ABCDEFGHIJKZ
 				SecRuleEngine On
-				SecAction "id:100,phase:1,pass,` + tt.actions + `,msg:'test rule'"
+				` + defaults + `
+				SecAction "` + actions + `"
 			`)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := waf.Rules.GetRules()[0].Audit; got != tt.wantMark {
+				t.Errorf("audit mark: got %v, want %v", got, tt.wantMark)
 			}
 
 			tx := waf.NewTransaction()
@@ -284,7 +345,7 @@ func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
 }
 
 // TestPhase5NoAuditLogRuleLogging validates that a phase 5 SecAction rule with noauditlog
-// (but without explicit nolog) appears in the error log when SecDefaultAction provides log
+// (but without explicit nolog) appears in the error log and in the audit record when SecDefaultAction provides log
 // for phase 5. This matches the behavior expected from CRS rules like 980170 (Anomaly Scores)
 // which use noauditlog to avoid audit log spam while still needing to appear in the error log.
 // As in ModSecurity, the default actionset merge provides log to all rules, in every phase.
@@ -341,12 +402,16 @@ func TestPhase5NoAuditLogRuleLogging(t *testing.T) {
 		t.Errorf("rule 980170-like phase 5 rule with noauditlog should appear in error log; error log messages: %v", errorLogMessages)
 	}
 
-	// Rule 980170 should NOT appear in audit log messages (noauditlog prevents it)
-	al := tx.AuditLog()
-	for _, msg := range al.Messages() {
+	// noauditlog only keeps 980170 from making the transaction relevant: a record written
+	// for another reason still lists it, as in ModSecurity v2 (seclang-spec ADR-0035).
+	listed := false
+	for _, msg := range tx.AuditLog().Messages() {
 		if msg.Data() != nil && msg.Data().ID() == 980170 {
-			t.Error("rule 980170-like should NOT appear in audit log messages due to noauditlog")
+			listed = true
 		}
+	}
+	if !listed {
+		t.Error("rule 980170-like with log,noauditlog should be listed in the audit record")
 	}
 
 	if err := tx.Close(); err != nil {
