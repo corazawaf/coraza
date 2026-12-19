@@ -747,6 +747,7 @@ func (r *Rule) AddVariable(v variables.RuleVariable, key string, iscount bool) e
 			rx = foldRegexKey(rx)
 		}
 		rx = utils.KeyRegexExpr(rx)
+		rx = utils.PCRESpaceClasses(rx)
 		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
 			return err
 		} else {
@@ -805,6 +806,7 @@ func (r *Rule) AddVariableNegation(v variables.RuleVariable, key string) error {
 	if isRegex, rx := hasRegex(key); isRegex {
 		rx = FoldKeyRegex(v, rx)
 		rx = utils.KeyRegexExpr(rx)
+		rx = utils.PCRESpaceClasses(rx)
 		if vare, err := r.memoizeDo("regexp:"+dotAllSelector(rx), func() (any, error) { return regexp.Compile(dotAllSelector(rx)) }); err != nil {
 			return err
 		} else {

@@ -65,6 +65,23 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "ctl ruleRemoveTargetById regex key matches vertical tab with \\s",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							Method: "GET",
+							URI:    "/api/ctl-vspace?a%0bb=attack",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{7397},
+							NonTriggeredRules: []int{7398},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRuleEngine On
@@ -87,5 +104,9 @@ SecRule REQUEST_HEADERS "@rx attack" "id:7392,phase:1,log"
 # The ctl compiles the key first; the rule must still get its own dot-all compile.
 SecAction "id:7395,phase:1,pass,nolog,ctl:ruleRemoveTargetById=999;ARGS:/^c1sel.x$/"
 SecRule ARGS:/^c1sel.x$/ "@rx attack" "id:7396,phase:1,log,pass"
+
+SecRule REQUEST_URI "@beginsWith /api/ctl-vspace" "id:7397,phase:1,pass,log,\
+	ctl:ruleRemoveTargetById=7398;ARGS:/^a\sb$/"
+SecRule ARGS "@rx attack" "id:7398,phase:1,log"
 `,
 })

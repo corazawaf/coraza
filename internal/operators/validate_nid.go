@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	utils "github.com/corazawaf/coraza/v3/internal/strings"
 )
 
 type validateNidFunction = func(input string) bool
@@ -65,6 +66,7 @@ func newValidateNID(options plugintypes.OperatorOptions) (plugintypes.Operator, 
 		return nil, fmt.Errorf("invalid @validateNid argument")
 	}
 
+	expr = utils.PCRESpaceClasses(expr)
 	re, err := memoizeDo(options.Memoizer, "regexp:"+expr, func() (any, error) { return regexp.Compile(expr) })
 	if err != nil {
 		return nil, err
