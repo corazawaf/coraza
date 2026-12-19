@@ -275,8 +275,8 @@ SecRule VARIABLES "OPERATOR" "ACTIONS"
 
 ```bash
 go run mage.go test       # go test ./..., again with -tags=coraza.no_memoize, examples/http-server with -race,
-                          # testing/coreruleset under default, no_memoize, multiphase and no_regex_multiline tags,
-                          # then TestRx* under no_regex_multiline and TestCaseSensitive* under case_sensitive_args_keys
+                          # testing/coreruleset under default, no_memoize, multiphase and regex_multiline tags,
+                          # then TestRx* under regex_multiline and TestCaseSensitive* under case_sensitive_args_keys
 go run mage.go lint       # Lint (generates code, checks formatting, runs golangci-lint)
 go run mage.go check      # test + lint
 go run mage.go coverage   # Tests with coverage and race detector (BUILD_TAGS env var selects tags)
@@ -296,7 +296,7 @@ Summary:
 | `coraza.disabled_operators.<name>` | Exclude a specific operator from compilation |
 | `coraza.rule.multiphase_evaluation` | Evaluate rule variables in the phases they become ready |
 | `coraza.rule.case_sensitive_args_keys` | Case-sensitive ARGS key matching (RFC 3986) |
-| `coraza.rule.no_regex_multiline` | Disable default multiline mode in the `@rx` operator |
+| `coraza.rule.regex_multiline` | Restore the pre-v3.9.0 multiline mode of the `@rx` operator |
 | `coraza.rule.mandatory_rule_id_check` | Require the `id` action for all SecRule/SecAction |
 | `coraza.rule.rx_prefilter` | Default `SecRxPreFilter` to `On` (testing only) |
 | `coraza.no_memoize` | Disable the default memoization of regex and Aho-Corasick builders |
@@ -611,13 +611,13 @@ excluded by `codecov.yml`.
   duplicates a profile, say so; do not add a third copy.
 - **Run what CI runs.** A change to rule evaluation must pass at least
   `coraza.no_memoize`, `coraza.rule.multiphase_evaluation` and
-  `coraza.rule.no_regex_multiline`. `go run mage.go test` covers that.
+  `coraza.rule.regex_multiline`. `go run mage.go test` covers that.
 
 ### Running tests
 
 ```bash
 go run mage.go test        # full matrix: default and no_memoize, CRS under default, no_memoize,
-                           # multiphase and no_regex_multiline, plus TestRx* under no_regex_multiline
+                           # multiphase and regex_multiline, plus TestRx* under regex_multiline
                            # and TestCaseSensitive* under case_sensitive_args_keys
 go run mage.go check       # tests plus lint
 go test ./testing/         # every declarative engine profile

@@ -1635,10 +1635,15 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	var actions string
 	if q := strings.IndexByte(options.Opts, '"'); q >= 0 {
 		// A quoted action list is one argument, blanks inside it included
-		// (SecRuleUpdateActionById 1001 "deny, status:403"): it runs from the
-		// opening quote to the end of the line, like the action list of SecRule.
+		// (SecRuleUpdateActionById 1001 "deny, status:403"). Like the action list of
+		// SecRule, it ends at its first unescaped closing quote and nothing may follow,
+		// so a stray line continuation cannot pull the next directive into it.
 		idsOrRanges = strings.Fields(options.Opts[:q])
-		actions = strings.TrimSpace(options.Opts[q:])
+		list, after, err := cutQuotedString(options.Opts[q:])
+		if err != nil || strings.TrimSpace(after) != "" {
+			return fmt.Errorf("SecRuleUpdateActionById: invalid action list: %q", options.Opts[q:])
+		}
+		actions = list
 	} else {
 		idsOrRanges = strings.Fields(options.Opts)
 		if len(idsOrRanges) > 0 {
@@ -1966,13 +1971,21 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // Default: 1000
 // Syntax: SecArgumentsLimit [LIMIT]
 // ---
-// The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded or JSON request
-// bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
+// The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded, multipart or JSON
+// request bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
 // use the same limit. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
 // is set to 1, so a rule can reject the request (see rules 200004 and 200005 in
-// coraza.conf-recommended) or the parsed response (rule 200012). The value must be
-// greater than 0. The @validateSchema operator also refuses JSON documents with more
-// values than this limit.
+// coraza.conf-recommended) or the parsed response (rule 200012). A dropped request body
+// argument also sets REQBODY_ERROR to 1 and adds "SecArgumentsLimit exceeded" to
+// REQBODY_ERROR_MSG, prefixed with the active body processor, if any
+// ("JSON: SecArgumentsLimit exceeded"), so rule 200002 can reject the request in
+// configurations that predate rules 200004/200005. The value must be greater than 0.
+// The @validateSchema operator also refuses JSON documents with more values than this
+// limit.
+//
+// Note: ModSecurity v2 sets REQBODY_ERROR for every request-argument origin. Coraza
+// sets it for request-body arguments only; query and path overflows set only
+// ARGUMENTS_LIMIT_REACHED.
 //
 // Example:
 // ```seclang

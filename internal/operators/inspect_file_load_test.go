@@ -22,6 +22,32 @@ func TestInspectFileRefusesUnusableArguments(t *testing.T) {
 	}
 }
 
+func TestInspectFileRefusesProgramThatCannotRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("execute permission is not a file mode on Windows")
+	}
+	dir := t.TempDir()
+	noExec := filepath.Join(dir, "noexec.sh")
+	if err := os.WriteFile(noExec, []byte("#!/bin/sh\necho 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		path string
+	}{
+		{"missing program", filepath.Join(dir, "nonexistent", "approver.sh")},
+		{"directory", dir},
+		{"file without execute permission", noExec},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := newInspectFile(plugintypes.OperatorOptions{Arguments: tc.path}); err == nil {
+				t.Errorf("program %q: expected a load error", tc.path)
+			}
+		})
+	}
+}
+
 func TestInspectFileResolvesRelativePath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell approver")
