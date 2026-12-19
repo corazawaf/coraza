@@ -202,28 +202,43 @@ func TestSecRuleUpdateActionByID(t *testing.T) {
 
 // Not a profile: the warning is logged at load, and a profile's LogContains reads only matched rules' error logs.
 func TestSecRuleUpdateByIDSkipsMissingID(t *testing.T) {
-	// A missing id is skipped with a warning, wherever it is in the list, and the other ids are still looked up.
+	// Only rule 1 exists. A missing id, or a range that matches no rule, is skipped with a warning,
+	// wherever it is in the list, and the other ids are still looked up.
+	tests := []struct {
+		ids      string
+		warnings []string
+	}{
+		{"1 2 3", []string{`rule_id=2`, `rule_id=3`}},
+		{"5-9 1", []string{`rule_range="5-9"`}},
+		// a range that matches a rule is applied as before, without a warning
+		{"1-4", nil},
+	}
 	for directive, arg := range map[string]string{
 		"SecRuleUpdateActionById": `"pass"`,
 		"SecRuleUpdateTargetById": `"!ARGS:a"`,
 	} {
-		t.Run(directive, func(t *testing.T) {
-			logsBuf := &bytes.Buffer{}
-			waf := corazawaf.NewWAF()
-			waf.Logger = debuglog.Default().WithLevel(debuglog.LevelWarn).WithOutput(logsBuf)
-			p := NewParser(waf)
-			if err := p.FromString(`SecRule ARGS "@rx a" "id:1,phase:1,deny"`); err != nil {
-				t.Fatal(err)
-			}
-			if err := p.FromString(directive + " 1 2 3 " + arg); err != nil {
-				t.Fatalf("expected the missing ids to be skipped, got %v", err)
-			}
-			for _, id := range []string{`rule_id=2`, `rule_id=3`} {
-				if !strings.Contains(logsBuf.String(), id) {
-					t.Errorf("expected a warning for %s, got %q", id, logsBuf.String())
+		for _, tt := range tests {
+			t.Run(directive+" "+tt.ids, func(t *testing.T) {
+				logsBuf := &bytes.Buffer{}
+				waf := corazawaf.NewWAF()
+				waf.Logger = debuglog.Default().WithLevel(debuglog.LevelWarn).WithOutput(logsBuf)
+				p := NewParser(waf)
+				if err := p.FromString(`SecRule ARGS "@rx a" "id:1,phase:1,deny"`); err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
+				if err := p.FromString(directive + " " + tt.ids + " " + arg); err != nil {
+					t.Fatalf("expected the missing ids to be skipped, got %v", err)
+				}
+				for _, w := range tt.warnings {
+					if !strings.Contains(logsBuf.String(), w) {
+						t.Errorf("expected a warning for %s, got %q", w, logsBuf.String())
+					}
+				}
+				if tt.warnings == nil && strings.Contains(logsBuf.String(), "not found") {
+					t.Errorf("expected no warning, got %q", logsBuf.String())
+				}
+			})
+		}
 	}
 }
 
@@ -430,6 +445,9 @@ func TestDirectives(t *testing.T) {
 			{"1 \"not_a_real_action\"", expectErrorOnDirective},
 			{"1 \"status:abc\"", expectErrorOnDirective},
 			{"1-1 \"not_a_real_action\"", expectErrorOnDirective},
+			// no rule is in range 3-4: the range is skipped, but the action list is still checked
+			{"3-4 \"status:403\"", expectNoErrorOnDirective},
+			{"3-4 \"status:abc\"", expectErrorOnDirective},
 			// a malformed token after a skipped id still fails
 			{"1 abc \"status:403\"", expectErrorOnDirective},
 			{"1 5-3 \"status:403\"", expectErrorOnDirective},
@@ -456,6 +474,9 @@ func TestDirectives(t *testing.T) {
 			{"1 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
 			{"1 \"ARGS:/(/\"", expectErrorOnDirective},
 			{"1-1 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
+			// no rule is in range 3-4: the range is skipped, but the target list is still checked
+			{"3-4 \"ARGS:wp_post\"", expectNoErrorOnDirective},
+			{"3-4 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
 			{"1 'ARGS:wp_post'", expectNoErrorOnDirective},
 			// a quoted target list is one argument, blanks inside it included; a second target argument is rejected
 			{"1 \"ARGS:wp_post|REQUEST_HEADERS:/user agent/\"", expectNoErrorOnDirective},

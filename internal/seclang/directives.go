@@ -1515,7 +1515,7 @@ func directiveSecDebugLogLevel(options *DirectiveOptions) error {
 // ---
 // This directive will append variables to the specified rule with the targets provided in the second parameter.
 // The rule ID can be single IDs or ranges of IDs. The targets are separated by a pipe character.
-// An ID that matches no rule is skipped with a warning, and a range may match no rules.
+// An ID or range that matches no rule is skipped with a warning, after its targets are checked.
 // ModSecurity's replacement-target form, with a second target argument, is rejected.
 //
 // Example:
@@ -1570,8 +1570,10 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 			// would point at the loop copy and every target added below would
 			// be discarded when the iteration ends.
 			rules := options.WAF.Rules.GetRules()
+			matched := false
 			for i := range rules {
 				if rules[i].ID_ >= start && rules[i].ID_ <= end {
+					matched = true
 					rp := RuleParser{
 						rule: &rules[i],
 						options: RuleOptions{
@@ -1583,6 +1585,12 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 						return err
 					}
 				}
+			}
+			if !matched {
+				if err := checkTargetsWithoutRule(variables, options); err != nil {
+					return err
+				}
+				options.WAF.Logger.Warn().Str("rule_range", idOrRange).Msg("SecRuleUpdateTargetById: rule not found, skipping")
 			}
 		}
 	}
@@ -1630,20 +1638,24 @@ func removeArgumentQuotes(arg string) string {
 	return utils.MaybeRemoveQuotes(strings.Trim(arg, "\""))
 }
 
+// checkTargetsWithoutRule parses the targets into a scratch rule, so that an invalid
+// target list fails even when the id or range matches no rule.
+func checkTargetsWithoutRule(variables string, options *DirectiveOptions) error {
+	rp := RuleParser{
+		rule: corazawaf.NewRule(),
+		options: RuleOptions{
+			WAF: options.WAF,
+		},
+		defaultActions: map[types.RulePhase][]ruleAction{},
+	}
+	return rp.ParseVariables(removeArgumentQuotes(variables))
+}
+
 func updateTargetBySingleID(id int, variables string, options *DirectiveOptions) error {
 
 	rule := options.WAF.Rules.FindByID(id)
 	if rule == nil {
-		// Parse the targets into a scratch rule, so that an invalid target list
-		// fails even when the id matches no rule.
-		rp := RuleParser{
-			rule: corazawaf.NewRule(),
-			options: RuleOptions{
-				WAF: options.WAF,
-			},
-			defaultActions: map[types.RulePhase][]ruleAction{},
-		}
-		if err := rp.ParseVariables(removeArgumentQuotes(variables)); err != nil {
+		if err := checkTargetsWithoutRule(variables, options); err != nil {
 			return err
 		}
 		options.WAF.Logger.Warn().Int("rule_id", id).Msg("SecRuleUpdateTargetById: rule not found, skipping")
@@ -1682,7 +1694,7 @@ func hasDisruptiveActions(actions []ruleAction) bool {
 // SecRuleUpdateActionById 12345 "deny,status:403"
 // ```
 // The rule ID can be single IDs or ranges of IDs.
-// An ID that matches no rule is skipped with a warning, and a range may match no rules.
+// An ID or range that matches no rule is skipped with a warning, after its actions are checked.
 func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	if len(options.Opts) == 0 {
 		return errEmptyOptions
@@ -1757,10 +1769,12 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 			hasDisruptiveAction := hasDisruptiveActions(parsedActions)
 
 			rules := options.WAF.Rules.GetRules()
+			matched := false
 			for i := range rules {
 				if rules[i].ID_ < start || rules[i].ID_ > end {
 					continue
 				}
+				matched = true
 
 				ruleActions, err := resolveBlockAction(parsedActions, rules[i].Phase_, options)
 				if err != nil {
@@ -1782,6 +1796,12 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 				if err := rp.applyParsedActions(ruleActions); err != nil {
 					return err
 				}
+			}
+			if !matched {
+				if err := checkActionsWithoutRule(parsedActions, options); err != nil {
+					return err
+				}
+				options.WAF.Logger.Warn().Str("rule_range", idOrRange).Msg("SecRuleUpdateActionById: rule not found, skipping")
 			}
 		}
 	}
@@ -1837,6 +1857,19 @@ func resolveBlockAction(acts []ruleAction, phase types.RulePhase, options *Direc
 	return res, nil
 }
 
+// checkActionsWithoutRule applies the actions to a scratch rule, so that an invalid action
+// or action argument fails even when the id or range matches no rule.
+func checkActionsWithoutRule(actions []ruleAction, options *DirectiveOptions) error {
+	rp := RuleParser{
+		rule: corazawaf.NewRule(),
+		options: RuleOptions{
+			WAF: options.WAF,
+		},
+		defaultActions: map[types.RulePhase][]ruleAction{},
+	}
+	return rp.applyParsedActions(actions)
+}
+
 func updateActionBySingleID(id int, actions string, options *DirectiveOptions) error {
 	// Parse actions first to check if any are disruptive.
 	// Trim surrounding quotes from the SecLang action list syntax.
@@ -1848,16 +1881,7 @@ func updateActionBySingleID(id int, actions string, options *DirectiveOptions) e
 
 	rule := options.WAF.Rules.FindByID(id)
 	if rule == nil {
-		// Apply the actions to a scratch rule, so that an invalid action or
-		// action argument fails even when the id matches no rule.
-		rp := RuleParser{
-			rule: corazawaf.NewRule(),
-			options: RuleOptions{
-				WAF: options.WAF,
-			},
-			defaultActions: map[types.RulePhase][]ruleAction{},
-		}
-		if err := rp.applyParsedActions(parsedActions); err != nil {
+		if err := checkActionsWithoutRule(parsedActions, options); err != nil {
 			return err
 		}
 		options.WAF.Logger.Warn().Int("rule_id", id).Msg("SecRuleUpdateActionById: rule not found, skipping")
