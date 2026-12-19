@@ -41,6 +41,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 								920206,
 								920207,
 								920208,
+								920209,
 							},
 						},
 					},
@@ -58,7 +59,10 @@ SecRule AUTH_TYPE "@streq Basic" "id:920203,phase:2,pass,log"
 SecRule AUTH_TYPE "!@streq Bearer" "id:920204,phase:2,pass,log"
 SecRule PATH_INFO "@endsWith /admin" "id:920205,phase:2,pass,log"
 SecRule FULL_REQUEST "@contains Authorization: Basic" "id:920206,phase:2,pass,log"
-SecRule FULL_REQUEST "@rx ^POST /index\.php/admin HTTP/1\.1\n" "id:920207,phase:2,pass,log"
+# ModSecurity v2 layout: the request line and a blank line, the header
+# lines, one blank line, then the body.
+SecRule FULL_REQUEST "@rx ^POST /index\.php/admin HTTP/1\.1\n\n[^\n]" "id:920207,phase:2,pass,log"
 SecRule FULL_REQUEST "@eq %{FULL_REQUEST_LENGTH}" "id:920208,phase:2,pass,log,t:length"
+SecRule FULL_REQUEST "@rx [^\n]\n\nbody-marker$" "id:920209,phase:2,pass,log"
 `,
 })

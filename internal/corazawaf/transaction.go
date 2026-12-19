@@ -411,23 +411,23 @@ func (tx *Transaction) RequestBodyReader() (io.Reader, error) {
 	return tx.requestBodyBuffer.Reader()
 }
 
-// setFullRequest builds FULL_REQUEST once, from the request body phase on:
-// the request line and "\n", header lines "name: value\n" with names as
-// received, then "\n\n", then the buffered body.
+// setFullRequest builds FULL_REQUEST once, from the request body phase on,
+// in the ModSecurity v2 layout: the request line and "\n\n", header lines
+// "name: value\n" with names as received, then "\n", then the buffered body.
 func (tx *Transaction) setFullRequest() {
 	if tx.lastPhase < types.PhaseRequestBody || tx.variables.fullRequest.Get() != "" {
 		return
 	}
 	var sb strings.Builder
 	sb.WriteString(tx.variables.requestLine.Get())
-	sb.WriteByte('\n')
+	sb.WriteString("\n\n")
 	for _, h := range tx.variables.requestHeaders.FindAll() {
 		sb.WriteString(h.Key())
 		sb.WriteString(": ")
 		sb.WriteString(h.Value())
 		sb.WriteByte('\n')
 	}
-	sb.WriteString("\n\n")
+	sb.WriteByte('\n')
 	if tx.RequestBodyAccess {
 		if reader, err := tx.requestBodyBuffer.Reader(); err == nil {
 			_, _ = io.Copy(&sb, reader)
@@ -1350,9 +1350,9 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, nil
 	}
 
-	// The request line and "\n", header lines ("name: value\n"), the blank
-	// separator and the buffered body, as setFullRequest builds them.
-	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n")+len("\n\n")) + tx.requestBodyBuffer.length
+	// The request line and "\n\n", header lines ("name: value\n"), the "\n"
+	// before the body and the buffered body, as setFullRequest builds them.
+	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n\n")+len("\n")) + tx.requestBodyBuffer.length
 	for _, h := range tx.variables.requestHeaders.FindAll() {
 		fullRequestLength += int64(len(h.Key()) + len(": ") + len(h.Value()) + len("\n"))
 	}
