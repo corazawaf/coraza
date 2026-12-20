@@ -56,3 +56,11 @@ func TestRepeatedExclusionKeepsGetFieldCheap(t *testing.T) {
 		t.Errorf("got %d matches of %d arguments", n, all)
 	}
 }
+
+func TestRemoveRuleTargetByIDSkipsIDZero(t *testing.T) {
+	tx := NewWAF().NewTransaction()
+	tx.RemoveRuleTargetByIDs([]int{noID, noID}, variables.Args, "action", nil)
+	if tx.ruleRemoveTargetByID != nil {
+		t.Errorf("a removal for ID 0 made the map: %v", tx.ruleRemoveTargetByID)
+	}
+}

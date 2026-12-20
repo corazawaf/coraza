@@ -857,13 +857,13 @@ func (tx *Transaction) RemoveRuleTargetByIDs(ids []int, variable variables.RuleV
 	// equals its capacity, so a later append for one of them copies instead
 	// of writing into the others.
 	cs := []ruleVariableParams{c}
-	if tx.ruleRemoveTargetByID == nil {
-		tx.ruleRemoveTargetByID = make(map[int][]ruleVariableParams, len(ids))
-	}
 	for _, id := range ids {
 		// ID 0 names no rule: markers and id-less rules share it.
 		if id == noID {
 			continue
+		}
+		if tx.ruleRemoveTargetByID == nil {
+			tx.ruleRemoveTargetByID = make(map[int][]ruleVariableParams, len(ids))
 		}
 		if len(tx.ruleRemoveTargetByID[id]) == 0 {
 			tx.ruleRemoveTargetByID[id] = cs
