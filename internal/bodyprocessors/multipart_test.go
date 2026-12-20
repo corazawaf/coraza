@@ -185,6 +185,9 @@ func TestMultipartNoFilesLimit(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if tt.missingStorage && !environment.HasAccessToFS {
+				t.Skip("needs filesystem access to make temp file creation fail")
+			}
 			v := corazawaf.NewTransactionVariables()
 			processor := multipartProcessor(t)
 			if tt.custom {
