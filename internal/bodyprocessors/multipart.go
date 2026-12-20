@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
+	"net/textproto"
 	"os"
 	"strings"
 
@@ -24,6 +26,76 @@ import (
 type multipartBodyProcessor struct{}
 
 func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
+	return mbp.processRequest(reader, v, options, 0)
+}
+
+// ProcessMultipartWithNoFilesLimit keeps the accounting contract internal to
+// the built-in parser. A registered replacement processor is never treated as
+// file-aware by the transaction.
+func ProcessMultipartWithNoFilesLimit(processor plugintypes.BodyProcessor, reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions, limit int64) (bool, error) {
+	if builtin, ok := processor.(*multipartBodyProcessor); ok {
+		return true, builtin.processRequest(reader, v, options, limit)
+	}
+	return false, nil
+}
+
+// IsBuiltInMultipart reports whether processor has the built-in file
+// accounting behavior. Custom processors receive the ordinary body limit.
+func IsBuiltInMultipart(processor plugintypes.BodyProcessor) bool {
+	_, ok := processor.(*multipartBodyProcessor)
+	return ok
+}
+
+// ErrNoFilesLimit reports that multipart non-file data exceeded its budget.
+var ErrNoFilesLimit = errors.New("request body exceeds SecRequestBodyNoFilesLimit")
+
+type multipartPartAccountingReader struct {
+	reader io.Reader
+	raw    int64
+	count  func(int64) error
+}
+
+func (r *multipartPartAccountingReader) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	r.raw += int64(n)
+	if r.count != nil {
+		if accountingErr := r.count(int64(n)); accountingErr != nil {
+			return n, accountingErr
+		}
+	}
+	return n, err
+}
+
+func addMultipartCount(counted *int64, limit, size int64) error {
+	if size < 0 || *counted > math.MaxInt64-size {
+		return errors.New("invalid multipart accounting state")
+	}
+	*counted += size
+	if *counted > limit {
+		return ErrNoFilesLimit
+	}
+	return nil
+}
+
+// multipartHeaderSize counts the normalized representation parsed by
+// mime/multipart: each field line plus the terminating blank line. Using the
+// parsed header keeps boundary and header recognition in one parser.
+func multipartHeaderSize(header textproto.MIMEHeader) (int64, error) {
+	size := int64(2)
+	for key, values := range header {
+		for _, value := range values {
+			for _, partSize := range []int{len(key), len(": "), len(value), len("\r\n")} {
+				if size > math.MaxInt64-int64(partSize) {
+					return 0, errors.New("invalid multipart header size")
+				}
+				size += int64(partSize)
+			}
+		}
+	}
+	return size, nil
+}
+
+func (mbp *multipartBodyProcessor) processRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions, noFilesLimit int64) error {
 	mimeType := options.Mime
 	storagePath := options.StoragePath
 	mediaType, params, err := mime.ParseMediaType(mimeType)
@@ -34,6 +106,8 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	if !strings.HasPrefix(mediaType, "multipart/") {
 		return errors.New("not a multipart body")
 	}
+	limited := noFilesLimit > 0
+	var noFilesSize int64
 	if hasBackslashBeforeClosingQuote(mimeType) {
 		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
 		v.MultipartStrictError().(*collections.Single).Set("1")
@@ -67,6 +141,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	mr := multipart.NewReader(delimScanner, boundary)
 	parts := 0
 	totalSize := int64(0)
+	type pendingUpdate struct {
+		collection collection.Map
+		key, value string
+	}
 	filesCol := v.Files()
 	filesTmpNamesCol := v.FilesTmpNames()
 	fileSizesCol := v.FilesSizes()
@@ -113,10 +191,41 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			break
 		}
 		if err != nil {
+			if errors.Is(err, ErrNoFilesLimit) {
+				return err
+			}
 			v.MultipartStrictError().(*collections.Single).Set("1")
 			return err
 		}
 		parts++
+		if limited {
+			headerSize, err := multipartHeaderSize(p.Header)
+			if err != nil {
+				return err
+			}
+			if err := addMultipartCount(&noFilesSize, noFilesLimit, headerSize); err != nil {
+				return err
+			}
+		}
+		var pending []pendingUpdate
+		add := func(col collection.Map, key, value string) {
+			if !limited {
+				col.Add(key, value)
+			} else {
+				pending = append(pending, pendingUpdate{collection: col, key: key, value: value})
+			}
+		}
+		commit := func() {
+			for _, update := range pending {
+				update.collection.Add(update.key, update.value)
+			}
+		}
+		commitNonLimitError := func(err error) error {
+			if err != nil && !errors.Is(err, ErrNoFilesLimit) {
+				commit()
+			}
+			return err
+		}
 		partName := p.FormName()
 		duplicateHeader := false
 		invalidHeaderName := false
@@ -134,11 +243,12 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				if isNestedMultipart(key, value) {
 					nestedMultipart = true
 				}
-				headersNames.Add(partName, fmt.Sprintf("%s: %s", key, value))
+				add(headersNames, partName, fmt.Sprintf("%s: %s", key, value))
 			}
 		}
 		if invalidHeaderName {
 			v.MultipartStrictError().(*collections.Single).Set("1")
+			commit()
 			return errors.New("multipart: invalid part header name (contains a space)")
 		}
 		fields := originFileName(p)
@@ -162,20 +272,20 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		// ModSecurity's GHSA-5pww-8rfg-9crf, which names this "a second,
 		// distinct bypass" fixed by keeping MULTIPART_FILENAME/_NAME as
 		// multi-valued collections rather than single overwritable slots.
-		multipartNameCol.Add(partName, partName)
+		add(multipartNameCol, partName, partName)
 		if fields.filename != "" {
-			multipartFilenameCol.Add(partName, fields.filename)
+			add(multipartFilenameCol, partName, fields.filename)
 		}
 		// altFilename is the reading a backend using different filename*
 		// precedence than Coraza would resolve instead: added alongside the
 		// primary one rather than picking a side, so a rule matches whichever
 		// name is actually used downstream.
 		if fields.altFilename != "" {
-			multipartFilenameCol.Add(partName, fields.altFilename)
+			add(multipartFilenameCol, partName, fields.altFilename)
 		}
 		if fields.hasExtended {
-			multipartFilenameCharsetCol.Add(partName, fields.charset)
-			multipartFilenameLanguageCol.Add(partName, fields.language)
+			add(multipartFilenameCharsetCol, partName, fields.charset)
+			add(multipartFilenameLanguageCol, partName, fields.language)
 		}
 		// if is a file
 		filename := fields.filename
@@ -190,9 +300,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		if filename != "" {
 			var size int64
 			var asField bytes.Buffer
-			var src io.Reader = p
+			rawReader := &multipartPartAccountingReader{reader: p}
+			var src io.Reader = rawReader
 			if fields.readAsFieldByGo {
-				src = io.TeeReader(p, &asField)
+				src = io.TeeReader(rawReader, &asField)
 			}
 			seenUnexpectedEOF := false
 			if environment.HasAccessToFS {
@@ -200,7 +311,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				temp, err := os.CreateTemp(storagePath, "crzmp*")
 				if err != nil {
 					v.MultipartStrictError().(*collections.Single).Set("1")
-					return err
+					return commitNonLimitError(err)
 				}
 				sz, err := copyBuffered(tempWriter, temp, src)
 				if cerr := temp.Close(); cerr != nil && err == nil {
@@ -213,7 +324,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				if err != nil {
 					if !errors.Is(err, io.ErrUnexpectedEOF) {
 						v.MultipartStrictError().(*collections.Single).Set("1")
-						return err
+						return commitNonLimitError(err)
 					}
 					flagUnexpectedEOF(v)
 					seenUnexpectedEOF = true
@@ -236,7 +347,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				if err != nil {
 					if !errors.Is(err, io.ErrUnexpectedEOF) {
 						v.MultipartStrictError().(*collections.Single).Set("1")
-						return err
+						return commitNonLimitError(err)
 					}
 					flagUnexpectedEOF(v)
 					seenUnexpectedEOF = true
@@ -244,33 +355,50 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				size = sz
 			}
 			totalSize += size
+			if seenUnexpectedEOF && limited && v.InboundDataError().Get() != "1" {
+				// A truncated file part has no verified closing boundary.
+				// Do not exempt its payload as a complete upload.
+				if err := addMultipartCount(&noFilesSize, noFilesLimit, rawReader.raw); err != nil {
+					return err
+				}
+			}
 			if fields.readAsFieldByGo {
 				addField(postCol, p.FormName(), asField.String(), quotedPrintable)
 			}
-			filesCol.Add("", filename)
+			add(filesCol, "", filename)
 			// Add, not SetIndex: a repeated filename must keep every size.
-			fileSizesCol.Add(filename, fmt.Sprintf("%d", size))
+			add(fileSizesCol, filename, fmt.Sprintf("%d", size))
 			if fields.altFilename != "" && fields.altFilename != filename {
 				// Same part, same bytes, same size -- just a second name a
 				// differently-implemented backend might resolve instead.
 				// (Skipped when equal to filename: that happens when
 				// fields.filename was empty and altFilename was already
 				// promoted to primary above -- not two distinct readings.)
-				filesCol.Add("", fields.altFilename)
-				fileSizesCol.Add(fields.altFilename, fmt.Sprintf("%d", size))
+				add(filesCol, "", fields.altFilename)
+				add(fileSizesCol, fields.altFilename, fmt.Sprintf("%d", size))
 			}
-			filesNamesCol.Add("", p.FormName())
+			add(filesNamesCol, "", p.FormName())
+			commit()
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if seenUnexpectedEOF {
 				break
 			}
 		} else {
 			// if is a field
-			data, err := io.ReadAll(p)
+			rawReader := &multipartPartAccountingReader{reader: p}
+			if limited {
+				rawReader.count = func(size int64) error {
+					return addMultipartCount(&noFilesSize, noFilesLimit, size)
+				}
+			}
+			data, err := io.ReadAll(rawReader)
 			if err != nil {
+				if errors.Is(err, ErrNoFilesLimit) {
+					return err
+				}
 				if !errors.Is(err, io.ErrUnexpectedEOF) {
 					v.MultipartStrictError().(*collections.Single).Set("1")
-					return err
+					return commitNonLimitError(err)
 				}
 				flagUnexpectedEOF(v)
 			}
@@ -282,6 +410,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				addField(postCol, p.FormName(), string(data), quotedPrintable)
 				argsStored++
 			}
+			commit()
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				break
