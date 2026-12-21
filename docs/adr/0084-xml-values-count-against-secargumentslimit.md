@@ -1,8 +1,8 @@
 # ADR-0084: Count XML request body values against `SecArgumentsLimit`
 
-- **Status:** proposed
-- **Date:** 2026-12-21 (expected)
-- **Version:** unreleased (post-v3.8.2)
+- **Status:** accepted
+- **Date:** 2026-12-21
+- **Version:** v3.9.0
 - **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** GHSA-3v33-7v5w-rmcf
 - **Deciders:** @fzipi

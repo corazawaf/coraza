@@ -1,7 +1,7 @@
 # ADR-0081: Enforce `SecUploadFileLimit` by not storing files past the limit
 
-- **Status:** proposed
-- **Date:** 2026-12-21 (expected)
+- **Status:** accepted
+- **Date:** 2026-12-21
 - **Version:** v3.9.0
 - **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** GHSA-jgq8-436j-7rvc, [#1687](https://github.com/corazawaf/coraza/issues/1687)
