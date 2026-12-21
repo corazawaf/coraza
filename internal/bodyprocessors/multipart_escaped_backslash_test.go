@@ -24,6 +24,8 @@ func TestMultipartEscapedBackslashIsFlagged(t *testing.T) {
 		{"plain upload", ctPlain, `form-data; name="comment"; filename="a.txt"`, false},
 		{"escaped backslash closes a value", ctPlain, `form-data; name="comment"; x="\\"; filename="a.txt"`, true},
 		{"escaped backslash and escaped quote", ctPlain, `form-data; name="comment"; filename="a\\\"b.txt"`, false},
+		{"backslash in a quoted name", ctPlain, `form-data; name="i\d"`, true},
+		{"backslash in a quoted filename", ctPlain, `form-data; name="id"; filename="C:\dev\a.txt"`, false},
 		{"content type", `multipart/form-data; boundary=X; x="\\"; y="; boundary=B; z="`, `form-data; name="comment"`, true},
 	}
 	for _, tc := range tests {

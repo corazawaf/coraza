@@ -220,8 +220,10 @@ const (
 	// header, or repeats a parameter inside its Content-Disposition header
 	MultipartDuplicatePartHeader = variables.MultipartDuplicatePartHeader
 	// MultipartInvalidQuoting will be set to 1 when a multipart part's "filename*"
-	// Content-Disposition parameter was quoted, which RFC 5987 does not permit, or a
-	// quoted value was closed right after an escaped backslash
+	// Content-Disposition parameter was quoted, which RFC 5987 does not permit, a
+	// quoted value was closed right after an escaped backslash, a single quote
+	// appeared outside a quoted value, or a quoted "name" parameter contained a
+	// backslash
 	MultipartInvalidQuoting = variables.MultipartInvalidQuoting
 	// MultipartFileLimitExceeded will be set to 1 when a multipart body has more file
 	// parts than SecUploadFileLimit allows

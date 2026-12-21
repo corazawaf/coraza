@@ -581,9 +581,12 @@ type filenameFields struct {
 	// duplicateParam reports that a parameter name appeared more than once
 	// in the Content-Disposition header (e.g. two "filename" parameters).
 	duplicateParam bool
-	// invalidQuoting reports that "filename*" was wrapped in a quoted-string,
-	// which RFC 5987 does not permit for ext-value. The value is still
-	// unwrapped and used (see originFileName) rather than dropped, but the
+	// invalidQuoting reports the quoting problems found in a part's
+	// Content-Disposition: "filename*" wrapped in a quoted-string, which RFC
+	// 5987 does not permit for ext-value; a single quote outside a quoted
+	// value; a quoted value closed right after an escaped backslash; or a
+	// backslash inside a quoted "name". The value is still used (a quoted
+	// "filename*" unwrapped, see originFileName) rather than dropped, but the
 	// flag lets the caller raise MULTIPART_INVALID_QUOTING/STRICT_ERROR for
 	// the discrepancy.
 	invalidQuoting bool
@@ -635,7 +638,7 @@ func originFileName(p *multipart.Part) filenameFields {
 		}
 		return f
 	}
-	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd) || hasSingleQuote(cd)
+	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd) || hasSingleQuote(cd) || hasBackslashInQuotedName(cd)
 	// ParseMediaType folds the type and parameter names; other parsers read
 	// them as written, so any such spelling is flagged.
 	if disposition != "form-data" || hasUnexpectedParamName(cd) {
@@ -924,6 +927,15 @@ func hasBackslashBeforeClosingQuote(s string) bool {
 		}
 	}
 	return false
+}
+
+// hasBackslashInQuotedName reports a backslash inside a quoted "name" value.
+// Go keeps a backslash before a non-special character (name="i\d" is "i\d"),
+// while backends that implement RFC 9110 quoted-pair drop it ("id"), so the
+// two read different field names.
+func hasBackslashInQuotedName(s string) bool {
+	raw, ok := findParam(s, "name")
+	return ok && strings.HasPrefix(raw, `"`) && strings.Contains(raw, `\`)
 }
 
 // hasUnexpectedParamName reports whether a parameter name is written as
