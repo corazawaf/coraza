@@ -682,6 +682,12 @@ func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
 			name: "body-sized key repeated per leaf",
 			body: `{"` + strings.Repeat("a", 2<<20) + `":{"a0":1,"a1":1,"a2":1,"a3":1,"a4":1,"a5":1,"a6":1,"a7":1}}`,
 		},
+		{
+			// A 1.2 KB body: eight times its size is under flattenBytesFloor,
+			// so the floor is the bound, and 100 copies of the key outgrow it.
+			name: "small body with a long key repeated per element",
+			body: `{"` + strings.Repeat("a", 1000) + `":[` + strings.Repeat("0,", 99) + `0]}`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -718,22 +724,52 @@ func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
 // TestReadJSONLeavesOrdinaryPayloadsIntact guards the byte budget against
 // truncating traffic it was never meant to touch.
 func TestReadJSONLeavesOrdinaryPayloadsIntact(t *testing.T) {
-	var sb strings.Builder
-	sb.WriteString(`{"users":[`)
+	var users strings.Builder
+	users.WriteString(`{"users":[`)
 	for i := range 200 {
 		if i > 0 {
-			sb.WriteString(",")
+			users.WriteString(",")
 		}
-		sb.WriteString(`{"id":` + strconv.Itoa(i) + `,"name":"user` + strconv.Itoa(i) +
+		users.WriteString(`{"id":` + strconv.Itoa(i) + `,"name":"user` + strconv.Itoa(i) +
 			`","email":"u` + strconv.Itoa(i) + `@example.com","active":true}`)
 	}
-	sb.WriteString(`]}`)
+	users.WriteString(`]}`)
 
-	res, truncated, err := readJSON(sb.String(), 10000, 1000)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	var ids strings.Builder
+	ids.WriteString(`{"selected_product_ids":[`)
+	for i := range 250 {
+		if i > 0 {
+			ids.WriteString(",")
+		}
+		ids.WriteString(strconv.Itoa(i + 1))
 	}
-	if truncated {
-		t.Errorf("a %d byte API-shaped payload must not be truncated, got %d arguments", sb.Len(), len(res))
+	ids.WriteString(`]}`)
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "list of objects",
+			body: users.String(),
+		},
+		{
+			// Every element repeats the key, so this 918 byte body flattens
+			// to more than eight times its size.
+			name: "list of short numbers under one long key",
+			body: ids.String(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, truncated, err := readJSON(tt.body, 10000, 1000)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if truncated {
+				t.Errorf("a %d byte API-shaped payload must not be truncated, got %d arguments", len(tt.body), len(res))
+			}
+		})
 	}
 }
