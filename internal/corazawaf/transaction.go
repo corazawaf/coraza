@@ -2015,24 +2015,25 @@ const (
 // for use in audit log parts (Part J).
 func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionRequestFiles {
 	var files []plugintypes.AuditLogTransactionRequestFiles
-	names := tx.variables.files.Get("")
+	entries := tx.variables.files.FindAll()
 	// Each name is cut so that all names together stay near maxAuditLogFileNamesLength.
 	limit := maxAuditLogFileNameLength
-	if n := len(names); n > 0 {
+	if n := len(entries); n > 0 {
 		limit = max(minAuditLogFileNameLength, min(limit, maxAuditLogFileNamesLength/n))
 	}
-	// seen counts earlier uses of a filename: the n-th use takes the n-th size.
-	seen := map[string]int{}
-	for _, file := range names {
+	// The multipart processor adds to FILES and FILES_SIZES in step, under the
+	// same field name, so the i-th file takes the i-th size.
+	sizes := tx.variables.filesSizes.FindAll()
+	for i, entry := range entries {
+		file := entry.Value()
 		var size int64
-		n := seen[strings.ToLower(file)]
-		seen[strings.ToLower(file)]++
-		if fs := tx.variables.filesSizes.Get(file); n < len(fs) {
-			parsed, err := strconv.ParseInt(fs[n], 10, 64)
+		if i < len(sizes) {
+			raw := sizes[i].Value()
+			parsed, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil {
 				tx.DebugLogger().Debug().
 					Str("file", file).
-					Str("raw_size", fs[n]).
+					Str("raw_size", raw).
 					Err(err).
 					Msg("Failed to parse file size for audit log")
 			} else {
@@ -2079,8 +2080,9 @@ func (tx *Transaction) Close() error {
 			// TODO(jcchavezs): filesTmpNames should probably be a new kind of collection that
 			// is aware of the files and then attempt to delete them when the collection
 			// is resetted or an item is removed.
-			for _, file := range tx.variables.filesTmpNames.Get("") {
-				if err := os.Remove(file); err != nil {
+			// FILES_TMPNAMES is keyed by form field name: remove every value.
+			for _, md := range tx.variables.filesTmpNames.FindAll() {
+				if err := os.Remove(md.Value()); err != nil {
 					errs = append(errs, fmt.Errorf("removing temporary file: %v", err))
 				}
 			}

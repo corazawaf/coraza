@@ -252,7 +252,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				// Record the temp file before checking the copy/close error: it is
 				// already on disk at this point on every path, and only a name in
 				// FILES_TMPNAMES gets cleaned up when the transaction closes.
-				filesTmpNamesCol.Add("", temp.Name())
+				addFileEntry(filesTmpNamesCol, partName, temp.Name())
 				if err != nil {
 					if !errors.Is(err, io.ErrUnexpectedEOF) {
 						v.MultipartStrictError().(*collections.Single).Set("1")
@@ -267,7 +267,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				if quotedPrintable {
 					decoded, err := storeDecodedQP(storagePath, temp.Name())
 					if decoded != "" {
-						filesTmpNamesCol.Add("", decoded)
+						addFileEntry(filesTmpNamesCol, partName, decoded)
 					}
 					if err != nil {
 						v.MultipartStrictError().(*collections.Single).Set("1")
@@ -292,23 +292,27 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				// against SecArgumentsLimit like any other field.
 				addCountedField(p.FormName(), asField.String(), quotedPrintable)
 			}
-			filesCol.Add("", filename)
-			// Add, not SetIndex: a repeated filename must keep every size.
-			fileSizesCol.Add(filename, fmt.Sprintf("%d", size))
+			// FILES, FILES_NAMES, FILES_SIZES and FILES_TMPNAMES are keyed by
+			// the form field name, as in ModSecurity, so that FILES:<field> and
+			// the other keyed selectors match the part they name. FILES and
+			// FILES_SIZES get one value each per file name, so the n-th size
+			// of a field belongs to its n-th file.
+			addFileEntry(filesCol, partName, filename)
+			addFileEntry(fileSizesCol, partName, fmt.Sprintf("%d", size))
 			if fields.altFilename != "" && fields.altFilename != filename {
 				// Same part, same bytes, same size -- just a second name a
 				// differently-implemented backend might resolve instead.
 				// (Skipped when equal to filename: that happens when
 				// fields.filename was empty and altFilename was already
 				// promoted to primary above -- not two distinct readings.)
-				filesCol.Add("", fields.altFilename)
-				fileSizesCol.Add(fields.altFilename, fmt.Sprintf("%d", size))
+				addFileEntry(filesCol, partName, fields.altFilename)
+				addFileEntry(fileSizesCol, partName, fmt.Sprintf("%d", size))
 			}
 			if unescaped != "" {
-				filesCol.Add("", unescaped)
-				fileSizesCol.Add(unescaped, fmt.Sprintf("%d", size))
+				addFileEntry(filesCol, partName, unescaped)
+				addFileEntry(fileSizesCol, partName, fmt.Sprintf("%d", size))
 			}
-			filesNamesCol.Add("", p.FormName())
+			addFileEntry(filesNamesCol, partName, partName)
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if seenUnexpectedEOF {
 				break
@@ -378,6 +382,14 @@ func addField(col collection.Map, name, value string, quotedPrintable bool) {
 		col.Add(name, string(decoded))
 		addPHPAlias(col, name, string(decoded))
 	}
+}
+
+// addFileEntry adds a value to one of the FILES collections under the form
+// field name, and also under the name PHP files it under in $_FILES (dots and
+// spaces folded to '_'), as addField does for ARGS_POST.
+func addFileEntry(col collection.Map, field, value string) {
+	col.Add(field, value)
+	addPHPAlias(col, field, value)
 }
 
 // boundaryCounter passes reads through and counts non-overlapping occurrences

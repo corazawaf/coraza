@@ -48,7 +48,9 @@ func TestTxSettersMultipart(t *testing.T) {
 		"%{request_uri_raw}":               "/testurl.php?id=123&b=456",
 		"%{files_names}":                   "file1",
 		"%{files_combined_size}":           "72",
-		"%{files_sizes.a.txt}":             "19",
+		"%{files_sizes.file1}":             "19",
+		"%{files.file1}":                   "a.txt",
+		"%{files_names.file1}":             "file1",
 	}
 
 	validateMacroExpansion(exp, tx, t)
@@ -2533,7 +2535,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2551,7 +2553,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2572,7 +2574,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: true})
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2593,7 +2595,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: false})
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2611,7 +2613,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)

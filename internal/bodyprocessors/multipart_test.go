@@ -144,7 +144,7 @@ func TestMultipartTempFileRecordedOnCopyError(t *testing.T) {
 		t.Fatal("expected an error from the truncated body")
 	}
 
-	names := v.FilesTmpNames().(*collections.Map).Get("")
+	names := v.FilesTmpNames().(*collections.Map).Get("file")
 	if len(names) != 1 {
 		t.Fatalf("expected exactly one recorded temp file, got %d", len(names))
 	}
@@ -173,7 +173,7 @@ func TestMultipartQuotedPrintableFileStoredDecoded(t *testing.T) {
 		t.Fatal(err)
 	}
 	var contents []string
-	for _, name := range v.FilesTmpNames().(*collections.Map).Get("") {
+	for _, name := range v.FilesTmpNames().(*collections.Map).Get("file") {
 		b, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
