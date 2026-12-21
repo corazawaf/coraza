@@ -1,11 +1,11 @@
 # ADR-0075: `REQUEST_URI` is percent-decoded once, like `REQUEST_FILENAME`
 
-- **Status:** proposed
-- **Date:** 2026-12-23 (expected; update before merge)
+- **Status:** accepted
+- **Date:** 2026-12-21
 - **Version:** unreleased (post-v3.8.2)
 - **PR:** [#1915](https://github.com/corazawaf/coraza/pull/1915)
 - **Issue(s):** No linked issue
-- **Deciders:** @M4tteoP
+- **Deciders:** @M4tteoP, @fzipi
 - **Category:** Parity (SecLang specification)
 
 ## Context and Problem
