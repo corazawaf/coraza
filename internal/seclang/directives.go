@@ -2132,7 +2132,8 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // ---
 // The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded, multipart or JSON
 // request bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
-// use the same limit. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
+// use the same limit, and so do XML request bodies (XML), whose attribute values and text
+// values share one count. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
 // is set to 1, so a rule can reject the request (see rules 200004 and 200005 in
 // coraza.conf-recommended) or the parsed response (rule 200012). A dropped request body
 // argument also sets REQBODY_ERROR to 1 and adds "SecArgumentsLimit exceeded" to
@@ -2145,6 +2146,11 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // Note: ModSecurity v2 sets REQBODY_ERROR for every request-argument origin. Coraza
 // sets it for request-body arguments only; query and path overflows set only
 // ARGUMENTS_LIMIT_REACHED.
+//
+// Note: ModSecurity does not apply the limit to the XML collection, only to the
+// arguments built from an XML body when SecParseXmlIntoArgs is enabled. Coraza
+// applies it to the XML collection, and stops reading the body at that point
+// (see ADR-0084).
 //
 // Example:
 // ```seclang

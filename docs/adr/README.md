@@ -143,5 +143,6 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0081](0081-multipart-upload-file-limit.md) | GHSA-jgq8-436j-7rvc | 2026-12-21 (expected) | v3.9.0 | P | Enforce `SecUploadFileLimit` by not storing files past the limit |
 | [0082](0082-server-name-normalised-in-setservername.md) | GHSA-xw42-fxgp-mrxq | 2026-12-21 (expected) | v3.9.0 | P | `SetServerName` normalises `SERVER_NAME` |
 | [0083](0083-report-failed-audit-log-write-to-error-callback.md) | [#1](https://github.com/corazawaf/coraza-ghsa-vf74-3w22-p5v9/pull/1) | 2026-12-21 (expected) | unreleased | F | Report a failed audit log write through the error callback |
+| [0084](0084-xml-values-count-against-secargumentslimit.md) | GHSA-3v33-7v5w-rmcf | 2026-12-21 (expected) | unreleased | ⚡ | Count XML request body values against `SecArgumentsLimit` |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor

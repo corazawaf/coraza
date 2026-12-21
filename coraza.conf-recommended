@@ -80,7 +80,8 @@ SecRequestBodyJsonDepthLimit 1024
 # Maximum number of arguments Coraza keeps from each source, counted
 # separately: the query string (ARGS_GET), the path (ARGS_PATH), and
 # urlencoded, multipart or JSON request bodies (ARGS_POST). JSON response bodies
-# (RESPONSE_ARGS) use the same limit.
+# (RESPONSE_ARGS) use the same limit, and so do XML request bodies (XML), whose
+# attribute values and text values share one count.
 # Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set. A dropped
 # request-body argument also sets REQBODY_ERROR. Rules 200002, 200004 and
 # 200005 below reject a request whose query, path or body arguments were
@@ -120,7 +121,7 @@ SecRequestBodyLimitAction Reject
 
 # Rejects requests when the argument limit has been reached and arguments
 # were dropped. Filler parameters could otherwise push a malicious payload
-# past the limit, out of sight of all ARGS-targeted rules. These rules come
+# past the limit, out of sight of all ARGS- and XML-targeted rules. These rules come
 # before 200002: a request-body overflow also sets REQBODY_ERROR, and placing
 # 200005 first keeps it reported as an argument overflow. Rule 200002 still
 # catches it in configurations that do not load 200005.
@@ -130,7 +131,7 @@ SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     msg:'Argument limit reached; request rejected (GET/PATH args)'"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200005',phase:2,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (POST args)'"
+    msg:'Argument limit reached; request rejected (request body)'"
 
 # Verifies that the request body was correctly processed.
 # As a rule of thumb, when failing to process a request body
