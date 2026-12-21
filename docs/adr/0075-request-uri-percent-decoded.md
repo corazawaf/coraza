@@ -1,11 +1,11 @@
 # ADR-0075: `REQUEST_URI` is percent-decoded once, like `REQUEST_FILENAME`
 
-- **Status:** proposed
-- **Date:** 2026-12-23 (expected; update before merge)
+- **Status:** accepted
+- **Date:** 2026-12-21
 - **Version:** unreleased (post-v3.8.2)
 - **PR:** [#1915](https://github.com/corazawaf/coraza/pull/1915)
 - **Issue(s):** No linked issue
-- **Deciders:** @M4tteoP
+- **Deciders:** @M4tteoP, @fzipi
 - **Category:** Parity (SecLang specification)
 
 ## Context and Problem
@@ -108,8 +108,9 @@ Chosen: **decode once, `%XX` only**.
    with `/` but has a path or query is read as Go's `net/http` reads it, as
    `http://` followed by the target (`urlutil.ConnectTarget`), so `host:443/p` gives
    `/p` in both variables. A bare authority-form CONNECT target (`host:port`) is
-   kept as sent: it has no path or query, and `URI_PARSE_ERROR` is set only when Go's
-   `net/http` would reject it. The authority ends at `/` or `?` (RFC 3986).
+   kept as sent: it has no path or query, and `URI_PARSE_ERROR` is set when Go's
+   `net/http` would reject it or it names no host (`""`, `:`, `@`), which Go accepts.
+   The authority ends at `/` or `?` (RFC 3986).
 
    A raw `#` is not valid in a request target, and the specification does not
    define it. Coraza removes it and the rest of the path but keeps the whole query
@@ -202,7 +203,7 @@ The load-time warning for other transformations is tracked in [#1926](https://gi
   - A CONNECT target with a path (`host:443/p`) gives `/p` in `REQUEST_URI` and
     `REQUEST_FILENAME`, where it gave the target as sent and an empty filename. A
     bare `host:port` is checked as Go checks it, so `127.0.0.1:443` no longer sets
-    `URI_PARSE_ERROR`. The HTTP middleware passes a CONNECT target to `ProcessURI` as
+    `URI_PARSE_ERROR`; a target that names no host still sets it. The HTTP middleware passes a CONNECT target to `ProcessURI` as
     received, not as `//host:443`, which changes `REQUEST_URI_RAW` and `REQUEST_LINE`
     too; CRS 920100 now flags a CONNECT without a port, as on Apache.
   - The audit log shows scheme and host for an absolute-form target, which

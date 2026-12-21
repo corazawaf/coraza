@@ -44,6 +44,8 @@ var _ = profile.RegisterProfile(profile.Profile{
 			t.Stages[0].Stage.Input.Method = "CONNECT"
 			return t
 		}(),
+		restpathFilenameTest("REQUEST_FILENAME does not skip a second scheme", "x:evil:/admin", nil, []int{862}),
+		restpathFilenameTest("REQUEST_URI does not skip a second scheme", "x:evil:/users/1", nil, []int{860}),
 	},
 	Rules: "SecRuleEngine On\n" +
 		"SecRule REQUEST_FILENAME \"@restpath /users/{id}\" \"id:853,phase:1,pass,nolog\"\n" +

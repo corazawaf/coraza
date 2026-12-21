@@ -25,6 +25,10 @@ func TestProcessURIOpaqueAndEmptyPath(t *testing.T) {
 		// Go's url.ParseRequestURI rejects this one: it is not parsed.
 		{"connect authority form", http.MethodConnect, "127.0.0.1:443", "127.0.0.1:443", "", "", "0"},
 		{"connect to an invalid authority", http.MethodConnect, "a b:443", "a b:443", "", "", "1"},
+		// Go accepts http://, http://: and http://@, but they name no host.
+		{"connect without a target", http.MethodConnect, "", "", "", "", "1"},
+		{"connect to a port without a host", http.MethodConnect, ":", ":", "", "", "1"},
+		{"connect to userinfo without a host", http.MethodConnect, "@", "@", "", "", "1"},
 		{"connect with a query", http.MethodConnect, "shop.example:443?x=1", "/?x=1", "/", "/", "0"},
 		// Go's net/http routes it as http://shop.example:443/admin?x=1.
 		{"connect with a path", http.MethodConnect, "shop.example:443/admin?x=1", "/admin?x=1", "/admin", "admin", "0"},
