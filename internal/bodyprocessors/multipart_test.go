@@ -571,31 +571,71 @@ func TestMultipartFilenameStar(t *testing.T) {
 			wantIsFile:      true,
 		},
 		{
-			// Without the fix, a non-utf-8 filename* with no plain filename
-			// fallback wasn't recognized as a file at all.
-			name:         "filename* alone under a non-utf-8 charset is still recognized as a file",
-			fields:       `filename*=iso-8859-1''shell.php`,
-			wantFilename: "shell.php",
-			wantExtended: true,
-			wantCharset:  "iso-8859-1",
-			wantIsFile:   true,
+			// Only a plain "filename" makes a file: PHP and python-multipart
+			// ignore "filename*" and read this part as a field. The name is
+			// still exposed, and the ambiguity is a strict error.
+			name:            "filename* alone is a field and a strict error",
+			fields:          `filename*=iso-8859-1''shell.php`,
+			wantFilename:    "shell.php",
+			wantExtended:    true,
+			wantCharset:     "iso-8859-1",
+			wantStrictError: true,
 		},
 		{
-			name:         "language segment is captured",
-			fields:       `filename*=UTF-8'en'shell.php`,
-			wantFilename: "shell.php",
-			wantExtended: true,
-			wantCharset:  "UTF-8",
-			wantLanguage: "en",
-			wantIsFile:   true,
+			name:            "filename* beside an empty plain filename is a field and a strict error",
+			fields:          `filename=""; filename*=UTF-8''shell.php`,
+			wantFilename:    "shell.php",
+			wantExtended:    true,
+			wantCharset:     "UTF-8",
+			wantStrictError: true,
 		},
 		{
-			name:         "percent-encoded value is decoded",
-			fields:       `filename*=UTF-8''na%C3%AFve.txt`,
-			wantFilename: "naïve.txt",
-			wantExtended: true,
-			wantCharset:  "UTF-8",
-			wantIsFile:   true,
+			// Bytes the charset label does not allow are read differently by
+			// other decoders, so they raise MULTIPART_STRICT_ERROR.
+			name:            "byte 0x80 or above under us-ascii is a strict error",
+			fields:          `filename="a.txt"; filename*=us-ascii''a%E9.txt`,
+			wantFilename:    "a\xe9.txt",
+			wantAltFilename: "a.txt",
+			wantExtended:    true,
+			wantCharset:     "us-ascii",
+			wantIsFile:      true,
+			wantStrictError: true,
+		},
+		{
+			name:            "C1 control under iso-8859-1 is a strict error",
+			fields:          `filename="a.txt"; filename*=iso-8859-1''a%80.txt`,
+			wantFilename:    "a\x80.txt",
+			wantAltFilename: "a.txt",
+			wantExtended:    true,
+			wantCharset:     "iso-8859-1",
+			wantIsFile:      true,
+			wantStrictError: true,
+		},
+		{
+			name:            "Latin-1 letter under iso-8859-1 is not flagged",
+			fields:          `filename="a.txt"; filename*=iso-8859-1''a%E9.txt`,
+			wantFilename:    "a\xe9.txt",
+			wantAltFilename: "a.txt",
+			wantExtended:    true,
+			wantCharset:     "iso-8859-1",
+			wantIsFile:      true,
+		},
+		{
+			name:            "language segment is captured",
+			fields:          `filename*=UTF-8'en'shell.php`,
+			wantFilename:    "shell.php",
+			wantExtended:    true,
+			wantCharset:     "UTF-8",
+			wantLanguage:    "en",
+			wantStrictError: true,
+		},
+		{
+			name:            "percent-encoded value is decoded",
+			fields:          `filename*=UTF-8''na%C3%AFve.txt`,
+			wantFilename:    "naïve.txt",
+			wantExtended:    true,
+			wantCharset:     "UTF-8",
+			wantStrictError: true,
 		},
 		{
 			name:            "malformed filename* falls back to no filename but is still flagged",
@@ -613,11 +653,11 @@ func TestMultipartFilenameStar(t *testing.T) {
 			// An empty charset is accepted and exposed as-is rather than
 			// rejected: Coraza does not decide which charsets are legitimate,
 			// it hands the declared value to the rule writer.
-			name:         "empty charset is exposed rather than rejected",
-			fields:       `filename*=''shell.php`,
-			wantFilename: "shell.php",
-			wantExtended: true,
-			wantIsFile:   true,
+			name:            "empty charset is exposed rather than rejected",
+			fields:          `filename*=''shell.php`,
+			wantFilename:    "shell.php",
+			wantExtended:    true,
+			wantStrictError: true,
 		},
 		{
 			name:            "a Content-Disposition that cannot be parsed at all is flagged",
@@ -683,8 +723,9 @@ func TestMultipartFilenameStar(t *testing.T) {
 			// charset, breaking anchored rules while the backend resolves a
 			// clean "shell.php".
 			name:               "a quoted filename* value is unwrapped like a backend would, but flagged",
-			fields:             `filename*="UTF-8''shell.php"`,
+			fields:             `filename="a.txt"; filename*="UTF-8''shell.php"`,
 			wantFilename:       "shell.php",
+			wantAltFilename:    "a.txt",
 			wantExtended:       true,
 			wantCharset:        "UTF-8",
 			wantIsFile:         true,
@@ -692,16 +733,17 @@ func TestMultipartFilenameStar(t *testing.T) {
 			wantInvalidQuoting: true,
 		},
 		{
-			// M4tteoP's review: filename*=utf-8'' decodes to the empty string,
-			// which must not misclassify the part as a field -- PHP, Go
-			// mime/multipart, python-multipart and formidable all still resolve
-			// it as a file, reading the plain "filename" instead.
-			name:         "an empty filename* still recognizes the part as a file",
-			fields:       `filename="shell.php"; filename*=utf-8''`,
-			wantFilename: "shell.php",
-			wantExtended: true,
-			wantCharset:  "utf-8",
-			wantIsFile:   true,
+			// filename*=utf-8'' decodes to the empty string. PHP,
+			// python-multipart and formidable read the plain "filename" and
+			// store a file; Go's ReadForm reads a field. The part stays a file
+			// and the disagreement is a strict error (S001 decision 3).
+			name:            "an empty filename* keeps the part a file and is a strict error",
+			fields:          `filename="shell.php"; filename*=utf-8''`,
+			wantFilename:    "shell.php",
+			wantExtended:    true,
+			wantCharset:     "utf-8",
+			wantIsFile:      true,
+			wantStrictError: true,
 		},
 		{
 			// M4tteoP's review: mime.ParseMediaType partially handles a single

@@ -192,13 +192,15 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		filename := fields.filename
 		if filename == "" {
 			// An extended "filename*" that decodes to the empty string (e.g.
-			// filename*=utf-8'') would otherwise misclassify the part as a
-			// field even though a non-empty plain "filename" is present --
-			// PHP, Go mime/multipart, python-multipart and formidable all
-			// still resolve it as a file. See GHSA-3wr7-993q-jrff review.
+			// filename*=utf-8'') next to a non-empty plain "filename" keeps the
+			// part a file: PHP, python-multipart and formidable read the plain
+			// "filename". Go's ReadForm reads a field (see alsoField), and the
+			// part raises MULTIPART_STRICT_ERROR (see originFileName).
 			filename = fields.altFilename
 		}
-		if filename != "" {
+		// A part without a non-empty plain "filename" is a field (S001
+		// decision 1), whatever "filename*" says; see notFile.
+		if filename != "" && !fields.notFile {
 			// SecUploadFileLimit bounds the temp files: without it, a flood of
 			// tiny file parts creates one temp file each. Past the limit the
 			// part is still parsed and its name and size recorded, as in
@@ -217,7 +219,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			var size int64
 			var asField bytes.Buffer
 			var src io.Reader = p
-			if fields.readAsFieldByGo {
+			if fields.alsoField {
 				src = io.TeeReader(p, &asField)
 			}
 			seenUnexpectedEOF := false
@@ -270,7 +272,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				size = sz
 			}
 			totalSize += size
-			if fields.readAsFieldByGo {
+			if fields.alsoField {
 				// The copy Go reads as a field is an argument too, so it counts
 				// against SecArgumentsLimit like any other field.
 				addCountedField(p.FormName(), asField.String(), quotedPrintable)
@@ -558,14 +560,20 @@ type filenameFields struct {
 	// found, independent of whether charset/language themselves are empty
 	// (language is optional and legitimately blank even when present).
 	hasExtended bool
-	// readAsFieldByGo reports that Go's mime/multipart treats this part as a
-	// field while the part is a file here (see originFileName), so its content
-	// is also exposed in ARGS_POST.
-	readAsFieldByGo bool
+	// alsoField reports that some backends read this part as a field while
+	// it is a file here (see originFileName), so its content is also exposed
+	// in ARGS_POST.
+	alsoField bool
+	// notFile reports that the part names a file only through "filename*"
+	// (or an RFC 2231 continuation of it), with no non-empty plain
+	// "filename". PHP and python-multipart ignore "filename*" and read such a
+	// part as a field, so it is a field here too, and malformed is set.
+	notFile bool
 	// malformed reports that a Content-Disposition header was present but
 	// could not be parsed, or carried a "filename*" that did not match the
 	// RFC 5987 "charset'[language]'value" shape at all, or held an RFC 2047
-	// encoded-word. The part is still
+	// encoded-word, or named a file only through "filename*" (see notFile).
+	// The part is still
 	// processed with whatever plain "filename" could be recovered; the flag
 	// exists so the caller can raise MULTIPART_STRICT_ERROR rather than
 	// dropping the discrepancy silently.
@@ -669,6 +677,7 @@ func originFileName(p *multipart.Part) filenameFields {
 			// still disagree with a backend that does. See GHSA-3wr7-993q-jrff
 			// review.
 			f.malformed = true
+			f.notFile = !hasPlainFilename(cd)
 			if rawPlain, pok := findParam(cd, "filename"); pok {
 				if unquoted, wasQuoted := unquoteIfQuoted(rawPlain); wasQuoted {
 					rawPlain = unquoted
@@ -676,6 +685,12 @@ func originFileName(p *multipart.Part) filenameFields {
 				f.filename = rawPlain
 				if plainFilename != "" && plainFilename != rawPlain {
 					f.altFilename = plainFilename
+				}
+				// Go replaces the plain "filename" with the continuation's
+				// value; when that is empty (decoded to "", or a charset Go
+				// cannot decode) Go reads a field, so expose it in both.
+				if rawPlain != "" && plainFilename == "" {
+					f.alsoField = true
 				}
 			}
 		}
@@ -705,6 +720,7 @@ func originFileName(p *multipart.Part) filenameFields {
 	parts := strings.SplitN(raw, "'", 3)
 	if len(parts) != 3 {
 		f.malformed = true
+		f.notFile = !hasPlainFilename(cd)
 		return f
 	}
 	filename, invalidEscape := percentDecodeLenient(parts[2])
@@ -725,23 +741,26 @@ func originFileName(p *multipart.Part) filenameFields {
 			f.altFilename = rawPlain
 		}
 	}
-	// Go's mime.ParseMediaType only uses a "filename*" whose charset is
-	// utf-8 or us-ascii. Without a plain "filename" the part is then a field
-	// for Go's reader but a file here, and a decoded empty "filename*" next
-	// to a plain "filename" makes it a field for Go (the empty value replaces
-	// the plain one) while it is a file here. The two readings put the body in
-	// different places (FILES against ARGS_POST), so the content of the part is
-	// exposed in both.
+	// Without a non-empty plain "filename" the part is a field to PHP and
+	// python-multipart, which ignore "filename*", and a file to Go and
+	// Werkzeug, which honour it. Only a plain "filename" makes a file, so
+	// the part is a field here, and the ambiguity raises
+	// MULTIPART_STRICT_ERROR (seclang-spec S001 decisions 1 and 3).
+	if !hasPlainFilename(cd) {
+		f.notFile = true
+		f.malformed = true
+	}
+	// A decoded empty "filename*" next to a plain "filename" makes the part a
+	// field for Go (the empty value replaces the plain one) while it is a file
+	// here, so its content is exposed in both FILES and ARGS_POST.
 	if isGoExtendedCharset(f.charset) && filename == "" && f.altFilename != "" {
-		f.readAsFieldByGo = true
+		f.alsoField = true
 	}
-	if !isGoExtendedCharset(f.charset) && filename != "" && !hasPlainFilename(cd) {
-		f.readAsFieldByGo = true
-	}
-	// Go drops a "filename*" whose escapes do not decode, so without a plain
-	// "filename" the part is a field for Go there too.
-	if isGoExtendedCharset(f.charset) && invalidEscape && !hasPlainFilename(cd) {
-		f.readAsFieldByGo = true
+	// Backends disagree on an empty decoded "filename*" next to a plain
+	// "filename", whatever the charset, so it is a strict error (seclang-spec
+	// S001 decision 3).
+	if filename == "" && f.altFilename != "" {
+		f.malformed = true
 	}
 	// An unresolvable "%" escape leaves the raw bytes in place (see
 	// percentDecodeLenient) rather than falling back to a decoy plain
@@ -752,7 +771,35 @@ func originFileName(p *multipart.Part) filenameFields {
 	if invalidEscape {
 		f.malformed = true
 	}
+	// The value is not converted to its charset, but bytes that the label
+	// does not allow are flagged: any byte 0x80 or above under us-ascii, and a
+	// C1 control (0x80-0x9F) under iso-8859-1, which decoders reject or read
+	// as windows-1252, so the backend stores another file name.
+	if hasBytesOutsideCharset(f.charset, filename) {
+		f.malformed = true
+	}
 	return f
+}
+
+// hasBytesOutsideCharset reports a decoded filename* byte that its charset
+// label does not allow: 0x80 or above under us-ascii, 0x80-0x9F under
+// iso-8859-1. Other labels are left to the charset allow-list.
+func hasBytesOutsideCharset(charset, value string) bool {
+	var lo, hi byte
+	switch strings.ToLower(charset) {
+	case "us-ascii":
+		lo, hi = 0x80, 0xFF
+	case "iso-8859-1":
+		lo, hi = 0x80, 0x9F
+	default:
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] >= lo && value[i] <= hi {
+			return true
+		}
+	}
+	return false
 }
 
 // hasEncodedWord reports whether s may hold an RFC 2047 encoded-word: "=?"

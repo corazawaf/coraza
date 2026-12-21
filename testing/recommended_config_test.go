@@ -20,12 +20,12 @@ func TestRecommendedConfigFilenameCharset(t *testing.T) {
 		wantDeny bool
 	}{
 		{"plain filename", `filename="shell.txt"`, false},
-		{"utf-8", `filename*=utf-8''shell.txt`, false},
-		{"upper case iso-8859-1", `filename*=ISO-8859-1''shell.txt`, false},
-		{"us-ascii", `filename*=us-ascii''shell.txt`, false},
-		{"ibm037", `filename*=ibm037''%a2%88%85%93%93%4b%97%88%97`, true},
-		{"utf-16be", `filename*=utf-16be''%00%73%00%68%00%65%00%6c%00%6c`, true},
-		{"empty charset", `filename*=''shell.txt`, true},
+		{"utf-8", `filename="shell.txt"; filename*=utf-8''shell.txt`, false},
+		{"upper case iso-8859-1", `filename="shell.txt"; filename*=ISO-8859-1''shell.txt`, false},
+		{"us-ascii", `filename="shell.txt"; filename*=us-ascii''shell.txt`, false},
+		{"ibm037", `filename="shell.txt"; filename*=ibm037''%a2%88%85%93%93%4b%97%88%97`, true},
+		{"utf-16be", `filename="shell.txt"; filename*=utf-16be''%00%73%00%68%00%65%00%6c%00%6c`, true},
+		{"empty charset", `filename="shell.txt"; filename*=''shell.txt`, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

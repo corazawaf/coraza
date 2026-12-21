@@ -188,6 +188,12 @@ SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
 # MULTIPART_FILE_LIMIT_EXCEEDED is set when the body has more file parts than
 # SecUploadFileLimit allows.
 #
+# A part that names a file only through "filename*", with no non-empty plain
+# "filename", also sets MULTIPART_STRICT_ERROR: PHP and python-multipart read
+# it as a form field and Go as a file upload. Coraza reads it as a field, so
+# FILES rules do not see it: in front of a backend that stores it as a file,
+# this rule is what stops it. Browsers always send a plain "filename".
+#
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400, \
     msg:'Multipart request body failed strict validation.', \

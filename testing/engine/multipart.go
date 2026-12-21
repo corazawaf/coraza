@@ -492,7 +492,7 @@ file content
 							},
 							Data: `
 ----0000
-Content-Disposition: form-data; name="upload"; filename*="UTF-8''shell.php"
+Content-Disposition: form-data; name="upload"; filename="upload.txt"; filename*="UTF-8''shell.php"
 
 <?php system($_GET['c']); ?>
 ----0000--
