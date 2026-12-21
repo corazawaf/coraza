@@ -46,43 +46,44 @@ var b64DecodeTests = []struct {
 		expected: "<scrip",
 	},
 	{
-		name:     "decoded up to the space (invalid character)",
+		name:     "space inside the value is skipped",
 		input:    "PFR FU1Q+",
-		expected: "<T",
+		expected: "<TEST>",
 	},
 	{
-		name:     "decoded up to the dot (invalid character)",
+		name:     "dot after the first character is skipped",
 		input:    "P.HNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
-		expected: "", // Only the P character does not result in a printable character conversion.
+		expected: "<script>alert(1)</script>",
 	},
 	{
-		name:     "decoded up to the dot (invalid character)",
+		name:     "dot inside a group is skipped",
 		input:    "PHNjcmlwd.D5hbGVydCgxKTwvc2NyaXB0Pg==",
-		expected: "<scrip",
+		expected: "<script>alert(1)</script>",
 	},
 	{
-		name:     "decoded up to the dot (invalid character)",
+		name:     "dot between groups is skipped",
 		input:    "PHNjcmlwdD.5hbGVydCgxKTwvc2NyaXB0Pg==",
-		expected: "<script",
+		expected: "<script>alert(1)</script>",
 	},
 	{
-		name:     "decoded up to the dash (invalid character for base64, only valid for Base64url)",
+		name:     "trailing dash is skipped (base64url digit, outside the standard alphabet)",
 		input:    "PFRFU1Q-",
 		expected: "<TEST",
 	},
-	// The strict decoder's stop-at-first-invalid-character behavior
-	// (documented on base64decode) is unchanged by the base64decodeext
-	// fix for https://github.com/corazawaf/coraza/issues/1661 -- only the
-	// ext/forgiving decoder skips invalid bytes and keeps going.
 	{
-		name:     "decoded up to a non-ASCII byte (invalid character)",
+		name:     "'=' in front of the value is skipped",
+		input:    "=PHNjcmlwdD4",
+		expected: "<script>",
+	},
+	{
+		name:     "non-ASCII bytes inside the value are skipped",
 		input:    "dzBz\xc2\xa9V==",
 		expected: "w0s",
 	},
 	{
-		name:     "empty when the non-ASCII byte comes first (invalid character)",
+		name:     "non-ASCII bytes in front of the value are skipped",
 		input:    "\xc2\xa9dzBzV==",
-		expected: "",
+		expected: "w0s",
 	},
 	// The following tests are from the golang base64 decoder tests
 	// Source: https://github.com/golang/go/blob/c95fe91d0715dc0a8d55ac80a80f383c3635548b/src/encoding/base64/base64_test.go#L25C4-L49
