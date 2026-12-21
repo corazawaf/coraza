@@ -1511,11 +1511,14 @@ func directiveSecDebugLogLevel(options *DirectiveOptions) error {
 }
 
 // Description: Updates the target (variable) list of the specified rule(s).
-// Syntax: SecRuleUpdateTargetById ID TARGET1[|TARGET2|TARGET3]
+// Syntax: SecRuleUpdateTargetById ID|RANGE [ID|RANGE ...] TARGET1[|TARGET2|TARGET3]
 // ---
 // This directive will append variables to the specified rule with the targets provided in the second parameter.
 // The rule ID can be single IDs or ranges of IDs. The targets are separated by a pipe character.
-// An ID or range that matches no rule is skipped with a warning, after its targets are checked.
+// It applies only to rules already loaded, so place it after the rules it updates
+// (for example after `Include crs/*.conf`). An ID or range that matches no loaded
+// rule is skipped after its targets are checked, and the only notice is a warning
+// in the debug log.
 // ModSecurity's replacement-target form, with a second target argument, is rejected.
 //
 // Example:
@@ -1695,7 +1698,7 @@ func hasDisruptiveActions(actions []ruleAction) bool {
 }
 
 // Description: Updates the action list of the specified rule(s).
-// Syntax: SecRuleUpdateActionById ID ACTIONLIST
+// Syntax: SecRuleUpdateActionById ID|RANGE [ID|RANGE ...] ACTIONLIST
 // ---
 // This directive will overwrite the action list of the specified rule with the actions provided in the second parameter.
 // It has two limitations: it cannot be used to change the ID or phase of a rule.
@@ -1706,7 +1709,10 @@ func hasDisruptiveActions(actions []ruleAction) bool {
 // SecRuleUpdateActionById 12345 "deny,status:403"
 // ```
 // The rule ID can be single IDs or ranges of IDs.
-// An ID or range that matches no rule is skipped with a warning, after its actions are checked.
+// It applies only to rules already loaded, so place it after the rules it updates
+// (for example after `Include crs/*.conf`). An ID or range that matches no loaded
+// rule is skipped after its actions are checked, and the only notice is a warning
+// in the debug log.
 func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	if len(options.Opts) == 0 {
 		return errEmptyOptions
