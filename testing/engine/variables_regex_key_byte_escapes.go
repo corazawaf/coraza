@@ -34,6 +34,16 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			}}},
 		},
+		{
+			Title: "regex variable keys and negations match vertical tab with \\s",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{URI: "/?a%0bb=x"},
+				Output: profile.ExpectedOutput{
+					TriggeredRules:    []int{11},
+					NonTriggeredRules: []int{12},
+				},
+			}}},
+		},
 	},
 	Rules: `
 SecRule ARGS_NAMES "@rx [\x80-\xff]" "id:1,phase:1,log"
@@ -47,5 +57,7 @@ SecRule ARGS_NAMES "@rx ." "id:6,phase:1,log"
 SecRule ARGS:/^a$/ "@rx attack" "id:8,phase:1,log"
 SecRule ARGS|!ARGS:/[^a-z\x{c0}-\x{24f}]/ "@rx attack" "id:9,phase:1,log"
 SecRule ARGS:/[^a-z\x{c0}-\x{24f}]/ "@rx attack" "id:10,phase:1,log"
+SecRule ARGS:/^a\sb$/ "@rx x" "id:11,phase:1,log"
+SecRule ARGS|!ARGS:/^a\sb$/ "@rx x" "id:12,phase:1,log"
 `,
 })
