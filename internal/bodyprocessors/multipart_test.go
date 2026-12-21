@@ -682,6 +682,17 @@ func TestMultipartFilenameStar(t *testing.T) {
 			wantInvalidQuoting: true,
 		},
 		{
+			// Go keeps a backslash before a non-special character, while an
+			// RFC 9110 quoted-pair reader (Werkzeug) drops it
+			// and reads "shell.php". Both readings are kept, unflagged, since
+			// clients send Windows paths (C:\dev\a.txt) in filename.
+			name:            "a backslash in a quoted filename also keeps the quoted-pair reading",
+			fields:          `filename="shell.p\hp"`,
+			wantFilename:    `shell.p\hp`,
+			wantAltFilename: "shell.php",
+			wantIsFile:      true,
+		},
+		{
 			name:         "an apostrophe inside a quoted filename is not flagged",
 			fields:       `filename="it's.jpg"`,
 			wantFilename: "it's.jpg",

@@ -185,6 +185,16 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		if fields.altFilename != "" {
 			multipartFilenameCol.Add(partName, fields.altFilename)
 		}
+		// The quoted-pair reading of a filename with a backslash is added the
+		// same way, without a strict error: clients send Windows paths
+		// (C:\dev\a.txt) there, so the backslash alone is not an attack.
+		unescaped := fields.unescapedFilename
+		if unescaped == fields.filename || unescaped == fields.altFilename {
+			unescaped = ""
+		}
+		if unescaped != "" {
+			multipartFilenameCol.Add(partName, unescaped)
+		}
 		if fields.hasExtended {
 			multipartFilenameCharsetCol.Add(partName, fields.charset)
 			multipartFilenameLanguageCol.Add(partName, fields.language)
@@ -289,6 +299,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				// promoted to primary above -- not two distinct readings.)
 				filesCol.Add("", fields.altFilename)
 				fileSizesCol.Add(fields.altFilename, fmt.Sprintf("%d", size))
+			}
+			if unescaped != "" {
+				filesCol.Add("", unescaped)
+				fileSizesCol.Add(unescaped, fmt.Sprintf("%d", size))
 			}
 			filesNamesCol.Add("", p.FormName())
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
@@ -555,8 +569,13 @@ type filenameFields struct {
 	// parser, so both are surfaced (see originFileName) rather than the
 	// engine silently discarding one. Empty when there is only one reading.
 	altFilename string
-	charset     string
-	language    string
+	// unescapedFilename is the quoted plain "filename" read with RFC 9110
+	// quoted-pair rules, where a backslash escapes any character: Go keeps
+	// the backslash in "shell.p\hp", Werkzeug reads
+	// "shell.php". Empty when the value has no such backslash.
+	unescapedFilename string
+	charset           string
+	language          string
 	// hasExtended reports whether a well-formed "filename*" parameter was
 	// found, independent of whether charset/language themselves are empty
 	// (language is optional and legitimately blank even when present).
@@ -654,7 +673,8 @@ func originFileName(p *multipart.Part) filenameFields {
 	}
 	// Regex-based backends only see a filename written as "; filename=...";
 	// flag any other spelling next to a filename instead of trusting the stdlib.
-	if _, ok := findParam(cd, "filename"); ok && hasLooseParamSpacing(cd) {
+	rawFilename, hasFilename := findParam(cd, "filename")
+	if hasFilename && hasLooseParamSpacing(cd) {
 		f.malformed = true
 	}
 	// Go skips white space after the '=' of name, but other parsers keep it
@@ -673,6 +693,7 @@ func originFileName(p *multipart.Part) filenameFields {
 			f.invalidQuoting = true
 		}
 	}
+	f.unescapedFilename = unquotePairs(rawFilename)
 	plainFilename := dispositionParams["filename"]
 	f.filename = plainFilename
 
@@ -850,6 +871,26 @@ func unquoteIfQuoted(s string) (unquoted string, ok bool) {
 		buf.WriteByte(inner[i])
 	}
 	return buf.String(), true
+}
+
+// unquotePairs returns the quoted-string s with every quoted-pair resolved,
+// as RFC 9110 reads it: a backslash escapes the character after it, whatever
+// it is. It returns "" when s is not quoted or holds no backslash, since the
+// reading is then the same as Go's.
+func unquotePairs(s string) string {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' || !strings.Contains(s, `\`) {
+		return ""
+	}
+	inner := s[1 : len(s)-1]
+	var buf strings.Builder
+	buf.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			i++
+		}
+		buf.WriteByte(inner[i])
+	}
+	return buf.String()
 }
 
 // findFilenameStar scans a Content-Disposition-style parameter list for a
