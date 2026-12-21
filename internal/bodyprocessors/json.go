@@ -112,9 +112,13 @@ func (js *jsonBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Tra
 // API payloads -- while stopping the amplification well before it matters.
 const flattenBytesFactor = 8
 
-// flattenBytesFloor keeps small bodies unaffected, where a few long keys can
-// legitimately outweigh the input.
-const flattenBytesFloor = 4096
+// flattenBytesFloor keeps small bodies unaffected, where the keys legitimately
+// outweigh the input: a list of short values repeats its key for every
+// element, so {"selected_product_ids":[1,...,150]} is 518 bytes and flattens
+// to 4.6 KB, nine times its size. 64 KiB holds SecArgumentsLimit's default of
+// 1000 entries at 64 bytes each, and bounds what a body under 8 KiB can retain
+// in absolute terms.
+const flattenBytesFloor = 64 << 10
 
 // flattenBytesPerEntry is the path length allowed per entry when capping, in
 // absolute terms, how far the flattened form may outgrow the body.
