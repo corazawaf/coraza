@@ -42,9 +42,13 @@ var _ = profile.RegisterProfile(profile.Profile{
 								10,
 								12,
 								16,
+								18,
 								40,
 								60,
 								61,
+								170,
+								171,
+								181,
 							},
 						},
 					},
@@ -86,8 +90,9 @@ var _ = profile.RegisterProfile(profile.Profile{
 	SecRule ARGS:t2 "@rx bbb" "id:12,phase:1,log"
 	SecRuleUpdateTargetById 11-13 "!ARGS:t2"
 
-	# ARGS:t2 is removed by SecRuleUpdateTargetById, rule 16 (in range) should not be triggered
+	# ARGS:t2 is removed by SecRuleUpdateTargetById, rules 16 and 18 (ids after a range) should not be triggered
 	SecRule ARGS:t2 "@rx bbb" "id:16,phase:1,log"
+	SecRule ARGS:t2 "@rx bbb" "id:18,phase:1,log"
 	SecRuleUpdateTargetById 13-15 16 18 "!ARGS:t2"
 	
 	# ARGS:t1 is removed by SecRuleUpdateTargetById, but REQUEST_COOKIES should still trigger rule 20
@@ -132,6 +137,15 @@ var _ = profile.RegisterProfile(profile.Profile{
 	# The tag may also be wrapped in single quotes: ARGS:t1 is added, rule 90 should be triggered
 	SecRule REQUEST_BODY "@rx aaa" "id:90,phase:1,log,tag:tag-3"
 	SecRuleUpdateTargetByTag 'tag-3' "ARGS:t1"
+
+	# ARGS:t2 is removed from both rules: a one-id range followed by another id, rules 170 and 171 should not be triggered
+	SecRule ARGS:t2 "@rx bbb" "id:170,phase:1,log"
+	SecRule ARGS:t2 "@rx bbb" "id:171,phase:1,log"
+	SecRuleUpdateTargetById 170-170 171 "!ARGS:t2"
+
+	# ARGS:t2 is removed from rule 181: the missing first id (180) is skipped, rule 181 should not be triggered
+	SecRule ARGS:t2 "@rx bbb" "id:181,phase:1,log"
+	SecRuleUpdateTargetById 180 181 "!ARGS:t2"
 
 	`,
 })

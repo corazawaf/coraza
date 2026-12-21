@@ -4,11 +4,12 @@
 package seclang
 
 import (
+	"bytes"
 	"os"
-	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/corazawaf/coraza/v3/debuglog"
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
 	"github.com/corazawaf/coraza/v3/internal/environment"
 	"github.com/corazawaf/coraza/v3/types"
@@ -199,6 +200,48 @@ func TestSecRuleUpdateActionByID(t *testing.T) {
 
 }
 
+// Not a profile: the warning is logged at load, and a profile's LogContains reads only matched rules' error logs.
+func TestSecRuleUpdateByIDSkipsMissingID(t *testing.T) {
+	// Only rule 1 exists. A missing id, or a range that matches no rule, is skipped with a warning,
+	// wherever it is in the list, and the other ids are still looked up.
+	tests := []struct {
+		ids      string
+		warnings []string
+	}{
+		{"1 2 3", []string{`rule_id=2`, `rule_id=3`}},
+		{"5-9 1", []string{`rule_range="5-9"`}},
+		// a range that matches a rule is applied as before, without a warning
+		{"1-4", nil},
+	}
+	for directive, arg := range map[string]string{
+		"SecRuleUpdateActionById": `"pass"`,
+		"SecRuleUpdateTargetById": `"!ARGS:a"`,
+	} {
+		for _, tt := range tests {
+			t.Run(directive+" "+tt.ids, func(t *testing.T) {
+				logsBuf := &bytes.Buffer{}
+				waf := corazawaf.NewWAF()
+				waf.Logger = debuglog.Default().WithLevel(debuglog.LevelWarn).WithOutput(logsBuf)
+				p := NewParser(waf)
+				if err := p.FromString(`SecRule ARGS "@rx a" "id:1,phase:1,deny"`); err != nil {
+					t.Fatal(err)
+				}
+				if err := p.FromString(directive + " " + tt.ids + " " + arg); err != nil {
+					t.Fatalf("expected the missing ids to be skipped, got %v", err)
+				}
+				for _, w := range tt.warnings {
+					if !strings.Contains(logsBuf.String(), w) {
+						t.Errorf("expected a warning for %s, got %q", w, logsBuf.String())
+					}
+				}
+				if tt.warnings == nil && strings.Contains(logsBuf.String(), "not found") {
+					t.Errorf("expected no warning, got %q", logsBuf.String())
+				}
+			})
+		}
+	}
+}
+
 func TestSecRuleUpdateTargetByID(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	rule, err := ParseRule(RuleOptions{
@@ -222,6 +265,48 @@ func TestSecRuleUpdateTargetByID(t *testing.T) {
 		t.Error(err)
 	}
 
+	// ModSecurity's replacement-target form is rejected at load with a plain error, quoted or not,
+	// and so is a target list without its closing quote.
+	for opts, want := range map[string]string{
+		`181 "REQUEST_COOKIES" "ARGS"`: "replacement-target form",
+		`181 REQUEST_COOKIES ARGS`:     "replacement-target form",
+		`181 "ARGS:foo bar`:            "invalid target list",
+	} {
+		t.Run(opts, func(t *testing.T) {
+			err := directiveSecRuleUpdateTargetByID(&DirectiveOptions{WAF: waf, Opts: opts})
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("expected an error containing %q, got %v", want, err)
+			}
+		})
+	}
+	if err := directiveSecRuleUpdateTargetByID(&DirectiveOptions{WAF: waf, Opts: `181 "ARGS:foo bar"`}); err != nil {
+		t.Errorf("expected a closed target list with a blank to load, got %v", err)
+	}
+
+	// A target added through a plain id, a one-id range, a wider range, or several of them
+	// matching the same rule, is added once: one matching argument gives one matched value.
+	for _, ids := range []string{"182", "182-182", "180-189", "182 180-189", "180-189 182", "182 182", "180-189 181-185"} {
+		t.Run("adds ARGS:c once through "+ids, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			if err := NewParser(waf).FromString(`
+				SecRule ARGS:a "@rx x" "id:182,phase:1,pass,log"
+				SecRuleUpdateTargetById ` + ids + ` "ARGS:c"
+			`); err != nil {
+				t.Fatal(err)
+			}
+			tx := waf.NewTransaction()
+			defer tx.Close()
+			tx.AddGetRequestArgument("c", "x")
+			tx.ProcessRequestHeaders()
+			mrs := tx.MatchedRules()
+			if len(mrs) != 1 {
+				t.Fatalf("expected rule 182 to match once, got %d matched rules", len(mrs))
+			}
+			if n := len(mrs[0].MatchedDatas()); n != 1 {
+				t.Errorf("expected one matched value for ARGS:c, got %d", n)
+			}
+		})
+	}
 }
 
 func TestInvalidBooleanForDirectives(t *testing.T) {
@@ -389,6 +474,20 @@ func TestDirectives(t *testing.T) {
 			{"-1 \"status:403\"", expectErrorOnDirective},
 			{"1 2 3-4 \"status:403\"", expectNoErrorOnDirective},
 			{"1 2 3-4 \"status:403,nolog\"", expectNoErrorOnDirective},
+			// rule 1 does not exist: the id is skipped, but the action list is still checked
+			{"1 \"not_a_real_action\"", expectErrorOnDirective},
+			{"1 \"status:abc\"", expectErrorOnDirective},
+			{"1-1 \"not_a_real_action\"", expectErrorOnDirective},
+			// no rule is in range 3-4: the range is skipped, but the action list is still checked
+			{"3-4 \"status:403\"", expectNoErrorOnDirective},
+			{"3-4 \"status:abc\"", expectErrorOnDirective},
+			// a malformed token after a skipped id still fails
+			{"1 abc \"status:403\"", expectErrorOnDirective},
+			{"1 5-3 \"status:403\"", expectErrorOnDirective},
+			{"1 -5 \"status:403\"", expectErrorOnDirective},
+			// the id of a rule cannot be updated
+			{"1 2 \"id:3\"", expectErrorOnDirective},
+			{"1-2 \"nolog,id:3\"", expectErrorOnDirective},
 		},
 		"SecRuleUpdateTargetById": {
 			{"", expectErrorOnDirective},
@@ -407,6 +506,22 @@ func TestDirectives(t *testing.T) {
 			{"1 \"ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"7-7 \"ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"1 2 \"ARGS:wp_post\"", expectNoErrorOnDirective},
+			// rule 1 does not exist: the id is skipped, but the target list is still checked
+			{"1 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
+			{"1 \"ARGS:/(/\"", expectErrorOnDirective},
+			{"1-1 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
+			// no rule is in range 3-4: the range is skipped, but the target list is still checked
+			{"3-4 \"ARGS:wp_post\"", expectNoErrorOnDirective},
+			{"3-4 \"NOT_A_VARIABLE\"", expectErrorOnDirective},
+			{"1 'ARGS:wp_post'", expectNoErrorOnDirective},
+			// a quoted target list is one argument, blanks inside it included; a second target argument is rejected
+			{"1 \"ARGS:wp_post|REQUEST_HEADERS:/user agent/\"", expectNoErrorOnDirective},
+			{"1002 \"REQUEST_COOKIES\" \"ARGS\"", expectErrorOnDirective},
+			// a target list without its closing quote fails, for a missing id and for a range that matches no rule
+			{"1 \"ARGS:foo bar\"", expectNoErrorOnDirective},
+			{"1 \"ARGS:foo bar", expectErrorOnDirective},
+			{"1 \"ARGS:foo", expectErrorOnDirective},
+			{"3-4 \"ARGS:foo bar", expectErrorOnDirective},
 			{"1 2 3-4 \"ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"1 \"REQUEST_BODY|ARGS:wp_post\"", expectNoErrorOnDirective},
 			{"1 2 3-4 \"ARGS:wp_post|RESPONSE_HEADERS\"", expectNoErrorOnDirective},
@@ -536,12 +651,7 @@ func TestDirectives(t *testing.T) {
 						}
 					} else {
 						if err != nil {
-							match, _ := regexp.MatchString(`rule "\d+" not found`, err.Error())
-							// Logical errors are not checked by this test, therefore this specific pattern is allowed here
-							if !match {
-								// Syntax errors are checked
-								t.Errorf("unexpected error: %s", err.Error())
-							}
+							t.Errorf("unexpected error: %s", err.Error())
 						}
 
 						if !tCase.check(waf) {
