@@ -748,16 +748,21 @@ func TestReadJSONLeavesOrdinaryPayloadsIntact(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
+		// want is the number of flattened arguments: every scalar, plus one
+		// entry for the length of each list.
+		want int
 	}{
 		{
 			name: "list of objects",
 			body: users.String(),
+			want: 200*4 + 1,
 		},
 		{
 			// Every element repeats the key, so this 918 byte body flattens
 			// to more than eight times its size.
 			name: "list of short numbers under one long key",
 			body: ids.String(),
+			want: 250 + 1,
 		},
 	}
 
@@ -769,6 +774,9 @@ func TestReadJSONLeavesOrdinaryPayloadsIntact(t *testing.T) {
 			}
 			if truncated {
 				t.Errorf("a %d byte API-shaped payload must not be truncated, got %d arguments", len(tt.body), len(res))
+			}
+			if len(res) != tt.want {
+				t.Errorf("expected all %d arguments, got %d", tt.want, len(res))
 			}
 		})
 	}
