@@ -2951,6 +2951,10 @@ func TestProcessURIRequestURIHasNoSchemeOrHost(t *testing.T) {
 		{"absolute form with port and user", "https://user:pw@example.com:8443/a?x=1", "/a?x=1"},
 		{"absolute form without a path", "http://example.com", "/"},
 		{"absolute form with a query and no path", "http://example.com?x=1", "/?x=1"},
+		{"absolute form without an authority", "http:/admin?x=1", "/admin?x=1"},
+		// Scheme and host are cut from the target as sent, then the rest is decoded:
+		// decoding first would end the host at the encoded slash in the userinfo.
+		{"absolute form with an encoded slash in the userinfo", "http://u%2Fx@example.com/p?y=%41", "/p?y=A"},
 		// url.ParseRequestURI rejects the control byte; the fallback cuts the same way.
 		{"absolute form with a control byte", "http://example.com/a\x00b?x=1", "/a\x00b?x=1"},
 	}
