@@ -485,6 +485,9 @@ func TestDirectives(t *testing.T) {
 			{"1 abc \"status:403\"", expectErrorOnDirective},
 			{"1 5-3 \"status:403\"", expectErrorOnDirective},
 			{"1 -5 \"status:403\"", expectErrorOnDirective},
+			// the id of a rule cannot be updated
+			{"1 2 \"id:3\"", expectErrorOnDirective},
+			{"1-2 \"nolog,id:3\"", expectErrorOnDirective},
 		},
 		"SecRuleUpdateTargetById": {
 			{"", expectErrorOnDirective},

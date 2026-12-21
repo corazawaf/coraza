@@ -1742,6 +1742,17 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	if len(idsOrRanges) < 1 || actions == "" {
 		return errors.New("syntax error: SecRuleUpdateActionById id \"ACTION1,ACTION2,...\"")
 	}
+	// The id of a rule cannot be updated: an id action would give every listed rule the
+	// same id. Reject it before any rule is changed.
+	listed, err := parseActions(options.WAF.Logger, strings.Trim(actions, "\""))
+	if err != nil {
+		return err
+	}
+	for _, a := range listed {
+		if a.Key == "id" {
+			return errors.New("SecRuleUpdateActionById: the id of a rule cannot be updated")
+		}
+	}
 	// A rule matched by several ids or ranges of the list is updated once.
 	updated := map[*corazawaf.Rule]bool{}
 	for _, idOrRange := range idsOrRanges {
