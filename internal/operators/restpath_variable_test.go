@@ -25,6 +25,9 @@ func TestRestPathEvaluateVariable(t *testing.T) {
 		{"filename keeps ?", "/users/{id}", variables.RequestFilename, "/users/1?x", true, "1?x"},
 		{"filename keeps ? before a literal", "/users/{id}/posts", variables.RequestFilename, "/users/1?x/posts", true, "1?x"},
 		{"uri ends at ?", "/users/{id}", variables.RequestURI, "/users/1?x=2", true, "1"},
+		// Not the decoded target (as after a transformation): already decoded, not decoded again.
+		{"transformed uri is not decoded again", "/users/{id}", variables.RequestURI, "/users/%41", true, "%41"},
+		{"raw target with a scheme and no authority", "/users/{id}", variables.RequestURIRaw, "http:/users/1", true, "1"},
 		{"no variable ends at ?", "/users/{id}", variables.RequestBasename, "/users/1?x", true, "1"},
 		{"filename still splits at /", "/users/{id}", variables.RequestFilename, "/users/1/x", true, "1"},
 		{"filename mismatch", "/users/{id}", variables.RequestFilename, "/other/1", false, ""},

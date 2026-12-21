@@ -55,7 +55,13 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 
 	var in *types.Interruption
 	tx.ProcessConnection(client, cport, server, sport)
-	tx.ProcessURI(requestURI(req.URL), req.Method, req.Proto)
+	uri := requestURI(req.URL)
+	if req.Method == http.MethodConnect && (req.URL.Host != "" || req.URL.User != nil) {
+		// Go reads a CONNECT target that does not start with "/" as "http://" + target,
+		// and String() writes its authority after "//": pass the target as received.
+		uri = strings.TrimPrefix(uri, "//")
+	}
+	tx.ProcessURI(uri, req.Method, req.Proto)
 	sawHostHeader := false
 	for k, vr := range req.Header {
 		isHost := strings.EqualFold(k, "Host")
