@@ -27,6 +27,7 @@ func TestMultipartEscapedBackslashIsFlagged(t *testing.T) {
 		{"backslash in a quoted name", ctPlain, `form-data; name="i\d"`, true},
 		{"backslash in a quoted filename", ctPlain, `form-data; name="id"; filename="C:\dev\a.txt"`, false},
 		{"content type", `multipart/form-data; boundary=X; x="\\"; y="; boundary=B; z="`, `form-data; name="comment"`, true},
+		{"braces in an unquoted name", ctPlain, `form-data; name={x}`, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

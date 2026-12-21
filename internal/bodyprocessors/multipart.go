@@ -14,6 +14,7 @@ import (
 	"mime/quotedprintable"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -584,11 +585,13 @@ type filenameFields struct {
 	// invalidQuoting reports the quoting problems found in a part's
 	// Content-Disposition: "filename*" wrapped in a quoted-string, which RFC
 	// 5987 does not permit for ext-value; a single quote outside a quoted
-	// value; a quoted value closed right after an escaped backslash; or a
-	// backslash inside a quoted "name". The value is still used (a quoted
+	// value; a quoted value closed right after an escaped backslash; a
+	// backslash inside a quoted "name"; or an unquoted "name", "filename" or
+	// "filename*" holding '{', '}' or '*'. The value is still used (a quoted
 	// "filename*" unwrapped, see originFileName) rather than dropped, but the
 	// flag lets the caller raise MULTIPART_INVALID_QUOTING/STRICT_ERROR for
-	// the discrepancy.
+	// the discrepancy. The same backslash in the Content-Type boundary is
+	// flagged by ProcessRequest itself.
 	invalidQuoting bool
 }
 
@@ -653,6 +656,22 @@ func originFileName(p *multipart.Part) filenameFields {
 	// flag any other spelling next to a filename instead of trusting the stdlib.
 	if _, ok := findParam(cd, "filename"); ok && hasLooseParamSpacing(cd) {
 		f.malformed = true
+	}
+	// Go skips white space after the '=' of name, but other parsers keep it
+	// in the name or miss the parameter, so the field has another name there.
+	if hasSpaceAfterNameEquals(cd) {
+		f.malformed = true
+	}
+	// Go accepts '{', '}' and '*' in an unquoted name, filename or filename*
+	// value, but Werkzeug drops a value with '{' or '}' (not RFC 9110 token
+	// characters, nor RFC 5987 attr-chars), so the part is a field or has
+	// another name there. '*' is hardening: Python's email package reads it as
+	// RFC 2231 syntax under policy.default and policy.HTTP, not under the
+	// default compat32. Browsers always quote the value.
+	for _, key := range []string{"name", "filename", "filename*"} {
+		if raw, ok := findParam(cd, key); ok && !strings.HasPrefix(raw, `"`) && strings.ContainsAny(raw, "{}*") {
+			f.invalidQuoting = true
+		}
 	}
 	plainFilename := dispositionParams["filename"]
 	f.filename = plainFilename
@@ -999,6 +1018,23 @@ func hasLooseParamSpacing(s string) bool {
 		return !loose
 	})
 	return loose
+}
+
+// hasSpaceAfterNameEquals reports white space right after the '=' of the
+// name parameter.
+func hasSpaceAfterNameEquals(s string) bool {
+	found := false
+	forEachParam(s, func(seg string) bool {
+		key, value, ok := strings.Cut(seg, "=")
+		// Go skips any Unicode white space around the name and after the
+		// '=' (unicode.IsSpace), a non-breaking space included, so check the
+		// same set.
+		if ok && strings.TrimFunc(key, unicode.IsSpace) == "name" && value != strings.TrimLeftFunc(value, unicode.IsSpace) {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // forEachParam walks a Content-Disposition-style parameter list, calling fn

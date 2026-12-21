@@ -688,6 +688,48 @@ func TestMultipartFilenameStar(t *testing.T) {
 			wantIsFile:   true,
 		},
 		{
+			// Werkzeug drops an unquoted filename holding '{' or '}' and
+			// Python's email package reads '*' as RFC 2231 syntax, so the part
+			// is a field or has another name there.
+			name:               "braces in an unquoted filename are flagged",
+			fields:             `filename={x}`,
+			wantFilename:       "{x}",
+			wantIsFile:         true,
+			wantStrictError:    true,
+			wantInvalidQuoting: true,
+		},
+		{
+			name:               "an asterisk in an unquoted filename is flagged",
+			fields:             `filename=shell.php*.txt`,
+			wantFilename:       "shell.php*.txt",
+			wantIsFile:         true,
+			wantStrictError:    true,
+			wantInvalidQuoting: true,
+		},
+		{
+			name:         "an asterisk and braces in a quoted filename are not flagged",
+			fields:       `filename="a*{b}.txt"`,
+			wantFilename: "a*{b}.txt",
+			wantIsFile:   true,
+		},
+		{
+			name:               "braces in an unquoted filename* are flagged",
+			fields:             `filename="a.txt"; filename*=utf-8''shell{1}.php`,
+			wantFilename:       "shell{1}.php",
+			wantAltFilename:    "a.txt",
+			wantExtended:       true,
+			wantCharset:        "utf-8",
+			wantIsFile:         true,
+			wantStrictError:    true,
+			wantInvalidQuoting: true,
+		},
+		{
+			name:         "an unquoted token filename is not flagged",
+			fields:       `filename=shell.php`,
+			wantFilename: "shell.php",
+			wantIsFile:   true,
+		},
+		{
 			name:            "a repeated filename parameter is flagged as a duplicate",
 			fields:          `filename="safe.jpg"; filename="shell.php"`,
 			wantIsFile:      false,
