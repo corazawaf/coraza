@@ -78,6 +78,20 @@ var b64DecodeExtTests = []struct {
 		input:    "dz!BzV==",
 		expected: "w0s",
 	},
+	// A '=' inside a quad is skipped, not only one at a quad boundary.
+	{
+		name:     "Padding inside the first quad",
+		input:    "P=HNjcmlwdD4=",
+		expected: "<script>",
+	},
+	// A misplaced '=' is skipped, as PHP's base64_decode does. Stopping at
+	// it let one '=' in front of the value hide the whole decoded payload
+	// from the rule.
+	{
+		name:     "Padding at the start",
+		input:    "=PHNjcmlwdD4=",
+		expected: "<script>",
+	},
 	// base64url (RFC 4648 §5) substitutes '-'/'_' for '+'/'/', as used by
 	// JWT segments. Treated as out-of-alphabet bytes, both characters are
 	// skipped by the forgiving decoder, misaligning every quad after them.

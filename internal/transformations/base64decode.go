@@ -59,8 +59,15 @@ func doBase64decode(src string, ext bool) string {
 		if currChar == '\r' || currChar == '\n' {
 			continue
 		}
-		// Padding always ends decoding.
+		// Padding ends the strict decoding. The forgiving decoder skips a
+		// '=' wherever it is and keeps decoding one stream, as PHP's
+		// base64_decode does, so a '=' in front of or inside the value
+		// cannot hide what comes after it. Trailing padding is unaffected:
+		// the leftover characters are flushed after the loop.
 		if currChar == '=' || currChar == ' ' {
+			if ext {
+				continue
+			}
 			break
 		}
 
