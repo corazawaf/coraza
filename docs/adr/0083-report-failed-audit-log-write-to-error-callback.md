@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-21 (expected; update before merge)
 - **Version:** unreleased (post-v3.8.2)
-- **PR:** [#1](https://github.com/corazawaf/coraza-ghsa-vf74-3w22-p5v9/pull/1) (private advisory fork; update to the public PR once GHSA-vf74-3w22-p5v9 is published)
+- **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** No linked issue
 - **Deciders:** @fzipi
 - **Category:** Feature

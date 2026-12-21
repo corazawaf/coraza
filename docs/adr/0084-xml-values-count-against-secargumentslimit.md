@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-21 (expected)
 - **Version:** unreleased (post-v3.8.2)
-- **PR:** [#1](https://github.com/corazawaf/coraza-ghsa-3v33-7v5w-rmcf/pull/1)
+- **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** GHSA-3v33-7v5w-rmcf
 - **Deciders:** @fzipi
 - **Category:** Perf (resource bounds)
@@ -145,5 +145,5 @@ The decision follows that approach.
 
 ## References
 
-- PR: https://github.com/corazawaf/coraza-ghsa-3v33-7v5w-rmcf/pull/1
+- PR: https://github.com/corazawaf/coraza/pull/1933
 - Related ADRs: ADR-0002, ADR-0054

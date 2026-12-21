@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-21 (expected)
 - **Version:** v3.9.0
-- **PR:** [#1](https://github.com/corazawaf/coraza-ghsa-jgq8-436j-7rvc/pull/1)
+- **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** GHSA-jgq8-436j-7rvc, [#1687](https://github.com/corazawaf/coraza/issues/1687)
 - **Deciders:** @fzipi, @M4tteoP
 - **Category:** Parity (deliberate deviation)
@@ -109,6 +109,6 @@ The decision above follows that review.
 
 ## References
 
-- PR: https://github.com/corazawaf/coraza-ghsa-jgq8-436j-7rvc/pull/1
+- PR: https://github.com/corazawaf/coraza/pull/1933
 - Issue: https://github.com/corazawaf/coraza/issues/1687
 - Related ADRs: ADR-0002, ADR-0017

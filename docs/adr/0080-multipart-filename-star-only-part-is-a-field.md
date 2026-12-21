@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-18 (expected; update before merge)
 - **Version:** unreleased (post-v3.8.2)
-- **PR:** [#1](https://github.com/corazawaf/coraza-ghsa-q5vr-wvcf-w8cg/pull/1) (private advisory fork; update to the public PR once GHSA-q5vr-wvcf-w8cg is published)
+- **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** No linked issue (security advisory GHSA-q5vr-wvcf-w8cg)
 - **Deciders:** @fzipi
 - **Category:** Parity (ModSecurity parity + security fix)

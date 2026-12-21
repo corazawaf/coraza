@@ -3,7 +3,7 @@
 - **Status:** proposed
 - **Date:** 2026-12-21 (expected)
 - **Version:** v3.9.0
-- **PR:** [#3](https://github.com/corazawaf/coraza-ghsa-xw42-fxgp-mrxq/pull/3)
+- **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** GHSA-xw42-fxgp-mrxq
 - **Deciders:** @fzipi, @M4tteoP
 - **Category:** Parity (ModSecurity parity)
@@ -90,6 +90,6 @@ ModSecurity maintainers' fix for the same issue, which lowercases.
 
 ## References
 
-- PR: https://github.com/corazawaf/coraza-ghsa-xw42-fxgp-mrxq/pull/3
+- PR: https://github.com/corazawaf/coraza/pull/1933
 - Advisory: GHSA-xw42-fxgp-mrxq
 - seclang-spec: S006 decision 3 (`SERVER_NAME`)
