@@ -127,5 +127,9 @@ type TransactionVariables interface {
 	// parameter was quoted, which RFC 5987 does not permit, or a quoted value was closed
 	// right after an escaped backslash
 	MultipartInvalidQuoting() collection.Single
+
+	// MultipartFileLimitExceeded is 1 when a multipart body had more file parts than
+	// SecUploadFileLimit allows
+	MultipartFileLimitExceeded() collection.Single
 	ArgumentsLimitReached() collection.Single
 }

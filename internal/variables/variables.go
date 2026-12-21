@@ -732,7 +732,8 @@ const (
 	MultipartCrlfLfLines
 	// MultipartDataBefore kept for compatibility
 	MultipartDataBefore
-	// MultipartFileLimitExceeded kept for compatibility
+	// MultipartFileLimitExceeded is 1 when a multipart body has more file parts than
+	// SecUploadFileLimit allows
 	MultipartFileLimitExceeded
 	// MultipartHeaderFolding kept for compatibility
 	MultipartHeaderFolding

@@ -88,6 +88,13 @@ SecRequestBodyJsonDepthLimit 1024
 # requests send more values, raise this value rather than removing those rules.
 SecArgumentsLimit 1000
 
+# Maximum number of file parts of a multipart request body that Coraza stores.
+# Past it, file parts are listed but not written to disk, and
+# MULTIPART_FILE_LIMIT_EXCEEDED is set, which also sets MULTIPART_STRICT_ERROR,
+# so rule 200003 rejects the request.
+# If legitimate uploads send more files, raise this value; 0 disables it.
+SecUploadFileLimit 100
+
 # Maximum request body size (bytes) Coraza will accept for buffering. When
 # supporting file uploads, this value has to be as large as the largest
 # file that should be accepted.
@@ -158,9 +165,10 @@ SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
 # too strict consider changing it to detection-only.
 # Do NOT remove it, as it will catch many evasion attempts.
 #
-# MULTIPART_DUPLICATE_PART_HEADER and MULTIPART_INVALID_QUOTING are the two
-# contributors to MULTIPART_STRICT_ERROR that Coraza reports separately, so
-# the rule logs both to say why validation failed.
+# MULTIPART_DUPLICATE_PART_HEADER, MULTIPART_INVALID_QUOTING and
+# MULTIPART_FILE_LIMIT_EXCEEDED are the three contributors to
+# MULTIPART_STRICT_ERROR that Coraza reports separately, so the rule logs
+# them to say why validation failed.
 # MULTIPART_DUPLICATE_PART_HEADER is set when a part repeats a header (two
 # Content-Disposition headers), or repeats a parameter inside its
 # Content-Disposition (two "filename" parameters). Backends disagree about
@@ -177,11 +185,15 @@ SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
 # even though they are valid. If clients send a preamble or an epilogue,
 # run this rule in detection-only mode instead of removing it.
 #
+# MULTIPART_FILE_LIMIT_EXCEEDED is set when the body has more file parts than
+# SecUploadFileLimit allows.
+#
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400, \
     msg:'Multipart request body failed strict validation.', \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
-    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
+    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}, \
+    MULTIPART_FILE_LIMIT_EXCEEDED=%{MULTIPART_FILE_LIMIT_EXCEEDED}'"
 
 # Rejects a multipart "filename*" whose declared charset is not one the
 # engine reads as-is. A name in another charset (e.g. ibm037, utf-16be) is

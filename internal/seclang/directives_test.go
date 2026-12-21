@@ -421,6 +421,8 @@ func TestDirectives(t *testing.T) {
 		},
 		"SecUploadFileLimit": {
 			{"", expectErrorOnDirective},
+			{"-1", expectErrorOnDirective},
+			{"0", func(w *corazawaf.WAF) bool { return w.UploadFileLimit == 0 }},
 			{"1000", func(w *corazawaf.WAF) bool { return w.UploadFileLimit == 1000 }},
 		},
 		"SecSensorId": {

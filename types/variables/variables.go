@@ -223,6 +223,9 @@ const (
 	// Content-Disposition parameter was quoted, which RFC 5987 does not permit, or a
 	// quoted value was closed right after an escaped backslash
 	MultipartInvalidQuoting = variables.MultipartInvalidQuoting
+	// MultipartFileLimitExceeded will be set to 1 when a multipart body has more file
+	// parts than SecUploadFileLimit allows
+	MultipartFileLimitExceeded = variables.MultipartFileLimitExceeded
 	// Time holds a formatted string representing the time (hour:minute:second).
 	Time = variables.Time
 	// TimeDay holds the current day of the month (1-31)

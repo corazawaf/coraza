@@ -1387,10 +1387,19 @@ func directiveSecUploadFileMode(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Sets the maximum number of uploaded files handled per request. The value is parsed
-// but not yet enforced; see corazawaf/coraza#1686 for the surrounding discussion.
+// Description: Sets the maximum number of file parts of a multipart request body that
+// are stored.
+// Default: 100
 // Syntax: SecUploadFileLimit [NUMBER]
 // ---
+// Past the limit the multipart processor keeps parsing: later file parts are listed in
+// FILES, FILES_NAMES and FILES_SIZES but their content is discarded instead of written
+// to a temp file, and later fields are inspected as usual. It sets
+// MULTIPART_FILE_LIMIT_EXCEEDED and MULTIPART_STRICT_ERROR to 1, so rule 200003 in
+// coraza.conf-recommended rejects the request. Every file part counts, with or without
+// filesystem access. A quoted-printable file part writes a second, decoded temp file,
+// so at most twice the limit of temp files are written. 0 disables the limit.
+//
 // Example:
 // ```seclang
 // SecUploadFileLimit 10
@@ -1400,9 +1409,15 @@ func directiveSecUploadFileLimit(options *DirectiveOptions) error {
 		return errEmptyOptions
 	}
 
-	var err error
-	options.WAF.UploadFileLimit, err = strconv.Atoi(options.Opts)
-	return err
+	limit, err := strconv.Atoi(options.Opts)
+	if err != nil {
+		return err
+	}
+	if limit < 0 {
+		return errors.New("SecUploadFileLimit must not be negative")
+	}
+	options.WAF.UploadFileLimit = limit
+	return nil
 }
 
 // Description: Configures the directory where uploaded files will be stored.

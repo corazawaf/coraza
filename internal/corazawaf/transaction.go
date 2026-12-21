@@ -337,6 +337,8 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 		return tx.variables.multipartDuplicatePartHeader
 	case variables.MultipartInvalidQuoting:
 		return tx.variables.multipartInvalidQuoting
+	case variables.MultipartFileLimitExceeded:
+		return tx.variables.multipartFileLimitExceeded
 	case variables.Time:
 		return tx.variables.time
 	case variables.TimeDay:
@@ -1393,6 +1395,7 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		StoragePath:               tx.WAF.UploadDir,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
 		ArgumentLimit:             tx.WAF.ArgumentLimit,
+		UploadFileLimit:           tx.WAF.UploadFileLimit,
 	})
 	if tx.variables.argumentsLimitReached.Get() == "1" {
 		// A dropped body argument is also a request body error.
@@ -2214,6 +2217,7 @@ type TransactionVariables struct {
 	multipartStrictError         *collections.Single
 	multipartDuplicatePartHeader *collections.Single
 	multipartInvalidQuoting      *collections.Single
+	multipartFileLimitExceeded   *collections.Single
 	outboundDataError            *collections.Single
 	queryString                  *collections.Single
 	remoteAddr                   *collections.Single
@@ -2358,6 +2362,7 @@ func NewTransactionVariables() *TransactionVariables {
 	v.multipartStrictError = collections.NewSingle(variables.MultipartStrictError)
 	v.multipartDuplicatePartHeader = collections.NewSingle(variables.MultipartDuplicatePartHeader)
 	v.multipartInvalidQuoting = collections.NewSingle(variables.MultipartInvalidQuoting)
+	v.multipartFileLimitExceeded = collections.NewSingle(variables.MultipartFileLimitExceeded)
 	v.time = collections.NewSingle(variables.Time)
 	v.timeDay = collections.NewSingle(variables.TimeDay)
 	v.timeEpoch = collections.NewSingle(variables.TimeEpoch)
@@ -2729,6 +2734,10 @@ func (v *TransactionVariables) MultipartInvalidQuoting() collection.Single {
 	return v.multipartInvalidQuoting
 }
 
+func (v *TransactionVariables) MultipartFileLimitExceeded() collection.Single {
+	return v.multipartFileLimitExceeded
+}
+
 // All iterates over the variables. We return both variable and its collection, i.e. key/value, to follow
 // general range iteration in Go which always has a key and value (key is int index for slices). Notably,
 // this is consistent with discussions for custom iterable types in a future language version
@@ -2828,6 +2837,9 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 		return
 	}
 	if !f(variables.MultipartInvalidQuoting, v.multipartInvalidQuoting) {
+		return
+	}
+	if !f(variables.MultipartFileLimitExceeded, v.multipartFileLimitExceeded) {
 		return
 	}
 	if !f(variables.MultipartStrictError, v.multipartStrictError) {

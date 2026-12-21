@@ -615,6 +615,86 @@ SecRule REQBODY_PROCESSOR "@streq MULTIPART" \
 `,
 })
 
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "fzipi",
+		Description: "SecUploadFileLimit caps the file parts of a multipart body",
+		Enabled:     true,
+		Name:        "multipart_upload_file_limit.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			// GHSA-jgq8-436j-7rvc: file parts were not counted against any limit, so
+			// the field flood capped by SecArgumentsLimit got through again with a
+			// filename on every part, writing one temp file per part. Past the
+			// limit the fourth file is listed in FILES but not written to disk,
+			// and parsing goes on, so the field after it is still inspected.
+			Title: "files past the limit are not stored, parsing goes on and MULTIPART_STRICT_ERROR rejects the request",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/upload",
+							Method: "POST",
+							Headers: map[string]string{
+								"Content-Type": "multipart/form-data; boundary=a",
+							},
+							Data: "--a\nContent-Disposition: form-data; name=\"u1\"; filename=\"1.txt\"\n\n1\n" +
+								"--a\nContent-Disposition: form-data; name=\"u2\"; filename=\"2.txt\"\n\n2\n" +
+								"--a\nContent-Disposition: form-data; name=\"u3\"; filename=\"3.txt\"\n\n3\n" +
+								"--a\nContent-Disposition: form-data; name=\"u4\"; filename=\"4.txt\"\n\n4\n" +
+								"--a\nContent-Disposition: form-data; name=\"f\"\n\nv\n--a--\n",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{401, 402, 403, 200003},
+							NonTriggeredRules: []int{400},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 400,
+								RuleID: 200003,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "a body with exactly the limit is kept whole",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/upload",
+							Method: "POST",
+							Headers: map[string]string{
+								"Content-Type": "multipart/form-data; boundary=a",
+							},
+							Data: "--a\nContent-Disposition: form-data; name=\"u1\"; filename=\"1.txt\"\n\n1\n" +
+								"--a\nContent-Disposition: form-data; name=\"u2\"; filename=\"2.txt\"\n\n2\n" +
+								"--a\nContent-Disposition: form-data; name=\"u3\"; filename=\"3.txt\"\n\n3\n" +
+								"--a\nContent-Disposition: form-data; name=\"f\"\n\nv\n--a--\n",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{400, 402},
+							NonTriggeredRules: []int{401, 200003},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRuleEngine On
+SecRequestBodyAccess On
+SecUploadFileLimit 3
+SecRule &FILES "@eq 3" "id:400,phase:2,t:none,log,pass"
+SecRule MULTIPART_FILE_LIMIT_EXCEEDED "@eq 1" "id:401,phase:2,t:none,log,pass"
+SecRule ARGS_POST:f "@streq v" "id:402,phase:2,t:none,log,pass"
+SecRule &FILES "@eq 4" "id:403,phase:2,t:none,log,pass"
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" "id:200003,phase:2,t:none,log,deny,status:400"
+`,
+})
+
 // SecRequestBodyLimit 150 cuts the first two bodies below inside a part's
 // content, where the multipart reader returns io.ErrUnexpectedEOF: the file
 // part's headers are 89 bytes and the form field's are 46, so the cut lands 61

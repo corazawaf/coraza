@@ -67,6 +67,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	mr := multipart.NewReader(delimScanner, boundary)
 	parts := 0
 	totalSize := int64(0)
+	fileCount := 0
 	filesCol := v.Files()
 	filesTmpNamesCol := v.FilesTmpNames()
 	fileSizesCol := v.FilesSizes()
@@ -188,6 +189,21 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			filename = fields.altFilename
 		}
 		if filename != "" {
+			// SecUploadFileLimit bounds the temp files: without it, a flood of
+			// tiny file parts creates one temp file each. Past the limit the
+			// part is still parsed and its name and size recorded, as in
+			// ModSecurity, but its bytes are discarded instead of written to
+			// disk, so later parts and fields are still inspected. Both flags
+			// are set so rule 200003 rejects the request. Unlike ModSecurity,
+			// every file part counts, with or without filesystem access (see
+			// ADR-0081).
+			overLimit := options.UploadFileLimit > 0 && fileCount >= options.UploadFileLimit
+			if overLimit {
+				v.MultipartFileLimitExceeded().(*collections.Single).Set("1")
+				v.MultipartStrictError().(*collections.Single).Set("1")
+			} else {
+				fileCount++
+			}
 			var size int64
 			var asField bytes.Buffer
 			var src io.Reader = p
@@ -195,7 +211,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				src = io.TeeReader(p, &asField)
 			}
 			seenUnexpectedEOF := false
-			if environment.HasAccessToFS {
+			if environment.HasAccessToFS && !overLimit {
 				// Only copy file to temp when not running in TinyGo
 				temp, err := os.CreateTemp(storagePath, "crzmp*")
 				if err != nil {

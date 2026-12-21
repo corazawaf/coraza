@@ -138,5 +138,6 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0074](0074-audit-error-line-once-per-rule.md) | No linked issue | 2026-12-11 | unreleased | ⚡ | Write a rule's error line once per rule in audit log part K |
 | [0075](0075-request-uri-percent-decoded.md) | [#1915](https://github.com/corazawaf/coraza/pull/1915) | 2026-12-21 | unreleased | P | `REQUEST_URI` is percent-decoded once, like `REQUEST_FILENAME` |
 | [0076](0076-rx-anchors-whole-value.md) | [#1922](https://github.com/corazawaf/coraza/pull/1922) | 2026-12-18 (expected) | unreleased | P | `@rx` anchors `^` and `$` to the whole value by default |
+| [0081](0081-multipart-upload-file-limit.md) | GHSA-jgq8-436j-7rvc | 2026-12-21 (expected) | v3.9.0 | P | Enforce `SecUploadFileLimit` by not storing files past the limit |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor
