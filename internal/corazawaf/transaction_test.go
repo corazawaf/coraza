@@ -5,6 +5,7 @@ package corazawaf
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,7 +49,9 @@ func TestTxSettersMultipart(t *testing.T) {
 		"%{request_uri_raw}":               "/testurl.php?id=123&b=456",
 		"%{files_names}":                   "file1",
 		"%{files_combined_size}":           "72",
-		"%{files_sizes.a.txt}":             "19",
+		"%{files_sizes.file1}":             "19",
+		"%{files.file1}":                   "a.txt",
+		"%{files_names.file1}":             "file1",
 	}
 
 	validateMacroExpansion(exp, tx, t)
@@ -486,6 +489,50 @@ func TestProcessLoggingDoesNoEvaluationOnEngineOff(t *testing.T) {
 	}
 	if err := tx.Close(); err != nil {
 		t.Fatalf("Failed to close transaction: %s", err.Error())
+	}
+}
+
+// auditLogWriterStub is an audit log writer whose Write returns err.
+type auditLogWriterStub struct{ err error }
+
+func (auditLogWriterStub) Init(plugintypes.AuditLogConfig) error { return nil }
+func (w auditLogWriterStub) Write(plugintypes.AuditLog) error    { return w.err }
+func (auditLogWriterStub) Close() error                          { return nil }
+
+// Not a profile: the harness has no audit log writer that fails, and it reads the
+// matched rules of the transaction, which the reported entry is not part of.
+func TestProcessLoggingReportsAuditLogFailure(t *testing.T) {
+	tests := []struct {
+		name     string
+		writeErr error
+		want     string
+	}{
+		{name: "record written"},
+		{name: "record not written", writeErr: errors.New("file name too long"), want: `Failed to write audit log: file name too long`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tx := makeTransaction(t)
+			tx.AuditEngine = types.AuditEngineOn
+			tx.WAF.SetAuditLogWriter(auditLogWriterStub{err: tt.writeErr})
+			var reported []string
+			tx.WAF.ErrorLogCb = func(mr types.MatchedRule) {
+				reported = append(reported, mr.ErrorLog())
+			}
+			tx.ProcessLogging()
+			if tt.want == "" {
+				if len(reported) != 0 {
+					t.Fatalf("nothing to report, got %q", reported)
+				}
+				return
+			}
+			if len(reported) != 1 || !strings.Contains(reported[0], tt.want) || !strings.Contains(reported[0], `[severity "error"]`) {
+				t.Fatalf("want one error log entry with %q, got %q", tt.want, reported)
+			}
+			if len(tx.MatchedRules()) != 0 {
+				t.Errorf("the entry is not a rule match, got %d matched rules", len(tx.MatchedRules()))
+			}
+		})
 	}
 }
 
@@ -1820,6 +1867,40 @@ func TestTxSetServerName(t *testing.T) {
 	if err := tx.Close(); err != nil {
 		t.Fatalf("Failed to close transaction: %s", err.Error())
 	}
+
+	// SERVER_NAME is normalised as seclang-spec S006 decision 3 says
+	// (GHSA-xw42-fxgp-mrxq); normalising twice changes nothing.
+	names := map[string]string{
+		"":                        "",
+		"coraza.io":               "coraza.io",
+		"ADMIN.example.com":       "admin.example.com",
+		"admin.example.com:80":    "admin.example.com",
+		"admin.example.com.":      "admin.example.com",
+		"Admin.Example.Com.:8080": "admin.example.com",
+		"admin.example.com:":      "admin.example.com",
+		":80":                     "",
+		"[::1]":                   "[::1]",
+		"[::1]:8080":              "[::1]",
+		"[FE80::1]:443":           "[fe80::1]",
+		"[admin.example.com]":     "[admin.example.com]",
+		"[admin.example.com]:80":  "admin.example.com",
+		"[fe80::1%eth0]:80":       "[fe80::1%eth0]",
+		"[192.0.2.1]:80":          "192.0.2.1",
+		"[::ffff:192.0.2.1]:80":   "[::ffff:192.0.2.1]",
+		"::1":                     "::1",
+		"www.coraza.io:1:2":       "www.coraza.io:1:2",
+		"192.0.2.1:8080":          "192.0.2.1",
+		"\u212aey.example":        "\u212aey.example",
+		"xn--BCHER-KVA.example":   "xn--bcher-kva.example",
+	}
+	for in, want := range names {
+		if got := normalizeServerName(in); got != want {
+			t.Errorf("normalizeServerName(%q) = %q, want %q", in, got, want)
+		}
+		if got := normalizeServerName(want); got != want {
+			t.Errorf("normalizeServerName(%q) = %q, want it unchanged", want, got)
+		}
+	}
 }
 
 func TestTxAddArgument(t *testing.T) {
@@ -2499,7 +2580,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2517,7 +2598,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2538,7 +2619,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: true})
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2559,7 +2640,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: false})
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2577,7 +2658,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)

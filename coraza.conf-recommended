@@ -80,13 +80,21 @@ SecRequestBodyJsonDepthLimit 1024
 # Maximum number of arguments Coraza keeps from each source, counted
 # separately: the query string (ARGS_GET), the path (ARGS_PATH), and
 # urlencoded, multipart or JSON request bodies (ARGS_POST). JSON response bodies
-# (RESPONSE_ARGS) use the same limit.
+# (RESPONSE_ARGS) use the same limit, and so do XML request bodies (XML), whose
+# attribute values and text values share one count.
 # Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set. A dropped
 # request-body argument also sets REQBODY_ERROR. Rules 200002, 200004 and
 # 200005 below reject a request whose query, path or body arguments were
 # dropped; rule 200012 does the same for parsed responses. If legitimate
 # requests send more values, raise this value rather than removing those rules.
 SecArgumentsLimit 1000
+
+# Maximum number of file parts of a multipart request body that Coraza stores.
+# Past it, file parts are listed but not written to disk, and
+# MULTIPART_FILE_LIMIT_EXCEEDED is set, which also sets MULTIPART_STRICT_ERROR,
+# so rule 200003 rejects the request.
+# If legitimate uploads send more files, raise this value; 0 disables it.
+SecUploadFileLimit 100
 
 # Maximum request body size (bytes) Coraza will accept for buffering. When
 # supporting file uploads, this value has to be as large as the largest
@@ -113,7 +121,7 @@ SecRequestBodyLimitAction Reject
 
 # Rejects requests when the argument limit has been reached and arguments
 # were dropped. Filler parameters could otherwise push a malicious payload
-# past the limit, out of sight of all ARGS-targeted rules. These rules come
+# past the limit, out of sight of all ARGS- and XML-targeted rules. These rules come
 # before 200002: a request-body overflow also sets REQBODY_ERROR, and placing
 # 200005 first keeps it reported as an argument overflow. Rule 200002 still
 # catches it in configurations that do not load 200005.
@@ -123,7 +131,7 @@ SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     msg:'Argument limit reached; request rejected (GET/PATH args)'"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200005',phase:2,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (POST args)'"
+    msg:'Argument limit reached; request rejected (request body)'"
 
 # Verifies that the request body was correctly processed.
 # As a rule of thumb, when failing to process a request body
@@ -158,9 +166,10 @@ SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
 # too strict consider changing it to detection-only.
 # Do NOT remove it, as it will catch many evasion attempts.
 #
-# MULTIPART_DUPLICATE_PART_HEADER and MULTIPART_INVALID_QUOTING are the two
-# contributors to MULTIPART_STRICT_ERROR that Coraza reports separately, so
-# the rule logs both to say why validation failed.
+# MULTIPART_DUPLICATE_PART_HEADER, MULTIPART_INVALID_QUOTING and
+# MULTIPART_FILE_LIMIT_EXCEEDED are the three contributors to
+# MULTIPART_STRICT_ERROR that Coraza reports separately, so the rule logs
+# them to say why validation failed.
 # MULTIPART_DUPLICATE_PART_HEADER is set when a part repeats a header (two
 # Content-Disposition headers), or repeats a parameter inside its
 # Content-Disposition (two "filename" parameters). Backends disagree about
@@ -177,11 +186,21 @@ SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
 # even though they are valid. If clients send a preamble or an epilogue,
 # run this rule in detection-only mode instead of removing it.
 #
+# MULTIPART_FILE_LIMIT_EXCEEDED is set when the body has more file parts than
+# SecUploadFileLimit allows.
+#
+# A part that names a file only through "filename*", with no non-empty plain
+# "filename", also sets MULTIPART_STRICT_ERROR: PHP and python-multipart read
+# it as a form field and Go as a file upload. Coraza reads it as a field, so
+# FILES rules do not see it: in front of a backend that stores it as a file,
+# this rule is what stops it. Browsers always send a plain "filename".
+#
 SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
     "id:'200003',phase:2,t:none,log,deny,status:400, \
     msg:'Multipart request body failed strict validation.', \
     logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
-    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
+    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}, \
+    MULTIPART_FILE_LIMIT_EXCEEDED=%{MULTIPART_FILE_LIMIT_EXCEEDED}'"
 
 # Rejects a multipart "filename*" whose declared charset is not one the
 # engine reads as-is. A name in another charset (e.g. ibm037, utf-16be) is
@@ -191,6 +210,21 @@ SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
     "id:'200007',phase:2,t:none,t:lowercase,log,deny,status:400, \
     msg:'Multipart filename* declares a charset outside the allowlist.', \
     logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
+
+# Rejects a multipart part whose quoted "name" value contains a "filename" or
+# "filename*" parameter, such as name="a; filename=shell.php; ". A quoted name
+# may legally contain ';', so Coraza reads one field named
+# "a; filename=shell.php; ", but parsers that split the header on ';' without
+# honouring quotes (formidable, multiparty) see an upload named "shell.php"
+# that FILES rules never inspected. The quote and backslash are written as
+# \x22 and \x5c so the same rule text loads in ModSecurity v2 and v3, which
+# use the same id. The pattern is not anchored on the header name: that keeps
+# it cheap under PCRE match limits in ModSecurity, and a quoted "name" holding
+# "filename=" is rejected in any part header.
+#
+SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" \
+    "id:'200016',phase:2,t:none,log,deny,status:400, \
+    msg:'Multipart: filename parameter inside a quoted part name'"
 
 # Rejects parsed (JSON) responses whose values past the limit were dropped from
 # RESPONSE_ARGS. The chain keeps it off transactions whose response was not parsed.

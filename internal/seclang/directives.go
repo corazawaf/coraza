@@ -1387,10 +1387,19 @@ func directiveSecUploadFileMode(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Sets the maximum number of uploaded files handled per request. The value is parsed
-// but not yet enforced; see corazawaf/coraza#1686 for the surrounding discussion.
+// Description: Sets the maximum number of file parts of a multipart request body that
+// are stored.
+// Default: 100
 // Syntax: SecUploadFileLimit [NUMBER]
 // ---
+// Past the limit the multipart processor keeps parsing: later file parts are listed in
+// FILES, FILES_NAMES and FILES_SIZES but their content is discarded instead of written
+// to a temp file, and later fields are inspected as usual. It sets
+// MULTIPART_FILE_LIMIT_EXCEEDED and MULTIPART_STRICT_ERROR to 1, so rule 200003 in
+// coraza.conf-recommended rejects the request. Every file part counts, with or without
+// filesystem access. A quoted-printable file part writes a second, decoded temp file,
+// so at most twice the limit of temp files are written. 0 disables the limit.
+//
 // Example:
 // ```seclang
 // SecUploadFileLimit 10
@@ -1400,9 +1409,15 @@ func directiveSecUploadFileLimit(options *DirectiveOptions) error {
 		return errEmptyOptions
 	}
 
-	var err error
-	options.WAF.UploadFileLimit, err = strconv.Atoi(options.Opts)
-	return err
+	limit, err := strconv.Atoi(options.Opts)
+	if err != nil {
+		return err
+	}
+	if limit < 0 {
+		return errors.New("SecUploadFileLimit must not be negative")
+	}
+	options.WAF.UploadFileLimit = limit
+	return nil
 }
 
 // Description: Configures the directory where uploaded files will be stored.
@@ -1577,7 +1592,8 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 			rules := options.WAF.Rules.GetRules()
 			matched := false
 			for i := range rules {
-				if rules[i].ID_ >= start && rules[i].ID_ <= end {
+				// A SecMarker, or the landing point of a removed rule, is not a rule to update.
+				if rules[i].SecMark_ == "" && rules[i].ID_ >= start && rules[i].ID_ <= end {
 					matched = true
 					if updated[&rules[i]] {
 						continue
@@ -1802,7 +1818,8 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 			rules := options.WAF.Rules.GetRules()
 			matched := false
 			for i := range rules {
-				if rules[i].ID_ < start || rules[i].ID_ > end {
+				// A SecMarker, or the landing point of a removed rule, is not a rule to update.
+				if rules[i].SecMark_ != "" || rules[i].ID_ < start || rules[i].ID_ > end {
 					continue
 				}
 				matched = true
@@ -2045,6 +2062,10 @@ func directiveSecRuleUpdateTargetByMsg(options *DirectiveOptions) error {
 // Enabling it logs a warning: a faulty rule that does not load cannot protect anything, so this
 // is a migration aid rather than a setting to run with. When a SecRule that is a link of a chain
 // fails, the whole chain is dropped.
+// A rule or chain dropped this way was never loaded and leaves nothing in its place: a `skipAfter`
+// that names its id finds no target and skips the rest of the phase, as it does for a marker that
+// is not defined. This differs from a rule removed with `SecRuleRemoveById`, `SecRuleRemoveByTag`
+// or `SecRuleRemoveByMsg`, which stays the place where the skip ends.
 // Syntax: SecIgnoreRuleCompilationErrors On|Off
 // ---
 // Example:
@@ -2111,7 +2132,8 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // ---
 // The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded, multipart or JSON
 // request bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
-// use the same limit. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
+// use the same limit, and so do XML request bodies (XML), whose attribute values and text
+// values share one count. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
 // is set to 1, so a rule can reject the request (see rules 200004 and 200005 in
 // coraza.conf-recommended) or the parsed response (rule 200012). A dropped request body
 // argument also sets REQBODY_ERROR to 1 and adds "SecArgumentsLimit exceeded" to
@@ -2124,6 +2146,11 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // Note: ModSecurity v2 sets REQBODY_ERROR for every request-argument origin. Coraza
 // sets it for request-body arguments only; query and path overflows set only
 // ARGUMENTS_LIMIT_REACHED.
+//
+// Note: ModSecurity does not apply the limit to the XML collection, only to the
+// arguments built from an XML body when SecParseXmlIntoArgs is enabled. Coraza
+// applies it to the XML collection, and stops reading the body at that point
+// (see ADR-0084).
 //
 // Example:
 // ```seclang

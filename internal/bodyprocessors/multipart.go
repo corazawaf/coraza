@@ -14,6 +14,7 @@ import (
 	"mime/quotedprintable"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/corazawaf/coraza/v3/collection"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
@@ -35,6 +36,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		return errors.New("not a multipart body")
 	}
 	if hasBackslashBeforeClosingQuote(mimeType) {
+		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
+		v.MultipartStrictError().(*collections.Single).Set("1")
+	}
+	if unquotedBoundaryNeedsQuoting(mimeType) {
 		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
 		v.MultipartStrictError().(*collections.Single).Set("1")
 	}
@@ -67,6 +72,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	mr := multipart.NewReader(delimScanner, boundary)
 	parts := 0
 	totalSize := int64(0)
+	fileCount := 0
 	filesCol := v.Files()
 	filesTmpNamesCol := v.FilesTmpNames()
 	fileSizesCol := v.FilesSizes()
@@ -79,6 +85,16 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	multipartFilenameLanguageCol := v.MultipartFilenameLanguage()
 	multipartNameCol := v.MultipartName()
 	argsStored := 0
+	// addCountedField stores a field while fewer than SecArgumentsLimit are
+	// stored. Past the limit the field is dropped and the flag is set.
+	addCountedField := func(name, value string, quotedPrintable bool) {
+		if options.ArgumentLimit > 0 && argsStored >= options.ArgumentLimit {
+			v.ArgumentsLimitReached().(*collections.Single).Set("1")
+			return
+		}
+		addField(postCol, name, value, quotedPrintable)
+		argsStored++
+	}
 	tempWriter := bufio.NewWriterSize(nil, 4096)
 	for {
 		// NextRawPart keeps the transfer-encoding header and the bytes as sent.
@@ -173,6 +189,16 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		if fields.altFilename != "" {
 			multipartFilenameCol.Add(partName, fields.altFilename)
 		}
+		// The quoted-pair reading of a filename with a backslash is added the
+		// same way, without a strict error: clients send Windows paths
+		// (C:\dev\a.txt) there, so the backslash alone is not an attack.
+		unescaped := fields.unescapedFilename
+		if unescaped == fields.filename || unescaped == fields.altFilename {
+			unescaped = ""
+		}
+		if unescaped != "" {
+			multipartFilenameCol.Add(partName, unescaped)
+		}
 		if fields.hasExtended {
 			multipartFilenameCharsetCol.Add(partName, fields.charset)
 			multipartFilenameLanguageCol.Add(partName, fields.language)
@@ -181,21 +207,38 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		filename := fields.filename
 		if filename == "" {
 			// An extended "filename*" that decodes to the empty string (e.g.
-			// filename*=utf-8'') would otherwise misclassify the part as a
-			// field even though a non-empty plain "filename" is present --
-			// PHP, Go mime/multipart, python-multipart and formidable all
-			// still resolve it as a file. See GHSA-3wr7-993q-jrff review.
+			// filename*=utf-8'') next to a non-empty plain "filename" keeps the
+			// part a file: PHP, python-multipart and formidable read the plain
+			// "filename". Go's ReadForm reads a field (see alsoField), and the
+			// part raises MULTIPART_STRICT_ERROR (see originFileName).
 			filename = fields.altFilename
 		}
-		if filename != "" {
+		// A part without a non-empty plain "filename" is a field (S001
+		// decision 1), whatever "filename*" says; see notFile.
+		if filename != "" && !fields.notFile {
+			// SecUploadFileLimit bounds the temp files: without it, a flood of
+			// tiny file parts creates one temp file each. Past the limit the
+			// part is still parsed and its name and size recorded, as in
+			// ModSecurity, but its bytes are discarded instead of written to
+			// disk, so later parts and fields are still inspected. Both flags
+			// are set so rule 200003 rejects the request. Unlike ModSecurity,
+			// every file part counts, with or without filesystem access (see
+			// ADR-0081).
+			overLimit := options.UploadFileLimit > 0 && fileCount >= options.UploadFileLimit
+			if overLimit {
+				v.MultipartFileLimitExceeded().(*collections.Single).Set("1")
+				v.MultipartStrictError().(*collections.Single).Set("1")
+			} else {
+				fileCount++
+			}
 			var size int64
 			var asField bytes.Buffer
 			var src io.Reader = p
-			if fields.readAsFieldByGo {
+			if fields.alsoField {
 				src = io.TeeReader(p, &asField)
 			}
 			seenUnexpectedEOF := false
-			if environment.HasAccessToFS {
+			if environment.HasAccessToFS && !overLimit {
 				// Only copy file to temp when not running in TinyGo
 				temp, err := os.CreateTemp(storagePath, "crzmp*")
 				if err != nil {
@@ -209,7 +252,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				// Record the temp file before checking the copy/close error: it is
 				// already on disk at this point on every path, and only a name in
 				// FILES_TMPNAMES gets cleaned up when the transaction closes.
-				filesTmpNamesCol.Add("", temp.Name())
+				addFileEntry(filesTmpNamesCol, partName, temp.Name())
 				if err != nil {
 					if !errors.Is(err, io.ErrUnexpectedEOF) {
 						v.MultipartStrictError().(*collections.Single).Set("1")
@@ -224,7 +267,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				if quotedPrintable {
 					decoded, err := storeDecodedQP(storagePath, temp.Name())
 					if decoded != "" {
-						filesTmpNamesCol.Add("", decoded)
+						addFileEntry(filesTmpNamesCol, partName, decoded)
 					}
 					if err != nil {
 						v.MultipartStrictError().(*collections.Single).Set("1")
@@ -244,22 +287,32 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				size = sz
 			}
 			totalSize += size
-			if fields.readAsFieldByGo {
-				addField(postCol, p.FormName(), asField.String(), quotedPrintable)
+			if fields.alsoField {
+				// The copy Go reads as a field is an argument too, so it counts
+				// against SecArgumentsLimit like any other field.
+				addCountedField(p.FormName(), asField.String(), quotedPrintable)
 			}
-			filesCol.Add("", filename)
-			// Add, not SetIndex: a repeated filename must keep every size.
-			fileSizesCol.Add(filename, fmt.Sprintf("%d", size))
+			// FILES, FILES_NAMES, FILES_SIZES and FILES_TMPNAMES are keyed by
+			// the form field name, as in ModSecurity, so that FILES:<field> and
+			// the other keyed selectors match the part they name. FILES and
+			// FILES_SIZES get one value each per file name, so the n-th size
+			// of a field belongs to its n-th file.
+			addFileEntry(filesCol, partName, filename)
+			addFileEntry(fileSizesCol, partName, fmt.Sprintf("%d", size))
 			if fields.altFilename != "" && fields.altFilename != filename {
 				// Same part, same bytes, same size -- just a second name a
 				// differently-implemented backend might resolve instead.
 				// (Skipped when equal to filename: that happens when
 				// fields.filename was empty and altFilename was already
 				// promoted to primary above -- not two distinct readings.)
-				filesCol.Add("", fields.altFilename)
-				fileSizesCol.Add(fields.altFilename, fmt.Sprintf("%d", size))
+				addFileEntry(filesCol, partName, fields.altFilename)
+				addFileEntry(fileSizesCol, partName, fmt.Sprintf("%d", size))
 			}
-			filesNamesCol.Add("", p.FormName())
+			if unescaped != "" {
+				addFileEntry(filesCol, partName, unescaped)
+				addFileEntry(fileSizesCol, partName, fmt.Sprintf("%d", size))
+			}
+			addFileEntry(filesNamesCol, partName, partName)
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if seenUnexpectedEOF {
 				break
@@ -275,13 +328,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				flagUnexpectedEOF(v)
 			}
 			totalSize += int64(len(data))
-			// Past SecArgumentsLimit fields are dropped and the flag is set.
-			if options.ArgumentLimit > 0 && argsStored >= options.ArgumentLimit {
-				v.ArgumentsLimitReached().(*collections.Single).Set("1")
-			} else {
-				addField(postCol, p.FormName(), string(data), quotedPrintable)
-				argsStored++
-			}
+			addCountedField(p.FormName(), string(data), quotedPrintable)
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				break
@@ -335,6 +382,14 @@ func addField(col collection.Map, name, value string, quotedPrintable bool) {
 		col.Add(name, string(decoded))
 		addPHPAlias(col, name, string(decoded))
 	}
+}
+
+// addFileEntry adds a value to one of the FILES collections under the form
+// field name, and also under the name PHP files it under in $_FILES (dots and
+// spaces folded to '_'), as addField does for ARGS_POST.
+func addFileEntry(col collection.Map, field, value string) {
+	col.Add(field, value)
+	addPHPAlias(col, field, value)
 }
 
 // boundaryCounter passes reads through and counts non-overlapping occurrences
@@ -530,20 +585,31 @@ type filenameFields struct {
 	// parser, so both are surfaced (see originFileName) rather than the
 	// engine silently discarding one. Empty when there is only one reading.
 	altFilename string
-	charset     string
-	language    string
+	// unescapedFilename is the quoted plain "filename" read with RFC 9110
+	// quoted-pair rules, where a backslash escapes any character: Go keeps
+	// the backslash in "shell.p\hp", Werkzeug reads
+	// "shell.php". Empty when the value has no such backslash.
+	unescapedFilename string
+	charset           string
+	language          string
 	// hasExtended reports whether a well-formed "filename*" parameter was
 	// found, independent of whether charset/language themselves are empty
 	// (language is optional and legitimately blank even when present).
 	hasExtended bool
-	// readAsFieldByGo reports that Go's mime/multipart treats this part as a
-	// field while the part is a file here (see originFileName), so its content
-	// is also exposed in ARGS_POST.
-	readAsFieldByGo bool
+	// alsoField reports that some backends read this part as a field while
+	// it is a file here (see originFileName), so its content is also exposed
+	// in ARGS_POST.
+	alsoField bool
+	// notFile reports that the part names a file only through "filename*"
+	// (or an RFC 2231 continuation of it), with no non-empty plain
+	// "filename". PHP and python-multipart ignore "filename*" and read such a
+	// part as a field, so it is a field here too, and malformed is set.
+	notFile bool
 	// malformed reports that a Content-Disposition header was present but
 	// could not be parsed, or carried a "filename*" that did not match the
 	// RFC 5987 "charset'[language]'value" shape at all, or held an RFC 2047
-	// encoded-word. The part is still
+	// encoded-word, or named a file only through "filename*" (see notFile).
+	// The part is still
 	// processed with whatever plain "filename" could be recovered; the flag
 	// exists so the caller can raise MULTIPART_STRICT_ERROR rather than
 	// dropping the discrepancy silently.
@@ -551,11 +617,16 @@ type filenameFields struct {
 	// duplicateParam reports that a parameter name appeared more than once
 	// in the Content-Disposition header (e.g. two "filename" parameters).
 	duplicateParam bool
-	// invalidQuoting reports that "filename*" was wrapped in a quoted-string,
-	// which RFC 5987 does not permit for ext-value. The value is still
-	// unwrapped and used (see originFileName) rather than dropped, but the
+	// invalidQuoting reports the quoting problems found in a part's
+	// Content-Disposition: "filename*" wrapped in a quoted-string, which RFC
+	// 5987 does not permit for ext-value; a single quote outside a quoted
+	// value; a quoted value closed right after an escaped backslash; a
+	// backslash inside a quoted "name"; or an unquoted "name", "filename" or
+	// "filename*" holding '{', '}' or '*'. The value is still used (a quoted
+	// "filename*" unwrapped, see originFileName) rather than dropped, but the
 	// flag lets the caller raise MULTIPART_INVALID_QUOTING/STRICT_ERROR for
-	// the discrepancy.
+	// the discrepancy. The same backslash in the Content-Type boundary is
+	// flagged by ProcessRequest itself.
 	invalidQuoting bool
 }
 
@@ -605,7 +676,7 @@ func originFileName(p *multipart.Part) filenameFields {
 		}
 		return f
 	}
-	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd) || hasSingleQuote(cd)
+	f.invalidQuoting = hasBackslashBeforeClosingQuote(cd) || hasSingleQuote(cd) || hasBackslashInQuotedName(cd)
 	// ParseMediaType folds the type and parameter names; other parsers read
 	// them as written, so any such spelling is flagged.
 	if disposition != "form-data" || hasUnexpectedParamName(cd) {
@@ -618,9 +689,27 @@ func originFileName(p *multipart.Part) filenameFields {
 	}
 	// Regex-based backends only see a filename written as "; filename=...";
 	// flag any other spelling next to a filename instead of trusting the stdlib.
-	if _, ok := findParam(cd, "filename"); ok && hasLooseParamSpacing(cd) {
+	rawFilename, hasFilename := findParam(cd, "filename")
+	if hasFilename && hasLooseParamSpacing(cd) {
 		f.malformed = true
 	}
+	// Go skips white space after the '=' of name, but other parsers keep it
+	// in the name or miss the parameter, so the field has another name there.
+	if hasSpaceAfterNameEquals(cd) {
+		f.malformed = true
+	}
+	// Go accepts '{', '}' and '*' in an unquoted name, filename or filename*
+	// value, but Werkzeug drops a value with '{' or '}' (not RFC 9110 token
+	// characters, nor RFC 5987 attr-chars), so the part is a field or has
+	// another name there. '*' is hardening: Python's email package reads it as
+	// RFC 2231 syntax under policy.default and policy.HTTP, not under the
+	// default compat32. Browsers always quote the value.
+	for _, key := range []string{"name", "filename", "filename*"} {
+		if raw, ok := findParam(cd, key); ok && !strings.HasPrefix(raw, `"`) && strings.ContainsAny(raw, "{}*") {
+			f.invalidQuoting = true
+		}
+	}
+	f.unescapedFilename = unquotePairs(rawFilename)
 	plainFilename := dispositionParams["filename"]
 	f.filename = plainFilename
 
@@ -647,6 +736,7 @@ func originFileName(p *multipart.Part) filenameFields {
 			// still disagree with a backend that does. See GHSA-3wr7-993q-jrff
 			// review.
 			f.malformed = true
+			f.notFile = !hasPlainFilename(cd)
 			if rawPlain, pok := findParam(cd, "filename"); pok {
 				if unquoted, wasQuoted := unquoteIfQuoted(rawPlain); wasQuoted {
 					rawPlain = unquoted
@@ -654,6 +744,12 @@ func originFileName(p *multipart.Part) filenameFields {
 				f.filename = rawPlain
 				if plainFilename != "" && plainFilename != rawPlain {
 					f.altFilename = plainFilename
+				}
+				// Go replaces the plain "filename" with the continuation's
+				// value; when that is empty (decoded to "", or a charset Go
+				// cannot decode) Go reads a field, so expose it in both.
+				if rawPlain != "" && plainFilename == "" {
+					f.alsoField = true
 				}
 			}
 		}
@@ -683,6 +779,7 @@ func originFileName(p *multipart.Part) filenameFields {
 	parts := strings.SplitN(raw, "'", 3)
 	if len(parts) != 3 {
 		f.malformed = true
+		f.notFile = !hasPlainFilename(cd)
 		return f
 	}
 	filename, invalidEscape := percentDecodeLenient(parts[2])
@@ -703,23 +800,26 @@ func originFileName(p *multipart.Part) filenameFields {
 			f.altFilename = rawPlain
 		}
 	}
-	// Go's mime.ParseMediaType only uses a "filename*" whose charset is
-	// utf-8 or us-ascii. Without a plain "filename" the part is then a field
-	// for Go's reader but a file here, and a decoded empty "filename*" next
-	// to a plain "filename" makes it a field for Go (the empty value replaces
-	// the plain one) while it is a file here. The two readings put the body in
-	// different places (FILES against ARGS_POST), so the content of the part is
-	// exposed in both.
+	// Without a non-empty plain "filename" the part is a field to PHP and
+	// python-multipart, which ignore "filename*", and a file to Go and
+	// Werkzeug, which honour it. Only a plain "filename" makes a file, so
+	// the part is a field here, and the ambiguity raises
+	// MULTIPART_STRICT_ERROR (seclang-spec S001 decisions 1 and 3).
+	if !hasPlainFilename(cd) {
+		f.notFile = true
+		f.malformed = true
+	}
+	// A decoded empty "filename*" next to a plain "filename" makes the part a
+	// field for Go (the empty value replaces the plain one) while it is a file
+	// here, so its content is exposed in both FILES and ARGS_POST.
 	if isGoExtendedCharset(f.charset) && filename == "" && f.altFilename != "" {
-		f.readAsFieldByGo = true
+		f.alsoField = true
 	}
-	if !isGoExtendedCharset(f.charset) && filename != "" && !hasPlainFilename(cd) {
-		f.readAsFieldByGo = true
-	}
-	// Go drops a "filename*" whose escapes do not decode, so without a plain
-	// "filename" the part is a field for Go there too.
-	if isGoExtendedCharset(f.charset) && invalidEscape && !hasPlainFilename(cd) {
-		f.readAsFieldByGo = true
+	// Backends disagree on an empty decoded "filename*" next to a plain
+	// "filename", whatever the charset, so it is a strict error (seclang-spec
+	// S001 decision 3).
+	if filename == "" && f.altFilename != "" {
+		f.malformed = true
 	}
 	// An unresolvable "%" escape leaves the raw bytes in place (see
 	// percentDecodeLenient) rather than falling back to a decoy plain
@@ -730,7 +830,35 @@ func originFileName(p *multipart.Part) filenameFields {
 	if invalidEscape {
 		f.malformed = true
 	}
+	// The value is not converted to its charset, but bytes that the label
+	// does not allow are flagged: any byte 0x80 or above under us-ascii, and a
+	// C1 control (0x80-0x9F) under iso-8859-1, which decoders reject or read
+	// as windows-1252, so the backend stores another file name.
+	if hasBytesOutsideCharset(f.charset, filename) {
+		f.malformed = true
+	}
 	return f
+}
+
+// hasBytesOutsideCharset reports a decoded filename* byte that its charset
+// label does not allow: 0x80 or above under us-ascii, 0x80-0x9F under
+// iso-8859-1. Other labels are left to the charset allow-list.
+func hasBytesOutsideCharset(charset, value string) bool {
+	var lo, hi byte
+	switch strings.ToLower(charset) {
+	case "us-ascii":
+		lo, hi = 0x80, 0xFF
+	case "iso-8859-1":
+		lo, hi = 0x80, 0x9F
+	default:
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] >= lo && value[i] <= hi {
+			return true
+		}
+	}
+	return false
 }
 
 // hasEncodedWord reports whether s may hold an RFC 2047 encoded-word: "=?"
@@ -759,6 +887,26 @@ func unquoteIfQuoted(s string) (unquoted string, ok bool) {
 		buf.WriteByte(inner[i])
 	}
 	return buf.String(), true
+}
+
+// unquotePairs returns the quoted-string s with every quoted-pair resolved,
+// as RFC 9110 reads it: a backslash escapes the character after it, whatever
+// it is. It returns "" when s is not quoted or holds no backslash, since the
+// reading is then the same as Go's.
+func unquotePairs(s string) string {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' || !strings.Contains(s, `\`) {
+		return ""
+	}
+	inner := s[1 : len(s)-1]
+	var buf strings.Builder
+	buf.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			i++
+		}
+		buf.WriteByte(inner[i])
+	}
+	return buf.String()
 }
 
 // findFilenameStar scans a Content-Disposition-style parameter list for a
@@ -857,6 +1005,15 @@ func hasBackslashBeforeClosingQuote(s string) bool {
 	return false
 }
 
+// hasBackslashInQuotedName reports a backslash inside a quoted "name" value.
+// Go keeps a backslash before a non-special character (name="i\d" is "i\d"),
+// while backends that implement RFC 9110 quoted-pair drop it ("id"), so the
+// two read different field names.
+func hasBackslashInQuotedName(s string) bool {
+	raw, ok := findParam(s, "name")
+	return ok && strings.HasPrefix(raw, `"`) && strings.Contains(raw, `\`)
+}
+
 // hasUnexpectedParamName reports whether a parameter name is written as
 // anything other than exactly "name", "filename" or "filename*".
 func hasUnexpectedParamName(s string) bool {
@@ -918,6 +1075,23 @@ func hasLooseParamSpacing(s string) bool {
 		return !loose
 	})
 	return loose
+}
+
+// hasSpaceAfterNameEquals reports white space right after the '=' of the
+// name parameter.
+func hasSpaceAfterNameEquals(s string) bool {
+	found := false
+	forEachParam(s, func(seg string) bool {
+		key, value, ok := strings.Cut(seg, "=")
+		// Go skips any Unicode white space around the name and after the
+		// '=' (unicode.IsSpace), a non-breaking space included, so check the
+		// same set.
+		if ok && strings.TrimFunc(key, unicode.IsSpace) == "name" && value != strings.TrimLeftFunc(value, unicode.IsSpace) {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // forEachParam walks a Content-Disposition-style parameter list, calling fn
@@ -989,6 +1163,46 @@ func init() {
 	RegisterBodyProcessor("multipart", func() plugintypes.BodyProcessor {
 		return &multipartBodyProcessor{}
 	})
+}
+
+// unquotedBoundaryNeedsQuoting reports whether the boundary parameter is
+// unquoted and holds a character other than a letter, a digit or "+_-.", or
+// is sent in RFC 2231 form (boundary*0=, boundary*=).
+// mime.ParseMediaType accepts any RFC 2045 token there, apostrophe included,
+// but other parsers strip apostrophes (reading RFC 2231 charset'lang'value)
+// or end the value early, and split the body at another delimiter.
+// mime.ParseMediaType also builds the boundary from RFC 2231 sections, which
+// other parsers decode differently or ignore in favour of a plain boundary=.
+// No client sends a boundary that way, so any such parameter is flagged.
+func unquotedBoundaryNeedsQuoting(contentType string) bool {
+	const name = "boundary*"
+	rfc2231 := false
+	forEachParam(contentType, func(seg string) bool {
+		k, _, found := strings.Cut(seg, "=")
+		k = strings.TrimSpace(k)
+		if found && len(k) >= len(name) && strings.EqualFold(k[:len(name)], name) {
+			rfc2231 = true
+			return false
+		}
+		return true
+	})
+	if rfc2231 {
+		return true
+	}
+	raw, ok := findParam(contentType, "boundary")
+	if !ok || strings.HasPrefix(raw, `"`) {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case c == '+', c == '_', c == '-', c == '.':
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // substringBoundary returns the boundary a parser that searches the header for

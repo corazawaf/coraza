@@ -171,12 +171,12 @@ var jsonTests = []struct {
 			"json.false": "false",
 		},
 	},
-	// For this test we won't validate keys since the implementation
-	// might process empty objects/arrays differently
 	{
+		// A member whose value is an empty object or array keeps its name
+		// visible to ARGS_NAMES. See GHSA-vcxm-4mjc-j679.
 		name: "nested_empty",
-		json: `{"a": {}, "b": []}`,
-		want: map[string]string{},
+		json: `{"a": {}, "b": [], "c": {"$nin": []}}`,
+		want: map[string]string{"json.a": "", "json.b": "", "json.c.$nin": ""},
 	},
 	{
 		// CRS rule 944130 matches suspicious literal Java class names (e.g.
@@ -225,16 +225,6 @@ func TestReadJSON(t *testing.T) {
 		tt := tc
 		t.Run(tt.name, func(t *testing.T) {
 			jsonMap, _, err := readJSON(tt.json, maxRecursion, 0)
-
-			// Special case for nested_empty - just check that the function doesn't error
-			if tt.name == "nested_empty" {
-				if err != nil {
-					t.Error(err)
-				}
-				// Print the keys for debugging
-				t.Logf("Actual keys for nested_empty: %v", mapKeys(jsonMap))
-				return
-			}
 
 			if err != nil {
 				if tt.err == nil || err.Error() != tt.err.Error() {

@@ -72,8 +72,8 @@ func TestSecRuleRemoveById(t *testing.T) {
 		if waf.Rules.Count() != 1 {
 			t.Errorf("expected 1 rule, got %d", waf.Rules.Count())
 		}
-		if waf.Rules.GetRules()[0].ID() != 1001 {
-			t.Errorf("expected rule 1001 to remain, got %d", waf.Rules.GetRules()[0].ID())
+		if waf.Rules.FindByID(1001) == nil {
+			t.Errorf("expected rule 1001 to remain")
 		}
 	})
 
@@ -89,9 +89,8 @@ func TestSecRuleRemoveById(t *testing.T) {
 		if waf.Rules.Count() != 2 {
 			t.Errorf("expected 2 rules, got %d", waf.Rules.Count())
 		}
-		ids := []int{waf.Rules.GetRules()[0].ID(), waf.Rules.GetRules()[1].ID()}
-		if ids[0] != 1000 || ids[1] != 1003 {
-			t.Errorf("expected rules 1000 and 1003 to remain, got %v", ids)
+		if waf.Rules.FindByID(1000) == nil || waf.Rules.FindByID(1003) == nil {
+			t.Error("expected rules 1000 and 1003 to remain")
 		}
 	})
 
@@ -140,8 +139,8 @@ func TestSecRuleRemoveByMsg(t *testing.T) {
 		if waf.Rules.Count() != 1 {
 			t.Errorf("expected 1 rule, got %d", waf.Rules.Count())
 		}
-		if waf.Rules.GetRules()[0].ID() != 1001 {
-			t.Errorf("expected rule 1001 to remain, got %d", waf.Rules.GetRules()[0].ID())
+		if waf.Rules.FindByID(1001) == nil {
+			t.Errorf("expected rule 1001 to remain")
 		}
 	})
 }
@@ -158,8 +157,8 @@ func TestSecRuleRemoveByTag(t *testing.T) {
 		if waf.Rules.Count() != 1 {
 			t.Errorf("expected 1 rule, got %d", waf.Rules.Count())
 		}
-		if waf.Rules.GetRules()[0].ID() != 1002 {
-			t.Errorf("expected rule 1002 to remain, got %d", waf.Rules.GetRules()[0].ID())
+		if waf.Rules.FindByID(1002) == nil {
+			t.Errorf("expected rule 1002 to remain")
 		}
 	})
 
@@ -421,6 +420,8 @@ func TestDirectives(t *testing.T) {
 		},
 		"SecUploadFileLimit": {
 			{"", expectErrorOnDirective},
+			{"-1", expectErrorOnDirective},
+			{"0", func(w *corazawaf.WAF) bool { return w.UploadFileLimit == 0 }},
 			{"1000", func(w *corazawaf.WAF) bool { return w.UploadFileLimit == 1000 }},
 		},
 		"SecSensorId": {

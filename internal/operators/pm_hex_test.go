@@ -6,6 +6,7 @@ package operators
 import (
 	"reflect"
 	"testing"
+	"testing/fstest"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -37,17 +38,47 @@ func TestPMDictHex(t *testing.T) {
 	}
 }
 
+// TestPMHexMatches builds each operator that reads the |hex| notation; the
+// phrase file comes from an in-memory filesystem.
 func TestPMHexMatches(t *testing.T) {
-	op, err := newPM(plugintypes.OperatorOptions{Arguments: "|ff d8 ff| mz|90 00|"})
-	if err != nil {
-		t.Fatal(err)
+	const file = "# |3c|script is a comment\n|3c|script\n  foo|0d 0a|bar  \nstring|int|float\n|20 09|\n"
+	tests := []struct {
+		name  string
+		op    string
+		arg   string
+		input string
+		want  bool
+	}{
+		{"pm hex phrase", "pm", "|ff d8 ff| mz|90 00|", "xx\xff\xd8\xffxx", true},
+		{"pm notation is not matched literally", "pm", "|ff d8 ff| mz|90 00|", "hello-d8-world", false},
+		{"pmFromFile hex line", "pmFromFile", "hex.data", "<script>", true},
+		{"pmf hex line keeps inner white space", "pmf", "hex.data", "foo\r\nbar", true},
+		{"pmFromFile notation is not matched literally", "pmFromFile", "hex.data", "|3C|SCRIPT", false},
+		{"pmFromFile malformed hex stays literal", "pmFromFile", "hex.data", "string|int|float", true},
+		{"pmFromFile white space line adds no phrase", "pmFromFile", "hex.data", " \t", false},
+		{"pmFromDataset hex entry, decoded # is not a comment", "pmFromDataset", "hex", "#include <x>", true},
+		{"pmFromDataset decoded non-ASCII entry folds case", "pmFromDataset", "hex", "l'été", true},
+		{"strmatch hex", "strmatch", "|3c|script", "<script>", true},
+		{"strmatch notation is not matched literally", "strmatch", "|3c|script", "|3c|script", false},
+		{"strmatch decoded bytes are not a macro", "strmatch", "|25|{tx.x}", "%{tx.x}", true},
+		{"strmatch malformed hex stays literal", "strmatch", "a|b", "a|b", true},
 	}
-	tx := newTestTx()
-	defer tx.Close()
-	if !op.Evaluate(tx, "xx\xff\xd8\xffxx") {
-		t.Error("hex phrase did not match")
-	}
-	if op.Evaluate(tx, "hello-d8-world") {
-		t.Error("fragment of the hex notation matched")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			op, err := Get(tc.op, plugintypes.OperatorOptions{
+				Arguments: tc.arg,
+				Path:      []string{"."},
+				Root:      fstest.MapFS{"hex.data": {Data: []byte(file)}},
+				Datasets:  map[string][]string{"hex": {"|23|include", "|c3 89|t|c3 89|"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx := newTestTx()
+			defer tx.Close()
+			if got := op.Evaluate(tx, tc.input); got != tc.want {
+				t.Errorf("@%s %q on %q = %v, want %v", tc.op, tc.arg, tc.input, got, tc.want)
+			}
+		})
 	}
 }
