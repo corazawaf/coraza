@@ -5,6 +5,7 @@ package corazawaf
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -488,6 +489,50 @@ func TestProcessLoggingDoesNoEvaluationOnEngineOff(t *testing.T) {
 	}
 	if err := tx.Close(); err != nil {
 		t.Fatalf("Failed to close transaction: %s", err.Error())
+	}
+}
+
+// auditLogWriterStub is an audit log writer whose Write returns err.
+type auditLogWriterStub struct{ err error }
+
+func (auditLogWriterStub) Init(plugintypes.AuditLogConfig) error { return nil }
+func (w auditLogWriterStub) Write(plugintypes.AuditLog) error    { return w.err }
+func (auditLogWriterStub) Close() error                          { return nil }
+
+// Not a profile: the harness has no audit log writer that fails, and it reads the
+// matched rules of the transaction, which the reported entry is not part of.
+func TestProcessLoggingReportsAuditLogFailure(t *testing.T) {
+	tests := []struct {
+		name     string
+		writeErr error
+		want     string
+	}{
+		{name: "record written"},
+		{name: "record not written", writeErr: errors.New("file name too long"), want: `Failed to write audit log: file name too long`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tx := makeTransaction(t)
+			tx.AuditEngine = types.AuditEngineOn
+			tx.WAF.SetAuditLogWriter(auditLogWriterStub{err: tt.writeErr})
+			var reported []string
+			tx.WAF.ErrorLogCb = func(mr types.MatchedRule) {
+				reported = append(reported, mr.ErrorLog())
+			}
+			tx.ProcessLogging()
+			if tt.want == "" {
+				if len(reported) != 0 {
+					t.Fatalf("nothing to report, got %q", reported)
+				}
+				return
+			}
+			if len(reported) != 1 || !strings.Contains(reported[0], tt.want) || !strings.Contains(reported[0], `[severity "error"]`) {
+				t.Fatalf("want one error log entry with %q, got %q", tt.want, reported)
+			}
+			if len(tx.MatchedRules()) != 0 {
+				t.Errorf("the entry is not a rule match, got %d matched rules", len(tx.MatchedRules()))
+			}
+		})
 	}
 }
 

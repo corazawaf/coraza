@@ -17,8 +17,21 @@ import (
 
 func TestSyslogWriterOversizedRecord(t *testing.T) {
 	const limit = 2048
-	for _, interrupted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("interrupted=%v", interrupted), func(t *testing.T) {
+	// An id longer than the transport takes: written whole in the prefix, no piece would fit.
+	longID := strings.Repeat("i", 3000)
+	tests := []struct {
+		name        string
+		id          string
+		prefixID    string
+		interrupted bool
+	}{
+		{name: "interrupted=false", id: "tx42", prefixID: "tx42"},
+		{name: "interrupted=true", id: "tx42", prefixID: "tx42", interrupted: true},
+		{name: "id longer than a datagram", id: longID, prefixID: longID[:95] + "-9b99964f5ddfef8ea1d37a4b46c14047"},
+	}
+	for _, tt := range tests {
+		interrupted := tt.interrupted
+		t.Run(tt.name, func(t *testing.T) {
 			var got []string
 			var priorities []syslog.Priority
 			w := NewSyslogWriter()
@@ -32,7 +45,7 @@ func TestSyslogWriterOversizedRecord(t *testing.T) {
 				return nil
 			})
 			padding := strings.Repeat("A", 10000)
-			al := &Log{Transaction_: Transaction{ID_: "tx42", IsInterrupted_: interrupted, Request_: &TransactionRequest{
+			al := &Log{Transaction_: Transaction{ID_: tt.id, IsInterrupted_: interrupted, Request_: &TransactionRequest{
 				Method_: "GET", URI_: "/" + padding,
 			}}}
 			if err := w.Write(al); err != nil {
@@ -50,13 +63,13 @@ func TestSyslogWriterOversizedRecord(t *testing.T) {
 				if priorities[i] != want {
 					t.Errorf("piece %d priority = %v, want %v", i, priorities[i], want)
 				}
-				prefix := fmt.Sprintf(`[coraza audit log tx_id="tx42" part %d/%d] `, i+1, len(got))
+				prefix := fmt.Sprintf(`[coraza audit log tx_id=%q part %d/%d] `, tt.prefixID, i+1, len(got))
 				if !strings.HasPrefix(m, prefix) {
 					t.Fatalf("piece %d does not start with the writer's prefix: %.60q", i, m)
 				}
 				joined.WriteString(strings.TrimPrefix(m, prefix))
 			}
-			if !strings.Contains(joined.String(), padding) || !strings.Contains(joined.String(), `"id":"tx42"`) {
+			if !strings.Contains(joined.String(), padding) || !strings.Contains(joined.String(), `"id":"`+tt.id+`"`) {
 				t.Error("pieces do not add up to the complete record")
 			}
 		})

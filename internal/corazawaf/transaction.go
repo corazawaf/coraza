@@ -1772,7 +1772,31 @@ func (tx *Transaction) ProcessLogging() {
 		tx.debugLogger.Error().
 			Err(err).
 			Msg("Failed to write audit log")
+		tx.reportAuditLogFailure(err)
 	}
+}
+
+// reportAuditLogFailure tells the error callback that the audit record of this
+// transaction was not written. The debug logger discards everything unless one
+// is configured, and a transaction missing from the audit log must not go
+// unnoticed. The entry is not a rule match: its rule has no id, and it is not
+// added to the matched rules of the transaction (see ADR-0083).
+func (tx *Transaction) reportAuditLogFailure(err error) {
+	if tx.WAF.ErrorLogCb == nil {
+		return
+	}
+	msg := "Failed to write audit log: " + err.Error()
+	tx.WAF.ErrorLogCb(&corazarules.MatchedRule{
+		Message_:         msg,
+		URI_:             tx.variables.requestURI.Get(),
+		TransactionID_:   tx.id,
+		ServerIPAddress_: tx.variables.serverAddr.Get(),
+		ClientIPAddress_: tx.variables.remoteAddr.Get(),
+		Rule_:            &corazarules.RuleMetadata{Severity_: types.RuleSeverityError},
+		Log_:             true,
+		MatchedDatas_:    []types.MatchData{&corazarules.MatchData{Message_: msg}},
+		Context_:         tx.context,
+	})
 }
 
 // IsRuleEngineOff will return true if RuleEngine is set to Off
