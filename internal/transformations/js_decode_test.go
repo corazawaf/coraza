@@ -22,9 +22,11 @@ func TestCJSDecode(t *testing.T) {
 		{name: "fullwidth A normalizes", input: "\\uff21", want: "A"},
 		{name: "fullwidth ! low edge", input: "\\uff01", want: "!"},
 		{name: "fullwidth ~ high edge", input: "\\uff5e", want: "~"},
-		// \C simple escapes: the seven named control escapes, plus the default
+		// \C simple escapes: the six named control escapes, plus the default
 		// "escape removal" (\?, \', \" and any other char just drop the backslash).
-		{name: "escape bell", input: "\\a", want: "\a"},
+		// JavaScript has no \a escape: "\a" is the letter a, not BEL
+		// (GHSA-6h5w-jg32-29jh).
+		{name: "escape a is the letter a", input: "\\a", want: "a"},
 		{name: "escape backspace", input: "\\b", want: "\b"},
 		{name: "escape formfeed", input: "\\f", want: "\f"},
 		{name: "escape newline", input: "\\n", want: "\n"},

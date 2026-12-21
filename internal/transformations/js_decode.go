@@ -126,8 +126,6 @@ func doJsDecode(input string, pos int) (string, bool) {
 				/* \C */
 				cc := input[i+1]
 				switch input[i+1] {
-				case 'a':
-					cc = '\a'
 				case 'b':
 					cc = '\b'
 				case 'f':
@@ -140,8 +138,10 @@ func doJsDecode(input string, pos int) (string, bool) {
 					cc = '\t'
 				case 'v':
 					cc = '\v'
-					/* The remaining (\?,\\,\',\") are just a removal
-					 * of the escape char which is default.
+					/* Any other character (including \a, \?, \\, \' and
+					 * \") stands for itself: only the backslash is removed,
+					 * which is the default. JavaScript has no \a escape, so
+					 * \a is the letter a; ModSecurity maps it to BEL (0x07).
 					 */
 				}
 
