@@ -210,6 +210,21 @@ SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
     msg:'Multipart filename* declares a charset outside the allowlist.', \
     logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
 
+# Rejects a multipart part whose quoted "name" value contains a "filename" or
+# "filename*" parameter, such as name="a; filename=shell.php; ". A quoted name
+# may legally contain ';', so Coraza reads one field named
+# "a; filename=shell.php; ", but parsers that split the header on ';' without
+# honouring quotes (formidable, multiparty) see an upload named "shell.php"
+# that FILES rules never inspected. The quote and backslash are written as
+# \x22 and \x5c so the same rule text loads in ModSecurity v2 and v3, which
+# use the same id. The pattern is not anchored on the header name: that keeps
+# it cheap under PCRE match limits in ModSecurity, and a quoted "name" holding
+# "filename=" is rejected in any part header.
+#
+SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" \
+    "id:'200016',phase:2,t:none,log,deny,status:400, \
+    msg:'Multipart: filename parameter inside a quoted part name'"
+
 # Rejects parsed (JSON) responses whose values past the limit were dropped from
 # RESPONSE_ARGS. The chain keeps it off transactions whose response was not parsed.
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
