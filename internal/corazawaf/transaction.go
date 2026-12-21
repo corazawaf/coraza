@@ -1020,8 +1020,9 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 	}
 	switch {
 	case authorityForm:
-		// "host:port" has no path or query; flag it when Go's net/http would reject it.
-		if _, err := url.ParseRequestURI("http://" + uri); err != nil {
+		// "host:port" has no path or query; flag it when Go's net/http would reject it
+		// or it names no host ("", ":", "@").
+		if u, err := url.ParseRequestURI("http://" + uri); err != nil || u.Hostname() == "" {
 			tx.variables.uriParseError.Set("1")
 		}
 	case err != nil:
