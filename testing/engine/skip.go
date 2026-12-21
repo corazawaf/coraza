@@ -256,6 +256,17 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/removed_at_load",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{430, 433},
+							NonTriggeredRules: []int{431, 432},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -275,5 +286,14 @@ SecRule REQUEST_URI "@beginsWith /other_phase" "id:420,phase:1,pass,log,skipAfte
 SecRule REQUEST_URI "@beginsWith /other_phase" "id:421,phase:1,pass,log"
 SecRule REQUEST_URI "@beginsWith /other_phase" "id:422,phase:2,pass,log"
 SecRule REQUEST_URI "@beginsWith /other_phase" "id:423,phase:1,pass,log"
+
+# A rule removed when the configuration loads still ends the skip where it was
+SecRule REQUEST_URI "@beginsWith /removed_at_load" "id:430,phase:1,pass,log,skipAfter:432"
+SecRule REQUEST_URI "@beginsWith /removed_at_load" "id:431,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /removed_at_load" "id:432,phase:1,pass,log"
+SecRule REQUEST_URI "@beginsWith /removed_at_load" "id:433,phase:1,pass,log"
+SecRuleRemoveById 432
+# The place rule 432 leaves is not a rule: an update by id does not turn it into one that denies every request
+SecRuleUpdateActionById 0-1 "phase:1,deny,status:500"
 `,
 })

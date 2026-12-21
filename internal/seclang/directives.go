@@ -1592,7 +1592,8 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 			rules := options.WAF.Rules.GetRules()
 			matched := false
 			for i := range rules {
-				if rules[i].ID_ >= start && rules[i].ID_ <= end {
+				// A SecMarker, or the landing point of a removed rule, is not a rule to update.
+				if rules[i].SecMark_ == "" && rules[i].ID_ >= start && rules[i].ID_ <= end {
 					matched = true
 					if updated[&rules[i]] {
 						continue
@@ -1817,7 +1818,8 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 			rules := options.WAF.Rules.GetRules()
 			matched := false
 			for i := range rules {
-				if rules[i].ID_ < start || rules[i].ID_ > end {
+				// A SecMarker, or the landing point of a removed rule, is not a rule to update.
+				if rules[i].SecMark_ != "" || rules[i].ID_ < start || rules[i].ID_ > end {
 					continue
 				}
 				matched = true
@@ -2060,6 +2062,10 @@ func directiveSecRuleUpdateTargetByMsg(options *DirectiveOptions) error {
 // Enabling it logs a warning: a faulty rule that does not load cannot protect anything, so this
 // is a migration aid rather than a setting to run with. When a SecRule that is a link of a chain
 // fails, the whole chain is dropped.
+// A rule or chain dropped this way was never loaded and leaves nothing in its place: a `skipAfter`
+// that names its id finds no target and skips the rest of the phase, as it does for a marker that
+// is not defined. This differs from a rule removed with `SecRuleRemoveById`, `SecRuleRemoveByTag`
+// or `SecRuleRemoveByMsg`, which stays the place where the skip ends.
 // Syntax: SecIgnoreRuleCompilationErrors On|Off
 // ---
 // Example:

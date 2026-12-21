@@ -85,7 +85,7 @@ func TestRuleGroupDeleteByMsg(t *testing.T) {
 		if rg.Count() != 1 {
 			t.Error("Expected only the rule without msg to remain")
 		}
-		if rg.GetRules()[0].ID_ != 2 {
+		if rg.FindByID(2) == nil {
 			t.Error("Expected the rule without msg to be kept")
 		}
 	})
@@ -117,7 +117,7 @@ func TestRuleGroupDeleteByID(t *testing.T) {
 	}
 
 	rg.DeleteByRange(2, 4)
-	if rg.Count() != 1 || rg.GetRules()[0].ID() != 5 {
+	if rg.Count() != 1 || rg.FindByID(5) == nil {
 		t.Fatal("Unexpected remaining rule in the rulegroup")
 	}
 }
