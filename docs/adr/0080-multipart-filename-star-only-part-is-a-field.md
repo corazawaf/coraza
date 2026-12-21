@@ -1,8 +1,8 @@
 # ADR-0080: A multipart part named only by `filename*` is a field and a strict error
 
-- **Status:** proposed
-- **Date:** 2026-12-18 (expected; update before merge)
-- **Version:** unreleased (post-v3.8.2)
+- **Status:** accepted
+- **Date:** 2026-12-21
+- **Version:** v3.9.0
 - **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** No linked issue (security advisory GHSA-q5vr-wvcf-w8cg)
 - **Deciders:** @fzipi

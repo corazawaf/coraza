@@ -1,8 +1,8 @@
 # ADR-0078: Decode the `|hex|` notation in `@pmFromFile`, `@pmFromDataset` and `@strmatch`
 
-- **Status:** proposed
-- **Date:** 2026-12-18 (expected; update before merge)
-- **Version:** unreleased (post-v3.8.2)
+- **Status:** accepted
+- **Date:** 2026-12-21
+- **Version:** v3.9.0
 - **PR:** [#1933](https://github.com/corazawaf/coraza/pull/1933)
 - **Issue(s):** No linked issue
 - **Deciders:** @fzipi
