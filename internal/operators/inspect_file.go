@@ -8,6 +8,7 @@ package operators
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,8 @@ import (
 // Only standard output counts; what the program writes to standard error is ignored.
 //
 // Returns:
-// true if the external program indicates a match (non-'1' output), false on timeout, start
+// A load error if the program does not exist, is a directory or is not executable.
+// Otherwise true if the external program indicates a match (non-'1' output), false on timeout, start
 // failure or '1' output. The exit status is ignored. A value the program cannot be started
 // with (a NUL byte, or longer than the system allows for one argument) also returns true,
 // since it was not inspected.
@@ -68,6 +70,10 @@ func newInspectFile(options plugintypes.OperatorOptions) (plugintypes.Operator, 
 				break
 			}
 		}
+	}
+	// Fail at load time, as @pmFromFile does for a missing data file, instead of never matching.
+	if _, err := exec.LookPath(p); err != nil {
+		return nil, fmt.Errorf("@inspectFile cannot run program %q: %w", p, err)
 	}
 	return &inspectFile{path: p, timeout: 10 * time.Second}, nil
 }

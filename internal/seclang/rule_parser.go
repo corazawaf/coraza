@@ -245,7 +245,8 @@ func (rp *RuleParser) ParseOperator(operator string) error {
 	}
 
 	if op == "rx" && opRaw[0] == '!' {
-		// A negated @rx describes the whole value: ^ and $ must not match per line.
+		// A negated @rx describes the whole value: ^ and $ must not match per line, also
+		// in a build with coraza.rule.regex_multiline.
 		opdata = "(?-m)" + opdata
 	}
 
@@ -377,6 +378,7 @@ func (rp *RuleParser) applyParsedActions(act []ruleAction) error {
 		}
 	}
 
+	own := act
 	defaults := rp.defaultActions[phase]
 	if defaults != nil {
 		act = mergeActions(act, defaults)
@@ -398,7 +400,48 @@ func (rp *RuleParser) applyParsedActions(act []ruleAction) error {
 		}
 		rp.rule.AddMacroVariables(action.Value, false)
 	}
+	rp.rule.Audit = auditMark(rp.rule.Audit, own, defaults)
 	return nil
+}
+
+// auditMark returns whether a match of the rule marks the transaction for the audit log.
+// The rule's own actions decide first, then its default actions, then current. Within one
+// list the order of the actions does not matter: noauditlog clears the mark, nolog clears
+// it unless the list also carries auditlog, and auditlog sets it. log does not decide, so a
+// rule with log keeps an inherited noauditlog, and a rule with nolog is not marked by an
+// inherited auditlog. See seclang-spec 08-actions.md#log and #nolog.
+func auditMark(current bool, own, defaults []ruleAction) bool {
+	if mark, ok := listAuditMark(own); ok {
+		return mark
+	}
+	if mark, ok := listAuditMark(defaults); ok {
+		return mark
+	}
+	return current
+}
+
+// listAuditMark returns the audit mark one action list sets, and false for ok when it sets none.
+func listAuditMark(actions []ruleAction) (mark, ok bool) {
+	var auditlog, noAuditlog, nolog bool
+	for _, a := range actions {
+		switch strings.ToLower(a.Key) {
+		case "auditlog":
+			auditlog = true
+		case "noauditlog":
+			noAuditlog = true
+		case "nolog":
+			nolog = true
+		}
+	}
+	switch {
+	case noAuditlog:
+		return false, true
+	case auditlog:
+		return true, true
+	case nolog:
+		return false, true
+	}
+	return false, false
 }
 
 // Rule returns the compiled rule
@@ -428,6 +471,8 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 
 	var err error
 	rule := corazawaf.NewRule()
+	// log is the default, so a rule marks the transaction unless an action says otherwise.
+	rule.Audit = true
 	if options.WAF != nil {
 		rule.SetMemoizer(options.WAF.Memoizer())
 	}

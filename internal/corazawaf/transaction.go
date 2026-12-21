@@ -927,6 +927,8 @@ func (tx *Transaction) AddGetRequestArgument(key string, value string) {
 func (tx *Transaction) AddPostRequestArgument(key string, value string) {
 	if tx.checkArgumentLimit(tx.variables.argsPost) {
 		tx.variables.argumentsLimitReached.Set("1")
+		// A dropped body argument is also a request body error.
+		tx.variables.recordRequestBodyError(argumentsLimitExceededMsg)
 		tx.debugLogger.Warn().Msg("skipping post request argument, over limit")
 		return
 	}
@@ -1379,12 +1381,25 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		Str("body_processor", rbp).
 		Msg("Attempting to process request body")
 
-	if err := bodyprocessor.ProcessRequest(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
+	// A processor that drops arguments past SecArgumentsLimit only sets
+	// ARGUMENTS_LIMIT_REACHED, built-in or plugin alike. The flag is cleared for
+	// the call so a body overflow can be told apart from a query or path one
+	// recorded earlier, and is put back afterwards; no rule runs in between.
+	limitReachedBefore := tx.variables.argumentsLimitReached.Get()
+	tx.variables.argumentsLimitReached.Set("0")
+	err = bodyprocessor.ProcessRequest(reader, tx.Variables(), plugintypes.BodyProcessorOptions{
 		Mime:                      mimeType,
 		StoragePath:               tx.WAF.UploadDir,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
 		ArgumentLimit:             tx.WAF.ArgumentLimit,
-	}); err != nil {
+	})
+	if tx.variables.argumentsLimitReached.Get() == "1" {
+		// A dropped body argument is also a request body error.
+		tx.variables.recordRequestBodyError(argumentsLimitExceededMsg)
+	} else {
+		tx.variables.argumentsLimitReached.Set(limitReachedBefore)
+	}
+	if err != nil {
 		tx.debugLogger.Error().Err(err).Msg("Failed to process request body")
 		tx.generateRequestBodyError(err)
 		tx.WAF.Rules.Eval(types.PhaseRequestBody, tx)
@@ -1673,7 +1688,13 @@ func (tx *Transaction) ProcessLogging() {
 		return
 	}
 
-	if tx.AuditEngine == types.AuditEngineRelevantOnly {
+	// With RelevantOnly, a transaction is logged if a matched rule marked it
+	// for audit logging (auditlog, or log which implies it) OR its status
+	// matches SecAuditLogRelevantStatus. The two conditions are alternatives,
+	// as in ModSecurity.
+	// Fixes https://github.com/corazawaf/coraza/issues/1576 and
+	// https://github.com/corazawaf/coraza/issues/1809
+	if tx.AuditEngine == types.AuditEngineRelevantOnly && !tx.audit {
 		re := tx.WAF.AuditLogRelevantStatus
 		status := tx.variables.responseStatus.Get()
 		if tx.IsInterrupted() {
@@ -1684,20 +1705,10 @@ func (tx *Transaction) ProcessLogging() {
 			status = strconv.Itoa(tx.detectionOnlyInterruption.Status)
 		}
 
-		if tx.audit {
-			// A rule triggered auditlog — still filter by relevant status if regex is set.
-			if re != nil && !re.Match([]byte(status)) {
-				tx.debugLogger.Debug().Msg("Transaction status not marked for audit logging")
-				return
-			}
-		} else {
-			// No rule triggered auditlog — only log if status matches SecAuditLogRelevantStatus.
-			// Fixes https://github.com/corazawaf/coraza/issues/1576
-			if re == nil || !re.Match([]byte(status)) {
-				tx.debugLogger.Debug().
-					Msg("Transaction not marked for audit logging, AuditEngine is RelevantOnly and status is not relevant")
-				return
-			}
+		if re == nil || !re.MatchString(status) {
+			tx.debugLogger.Debug().
+				Msg("Transaction not marked for audit logging, AuditEngine is RelevantOnly and status is not relevant")
+			return
 		}
 	}
 
@@ -1883,14 +1894,11 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		case types.AuditLogPartRulesMatched:
 			auditLogPartRulesMatchedSet = true
 			for _, mr := range tx.matchedRules {
-				// Audit flag controls whether a matched rule appears in the audit log.
-				// This aligns with ModSecurity behavior where:
-				// - log: sets both Log and Audit (appears in error log AND audit log)
-				// - nolog: clears both (appears in neither)
-				// - nolog,auditlog: Log=false, Audit=true (audit log only)
-				// - log,noauditlog: Log=true, Audit=false (error log only)
+				// A record lists every matched rule that logs or carries auditlog. noauditlog
+				// only keeps the rule from making the transaction relevant, so a log,noauditlog
+				// rule is still listed; a nolog rule without auditlog is not (seclang-spec ADR-0035).
 				mrWithlog, ok := mr.(*corazarules.MatchedRule)
-				if ok && mrWithlog.Audit() {
+				if ok && (mrWithlog.Log() || mrWithlog.Audit()) {
 					r := mr.Rule()
 					// Built once per rule and kept on its first message only.
 					var errorLog string
@@ -1928,11 +1936,11 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 	}
 
 	// If AuditLogPartRulesMatched (K) is not set, but AuditLogPartAuditLogTrailer (H) is set, we still expect to
-	// log the error messages emitted by the rules (if the rule has Audit set to true)
+	// log the error messages emitted by the rules that log or carry auditlog (ADR-0035)
 	if !auditLogPartRulesMatchedSet && auditLogPartAuditLogTrailerSet {
 		for _, mr := range tx.matchedRules {
 			mrWithlog, ok := mr.(*corazarules.MatchedRule)
-			if ok && mrWithlog.Audit() {
+			if ok && (mrWithlog.Log() || mrWithlog.Audit()) {
 				al.Messages_ = append(al.Messages_, auditlog.Message{
 					ErrorMessage_: mr.ErrorLog(),
 				})
@@ -2081,10 +2089,50 @@ func (tx *Transaction) String() string {
 
 // generateRequestBodyError generates all the error variables for the request body parser
 func (tx *Transaction) generateRequestBodyError(err error) {
-	tx.variables.reqbodyError.Set("1")
-	tx.variables.reqbodyErrorMsg.Set(fmt.Sprintf("%s: %s", tx.variables.reqbodyProcessor.Get(), err.Error()))
+	tx.variables.recordRequestBodyError(err.Error())
 	tx.variables.reqbodyProcessorError.Set("1")
 	tx.variables.reqbodyProcessorErrorMsg.Set(err.Error())
+}
+
+// argumentsLimitExceededMsg is the request body error reason recorded when a
+// request body argument is dropped because SecArgumentsLimit was reached.
+const argumentsLimitExceededMsg = "SecArgumentsLimit exceeded"
+
+// recordRequestBodyError sets REQBODY_ERROR and adds reason to REQBODY_ERROR_MSG.
+// Reasons are joined with "; ", each prefixed with the active body processor, as
+// in "JSON: invalid JSON". A reason already recorded is not repeated.
+func (v *TransactionVariables) recordRequestBodyError(reason string) {
+	v.reqbodyError.Set("1")
+	current := v.reqbodyErrorMsg.Get()
+	processor := v.reqbodyProcessor.Get()
+	if hasReason(current, reason, processor) {
+		return
+	}
+	if processor != "" {
+		reason = processor + ": " + reason
+	}
+	if current != "" {
+		reason = current + "; " + reason
+	}
+	v.reqbodyErrorMsg.Set(reason)
+}
+
+// hasReason reports whether msg, a "; "-separated list of reasons, already holds
+// reason as a whole entry, bare or prefixed with processor.
+func hasReason(msg, reason, processor string) bool {
+	for msg != "" {
+		part, rest, _ := strings.Cut(msg, "; ")
+		if part == reason {
+			return true
+		}
+		if processor != "" && strings.HasPrefix(part, processor) {
+			if bare, ok := strings.CutPrefix(part[len(processor):], ": "); ok && bare == reason {
+				return true
+			}
+		}
+		msg = rest
+	}
+	return false
 }
 
 // generateResponseBodyError generates all the error variables for the response body parser

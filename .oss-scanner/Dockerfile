@@ -25,7 +25,7 @@ RUN go build ./... \
 # Compile (not run) the test binaries under every build tag CI uses, plus the race detector,
 # so the whole matrix is runnable offline from the Go build cache: see "Running tests" in AGENTS.md.
 RUN go vet ./... \
-    && for tags in "" coraza.no_memoize coraza.rule.multiphase_evaluation coraza.rule.no_regex_multiline \
+    && for tags in "" coraza.no_memoize coraza.rule.multiphase_evaluation coraza.rule.regex_multiline \
                    coraza.rule.case_sensitive_args_keys coraza.rule.mandatory_rule_id_check \
                    coraza.rule.rx_prefilter no_fs_access "no_fs_access,coraza.no_memoize"; do \
          go test -tags="$tags" -run '^$' ./... >/dev/null || exit 1; \
