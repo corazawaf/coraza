@@ -80,6 +80,16 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	multipartFilenameLanguageCol := v.MultipartFilenameLanguage()
 	multipartNameCol := v.MultipartName()
 	argsStored := 0
+	// addCountedField stores a field while fewer than SecArgumentsLimit are
+	// stored. Past the limit the field is dropped and the flag is set.
+	addCountedField := func(name, value string, quotedPrintable bool) {
+		if options.ArgumentLimit > 0 && argsStored >= options.ArgumentLimit {
+			v.ArgumentsLimitReached().(*collections.Single).Set("1")
+			return
+		}
+		addField(postCol, name, value, quotedPrintable)
+		argsStored++
+	}
 	tempWriter := bufio.NewWriterSize(nil, 4096)
 	for {
 		// NextRawPart keeps the transfer-encoding header and the bytes as sent.
@@ -261,7 +271,9 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			}
 			totalSize += size
 			if fields.readAsFieldByGo {
-				addField(postCol, p.FormName(), asField.String(), quotedPrintable)
+				// The copy Go reads as a field is an argument too, so it counts
+				// against SecArgumentsLimit like any other field.
+				addCountedField(p.FormName(), asField.String(), quotedPrintable)
 			}
 			filesCol.Add("", filename)
 			// Add, not SetIndex: a repeated filename must keep every size.
@@ -291,13 +303,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 				flagUnexpectedEOF(v)
 			}
 			totalSize += int64(len(data))
-			// Past SecArgumentsLimit fields are dropped and the flag is set.
-			if options.ArgumentLimit > 0 && argsStored >= options.ArgumentLimit {
-				v.ArgumentsLimitReached().(*collections.Single).Set("1")
-			} else {
-				addField(postCol, p.FormName(), string(data), quotedPrintable)
-				argsStored++
-			}
+			addCountedField(p.FormName(), string(data), quotedPrintable)
 			filesCombinedSizeCol.(*collections.Single).Set(fmt.Sprintf("%d", totalSize))
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				break
