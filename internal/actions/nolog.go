@@ -12,7 +12,8 @@ import (
 //
 // Description:
 // Prevents rule matches from appearing in both error and audit logs.
-// Although `nolog` implies `noauditlog`, you can override the former by using `nolog,auditlog`.
+// `nolog` implies `noauditlog` unless the same action list also carries `auditlog`, in any
+// order: `nolog,auditlog` and `auditlog,nolog` both send the match to the audit log only.
 //
 // Example:
 // ```seclang

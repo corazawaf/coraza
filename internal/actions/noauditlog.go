@@ -17,6 +17,8 @@ import (
 // Action `noauditlog` affects only on the current rule. If you prevent audit logging in one rule only,
 // a match in another rule will still cause audit logging to take place.
 // If you want to prevent audit logging from taking place, regardless of whether any rule matches, use `ctl:auditEngine=Off`.
+// A rule with `log` and `noauditlog` is still listed in an audit record written for another
+// reason, such as another rule's match or a relevant status.
 //
 // Example:
 // ```seclang
