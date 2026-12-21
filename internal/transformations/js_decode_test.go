@@ -57,6 +57,8 @@ func TestCJSDecode(t *testing.T) {
 		// 7 hex digits exceeds the 6-digit maximum: malformed, falls
 		// through to the generic escape handling unchanged.
 		{name: "extended escape seven digits exceeds max falls through", input: "\\u{1234567}", want: "u{1234567}"},
+		// Leading zeros do not count toward the 6-digit limit (GHSA-jcgr-2q8v-ffw2).
+		{name: "extended escape seven digits with leading zeros", input: "\\u{0000061}", want: "a"},
 		// Hex digits are case-insensitive, including in a leading-zero
 		// form that still has to fold.
 		{name: "extended escape hex case insensitive", input: "\\u{0FF5e}", want: "~"},
