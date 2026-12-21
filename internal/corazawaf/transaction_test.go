@@ -1820,6 +1820,40 @@ func TestTxSetServerName(t *testing.T) {
 	if err := tx.Close(); err != nil {
 		t.Fatalf("Failed to close transaction: %s", err.Error())
 	}
+
+	// SERVER_NAME is normalised as seclang-spec S006 decision 3 says
+	// (GHSA-xw42-fxgp-mrxq); normalising twice changes nothing.
+	names := map[string]string{
+		"":                        "",
+		"coraza.io":               "coraza.io",
+		"ADMIN.example.com":       "admin.example.com",
+		"admin.example.com:80":    "admin.example.com",
+		"admin.example.com.":      "admin.example.com",
+		"Admin.Example.Com.:8080": "admin.example.com",
+		"admin.example.com:":      "admin.example.com",
+		":80":                     "",
+		"[::1]":                   "[::1]",
+		"[::1]:8080":              "[::1]",
+		"[FE80::1]:443":           "[fe80::1]",
+		"[admin.example.com]":     "[admin.example.com]",
+		"[admin.example.com]:80":  "admin.example.com",
+		"[fe80::1%eth0]:80":       "[fe80::1%eth0]",
+		"[192.0.2.1]:80":          "192.0.2.1",
+		"[::ffff:192.0.2.1]:80":   "[::ffff:192.0.2.1]",
+		"::1":                     "::1",
+		"www.coraza.io:1:2":       "www.coraza.io:1:2",
+		"192.0.2.1:8080":          "192.0.2.1",
+		"\u212aey.example":        "\u212aey.example",
+		"xn--BCHER-KVA.example":   "xn--bcher-kva.example",
+	}
+	for in, want := range names {
+		if got := normalizeServerName(in); got != want {
+			t.Errorf("normalizeServerName(%q) = %q, want %q", in, got, want)
+		}
+		if got := normalizeServerName(want); got != want {
+			t.Errorf("normalizeServerName(%q) = %q, want it unchanged", want, got)
+		}
+	}
 }
 
 func TestTxAddArgument(t *testing.T) {

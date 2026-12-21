@@ -11,6 +11,8 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1074,11 +1076,57 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 //
 // The API consumer is in charge of retrieving the value (e.g. from the host header).
 // It is expected to be executed before calling ProcessRequestHeaders.
+// SERVER_NAME holds the value normalised by normalizeServerName.
 func (tx *Transaction) SetServerName(serverName string) {
 	if tx.lastPhase >= types.PhaseRequestHeaders {
 		tx.debugLogger.Warn().Msg("SetServerName has been called after ProcessRequestHeaders")
 	}
-	tx.variables.serverName.Set(serverName)
+	tx.variables.serverName.Set(normalizeServerName(serverName))
+}
+
+// normalizeServerName reduces a host value, such as a Host header, to the host
+// name SERVER_NAME holds (seclang-spec S006 decision 3): ASCII lower case,
+// without port or one trailing dot. An IPv6 literal keeps its brackets and loses
+// only a port after ']': "[::1]:8080" gives "[::1]". An IPv4 address in brackets
+// with a port loses both: "[192.0.2.1]:80" gives "192.0.2.1".
+//
+// The port is removed with net.SplitHostPort, as net/http's ServeMux does when
+// it routes by host: "[admin.example.com]:80" is routed to admin.example.com,
+// so that is its SERVER_NAME. A value net.SplitHostPort cannot split ("::1",
+// "a:b:c", "[admin.example.com]") is routed as that literal text, so it keeps
+// everything but the trailing dot and never turns into another host's name.
+//
+// The trailing dot is dropped because "admin.example.com." is the absolute form
+// of the same host name (RFC 1034 section 3.1). Only ASCII letters are lowered,
+// as host names are ASCII (RFC 1123, IDNA A-labels) and Unicode case mapping
+// would turn other names into ASCII ones ("\u212a" lowers to "k").
+// Normalising an already normal value returns it unchanged.
+func normalizeServerName(host string) string {
+	if strings.IndexByte(host, ':') >= 0 {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			if host[0] == '[' {
+				// Only an IPv6 address is written in brackets (RFC 3986 IP-literal);
+				// ServeMux routes "[192.0.2.1]:80" to 192.0.2.1.
+				if a, err := netip.ParseAddr(h); err == nil && a.Is6() {
+					h = "[" + h + "]"
+				}
+			}
+			host = h
+		}
+	}
+	host = strings.TrimSuffix(host, ".")
+	for i := 0; i < len(host); i++ {
+		if c := host[i]; 'A' <= c && c <= 'Z' {
+			b := []byte(host)
+			for j := i; j < len(b); j++ {
+				if 'A' <= b[j] && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return host
 }
 
 // ProcessRequestHeaders performs the analysis on the request headers.

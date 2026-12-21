@@ -91,7 +91,8 @@ func processRequest(tx types.Transaction, req *http.Request) (*types.Interruptio
 	// header. HTTP/2 and HTTP/3 carry no Host header: an empty Host there means none.
 	if !sawHostHeader && (req.Host != "" || (req.ProtoMajor == 1 && req.ProtoAtLeast(1, 1))) {
 		tx.AddRequestHeader("Host", req.Host)
-		// This connector relies on the host header (now host field) to populate ServerName
+		// This connector relies on the host header (now host field) to populate
+		// ServerName; SetServerName normalises it (GHSA-xw42-fxgp-mrxq).
 		tx.SetServerName(req.Host)
 	}
 
