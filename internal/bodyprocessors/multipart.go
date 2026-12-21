@@ -39,6 +39,10 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
 		v.MultipartStrictError().(*collections.Single).Set("1")
 	}
+	if unquotedBoundaryNeedsQuoting(mimeType) {
+		v.MultipartInvalidQuoting().(*collections.Single).Set("1")
+		v.MultipartStrictError().(*collections.Single).Set("1")
+	}
 	// A backend that finds the boundary by substring may frame the body
 	// differently; flag it, but keep parsing with the RFC value.
 	if substringBoundary(mimeType) != params["boundary"] {
@@ -1147,6 +1151,46 @@ func init() {
 	RegisterBodyProcessor("multipart", func() plugintypes.BodyProcessor {
 		return &multipartBodyProcessor{}
 	})
+}
+
+// unquotedBoundaryNeedsQuoting reports whether the boundary parameter is
+// unquoted and holds a character other than a letter, a digit or "+_-.", or
+// is sent in RFC 2231 form (boundary*0=, boundary*=).
+// mime.ParseMediaType accepts any RFC 2045 token there, apostrophe included,
+// but other parsers strip apostrophes (reading RFC 2231 charset'lang'value)
+// or end the value early, and split the body at another delimiter.
+// mime.ParseMediaType also builds the boundary from RFC 2231 sections, which
+// other parsers decode differently or ignore in favour of a plain boundary=.
+// No client sends a boundary that way, so any such parameter is flagged.
+func unquotedBoundaryNeedsQuoting(contentType string) bool {
+	const name = "boundary*"
+	rfc2231 := false
+	forEachParam(contentType, func(seg string) bool {
+		k, _, found := strings.Cut(seg, "=")
+		k = strings.TrimSpace(k)
+		if found && len(k) >= len(name) && strings.EqualFold(k[:len(name)], name) {
+			rfc2231 = true
+			return false
+		}
+		return true
+	})
+	if rfc2231 {
+		return true
+	}
+	raw, ok := findParam(contentType, "boundary")
+	if !ok || strings.HasPrefix(raw, `"`) {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		case c == '+', c == '_', c == '-', c == '.':
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // substringBoundary returns the boundary a parser that searches the header for
