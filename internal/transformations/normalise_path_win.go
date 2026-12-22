@@ -35,6 +35,17 @@ func normalisePathWin(data string) (string, bool, error) {
 	drive, rest = splitRelativeDrive(clean)
 	drive, rest = splitRelativeDrive(stripWindowsADS(drive + stripWindowsTrailingDotsAndSpaces(rest)))
 	stripped := drive + stripWindowsTrailingDotsAndSpaces(rest)
+	if stripped != clean {
+		// Stripping trailing dots/spaces or NTFS stream suffixes can reveal
+		// "." or ".." segments (for example, "public/.. /secret" ->
+		// "public/../secret") that the initial normalisePath pass could not see.
+		drive, rest = splitRelativeDrive(stripped)
+		renorm, _, err := normalisePath(rest)
+		if err != nil {
+			return renorm, false, err
+		}
+		stripped = drive + renorm
+	}
 
 	// Compare against the true original input rather than reusing
 	// normalisePath's own changed flag, which only sees the
@@ -139,21 +150,28 @@ func stripWindowsTrailingDotsAndSpaces(data string) string {
 		start = i + 1
 
 		if !isAllDots(seg) {
-			trimmed := strings.TrimRight(seg, ". ")
-			if trimmed == "" {
-				// The component was entirely dots/spaces (but not so
-				// uniformly dots that isAllDots caught it, e.g. " "):
-				// Windows drops it rather than resolving to an empty
-				// component, which would otherwise surface as "//".
-				// A blank first or last part still leaves its slash.
-				if i != len(data) && !wroteAny {
-					lead = true
-				} else if i == len(data) && (wroteAny || lead) {
-					buf.WriteByte('/')
+			// Preserve "." / ".." (and all-dot segments) when only trailing spaces
+			// follow them (e.g. ".. " -> "..", ". " -> "."), instead of stripping
+			// the dots away with TrimRight(seg, ". ").
+			noSpaces := strings.TrimRight(seg, " ")
+			if noSpaces != "" && isAllDots(noSpaces) {
+				seg = noSpaces
+			} else {
+				trimmed := strings.TrimRight(seg, ". ")
+				if trimmed == "" {
+					// The component was entirely spaces (e.g. " "):
+					// Windows drops it rather than resolving to an empty
+					// component, which would otherwise surface as "//".
+					// A blank first or last part still leaves its slash.
+					if i != len(data) && !wroteAny {
+						lead = true
+					} else if i == len(data) && (wroteAny || lead) {
+						buf.WriteByte('/')
+					}
+					continue
 				}
-				continue
+				seg = trimmed
 			}
-			seg = trimmed
 		}
 
 		if wroteAny || lead {

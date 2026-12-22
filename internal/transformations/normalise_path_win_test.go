@@ -115,6 +115,28 @@ func TestNormalisePathWin(t *testing.T) {
 			input: `file.txt. :s`,
 			want:  "file.txt",
 		},
+		// Stripping trailing dots/spaces or NTFS directory streams can reveal
+		// "." or ".." segments that must be collapsed by normalisePath.
+		{
+			input: `public\.. \secret\web.config`,
+			want:  "secret/web.config",
+		},
+		{
+			input: `public\. \web.config`,
+			want:  "public/web.config",
+		},
+		{
+			input: `public\..::$INDEX_ALLOCATION\secret\web.config`,
+			want:  "secret/web.config",
+		},
+		{
+			input: `C:\inetpub\wwwroot\.. \web.config`,
+			want:  "C:/inetpub/web.config",
+		},
+		{
+			input: `/a/b/.. :stream`,
+			want:  "/a/",
+		},
 	}
 
 	for _, tc := range tests {
