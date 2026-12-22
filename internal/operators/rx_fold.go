@@ -279,7 +279,6 @@ func (f *folder) class() {
 		f.b.WriteByte('^')
 		j++
 	}
-	var extra strings.Builder
 	for first := true; ; first = false {
 		if j >= len(e) {
 			f.i = j
@@ -313,16 +312,17 @@ func (f *folder) class() {
 			f.b.WriteString(e[j:end])
 			j = end
 		}
+		// A folded range follows its own member: after all of them, it would turn a
+		// closing literal - into a range operator.
 		if f.fold && !isSet {
 			for _, p := range [...]struct{ from, to, shift rune }{{'a', 'z', -32}, {'A', 'Z', 32}} {
 				if a, z := max(lo, p.from), min(hi, p.to); a <= z {
-					extra.WriteString(string(a+p.shift) + "-" + string(z+p.shift))
+					f.b.WriteString(string(a+p.shift) + "-" + string(z+p.shift))
 					f.changed = true
 				}
 			}
 		}
 	}
-	f.b.WriteString(extra.String())
 	f.b.WriteByte(']')
 	f.i = j + 1
 }
