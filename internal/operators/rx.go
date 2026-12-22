@@ -329,9 +329,21 @@ func matchesArbitraryBytes(expr string) bool {
 			decoded = append(decoded, expr[i:]...)
 			break
 		}
-		// Byte escapes are spelled \xNN, \x{NN} or octal \ooo.
+		// \Q...\E is literal text.
+		if expr[i+1] == 'Q' {
+			end := len(expr)
+			if n := strings.Index(expr[i:], `\E`); n != -1 {
+				end = i + n + 2
+			}
+			decoded = append(decoded, expr[i:end]...)
+			i = end - 1
+			continue
+		}
+		// Byte escapes are spelled \xNN, \x{NN} or octal \ooo. Any other escape is
+		// taken whole, so the second backslash of \\ does not start one.
 		if expr[i+1] != 'x' && (expr[i+1] < '0' || expr[i+1] > '7') {
-			decoded = append(decoded, expr[i])
+			decoded = append(decoded, expr[i], expr[i+1])
+			i++
 			continue
 		}
 

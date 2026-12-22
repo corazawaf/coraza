@@ -35,6 +35,7 @@ func TestRxByteEscapes(t *testing.T) {
 		{"CRS 941310 main pattern, second alternative", `\x{bc}[^>\x{be}]*[>\x{be}]|<[^\x{be}]*\x{be}`, "<test\xbe", true},
 		{"CRS 941310 main pattern, clean input", `\x{bc}[^>\x{be}]*[>\x{be}]|<[^\x{be}]*\x{be}`, "clean input", false},
 		{"unbraced then braced hex", `\xac\x{ed}`, "\xac\xed", true},
+		{"escaped backslash, then text", `^\\x80.$`, `\x80é`, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,6 +108,12 @@ func TestMatchesArbitraryBytes(t *testing.T) {
 		{"empty braces", `\x{}`, false},
 		{"braced hex with surrounding text", `foo\x{ff}bar`, true},
 		{"backslash not followed by x", `\n\t\r`, false},
+		{"escaped backslash", `\\x80`, false},
+		{"escaped backslash, octal", `\\200`, false},
+		{"escaped backslash before a byte escape", `\\\x80`, true},
+		{"quoted text", `\Q\x80\E`, false},
+		{"quoted text not closed", `\Q\x80`, false},
+		{"byte escape after quoted text", `\Qa\E\x80`, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
