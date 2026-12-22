@@ -15,13 +15,18 @@ func normalisePathWin(data string) (string, bool, error) {
 
 	// A drive letter directly followed by a name or dots ("C:..\x") is
 	// relative to the drive's current directory. Hold it out so the ".."
-	// is not taken for part of one component name.
+	// is not taken for part of one component name. Absolute "C:\..\x"
+	// intentionally passes through unchanged to match existing behavior.
 	drive, rest := splitRelativeDrive(strings.ReplaceAll(data, "\\", "/"))
+
+	// Strip trailing dots/spaces before the first normalisePath pass so
+	// spaced dot segments (for example, "public\.. \..\secret") collapse
+	// as real "." / ".." segments rather than cancelling a later "..".
+	rest = stripWindowsTrailingDotsAndSpaces(rest)
 	clean, _, err := normalisePath(rest)
 	if err != nil {
 		return clean, false, err
 	}
-	clean = drive + clean
 
 	// Windows resolves an NTFS Alternate Data Stream suffix ("file:stream",
 	// "file::$DATA") against the base file, and silently strips trailing
@@ -30,21 +35,26 @@ func normalisePathWin(data string) (string, bool, error) {
 	// for a WAF: a rule matching a blocklisted filename/extension against
 	// the normalized path can be defeated by appending either, while
 	// Windows/IIS still resolves the request to the exact blocked resource.
-	// Trim before and after the stream strip: either may expose what the other removes
-	// ("dir::$INDEX_ALLOCATION./x", "file.txt::$DATA/ ", "file.txt. :s").
-	drive, rest = splitRelativeDrive(clean)
-	drive, rest = splitRelativeDrive(stripWindowsADS(drive + stripWindowsTrailingDotsAndSpaces(rest)))
-	stripped := drive + stripWindowsTrailingDotsAndSpaces(rest)
-	if stripped != clean {
-		// Stripping trailing dots/spaces or NTFS stream suffixes can reveal
-		// "." or ".." segments (for example, "public/.. /secret" ->
-		// "public/../secret") that the initial normalisePath pass could not see.
-		drive, rest = splitRelativeDrive(stripped)
-		renorm, _, err := normalisePath(rest)
+	// Iterate until stable because stripping dots/spaces, stripping ADS
+	// suffixes, and collapsing newly exposed "." / ".." segments can each
+	// reveal work for the others (for example, "dir::$INDEX_ALLOCATION./x",
+	// "file.txt. :s", "public\..::$INDEX_ALLOCATION\secret\web.config",
+	// "/web.config:stream/. ").
+	stripped := drive + clean
+	for range 4 {
+		d, r := splitRelativeDrive(stripped)
+		d, r = splitRelativeDrive(stripWindowsADS(d + stripWindowsTrailingDotsAndSpaces(r)))
+		next := d + stripWindowsTrailingDotsAndSpaces(r)
+		d, r = splitRelativeDrive(next)
+		renorm, _, err := normalisePath(r)
 		if err != nil {
 			return renorm, false, err
 		}
-		stripped = drive + renorm
+		next = d + renorm
+		if next == stripped {
+			break
+		}
+		stripped = next
 	}
 
 	// Compare against the true original input rather than reusing

@@ -137,6 +137,18 @@ func TestNormalisePathWin(t *testing.T) {
 			input: `/a/b/.. :stream`,
 			want:  "/a/",
 		},
+		{
+			input: `public\.. \..\secret`,
+			want:  "../secret",
+		},
+		{
+			input: `/web.config:stream/. `,
+			want:  "/web.config/",
+		},
+		{
+			input: `C:\.. \secret`,
+			want:  "secret",
+		},
 	}
 
 	for _, tc := range tests {
