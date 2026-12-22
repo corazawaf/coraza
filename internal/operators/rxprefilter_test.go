@@ -374,6 +374,16 @@ func TestPrefilterCapturingCorrectness(t *testing.T) {
 			input:    "bd",
 			captures: map[int]string{0: "bd", 1: "b", 2: "d"},
 		},
+		{
+			pattern:  "(^Upload$)",
+			input:    "Upload",
+			captures: map[int]string{0: "Upload", 1: "Upload"},
+		},
+		{
+			pattern:  "(?i)((^upload$))",
+			input:    "UPLOAD",
+			captures: map[int]string{0: "UPLOAD", 1: "UPLOAD", 2: "UPLOAD"},
+		},
 	}
 
 	for _, tc := range tests {
