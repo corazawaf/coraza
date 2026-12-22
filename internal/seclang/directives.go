@@ -1969,7 +1969,11 @@ func updateActionBySingleID(id int, actions string, options *DirectiveOptions, u
 		},
 		defaultActions: map[types.RulePhase][]ruleAction{},
 	}
-	return rp.applyParsedActions(parsedActions)
+	if err := rp.applyParsedActions(parsedActions); err != nil {
+		return err
+	}
+	warnRestpathTransformations(options.WAF, rule)
+	return nil
 }
 
 // Description: Updates the target (variable) list of the specified rule(s) by tag.
