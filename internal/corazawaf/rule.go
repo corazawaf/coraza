@@ -251,10 +251,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		if chainLevel != chainLevelZero || r.MultiMatch {
 			// In order to support Msg and LogData for inner rules, we need to expand them now
 			if r.Msg != nil {
-				md.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+				md.Message_ = expandLogText(r.Msg, tx)
 			}
 			if r.LogData != nil {
-				md.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+				md.Data_ = expandLogText(r.LogData, tx)
 			}
 		}
 		matchedValues = append(matchedValues, md)
@@ -347,10 +347,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 						// log the matched data.
 						if chainLevel != chainLevelZero || !r.HasChain {
 							if r.Msg != nil {
-								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+								mr.Message_ = expandLogText(r.Msg, tx)
 							}
 							if r.LogData != nil {
-								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+								mr.Data_ = expandLogText(r.LogData, tx)
 							}
 						}
 
@@ -379,10 +379,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 							}
 							// Msg and LogData have to be expanded again because actions execution might have changed them
 							if r.Msg != nil {
-								mr.Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+								mr.Message_ = expandLogText(r.Msg, tx)
 							}
 							if r.LogData != nil {
-								mr.Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+								mr.Data_ = expandLogText(r.LogData, tx)
 							}
 						}
 
@@ -434,10 +434,10 @@ func (r *Rule) doEvaluate(logger debuglog.Logger, phase types.RulePhase, tx *Tra
 		// matches and to rely on MATCHED_* variables updated by the chain, not just by the first rule.
 		if r.HasChain || r.operator == nil {
 			if r.Msg != nil {
-				matchedValues[0].(*corazarules.MatchData).Message_ = corazarules.BoundLogText(r.Msg.Expand(tx))
+				matchedValues[0].(*corazarules.MatchData).Message_ = expandLogText(r.Msg, tx)
 			}
 			if r.LogData != nil {
-				matchedValues[0].(*corazarules.MatchData).Data_ = corazarules.BoundLogText(r.LogData.Expand(tx))
+				matchedValues[0].(*corazarules.MatchData).Data_ = expandLogText(r.LogData, tx)
 			}
 		}
 
@@ -576,15 +576,28 @@ func (r *Rule) transformArgBudget(arg types.MatchData, cache map[transformationK
 	return value, errs
 }
 
+type boundedExpander interface {
+	ExpandBounded(tx plugintypes.TransactionState, limit int) string
+}
+
+// expandLogText returns corazarules.BoundLogText(m.Expand(tx)), without building
+// the part that is cut.
+func expandLogText(m macro.Macro, tx plugintypes.TransactionState) string {
+	if b, ok := m.(boundedExpander); ok {
+		return b.ExpandBounded(tx, corazarules.MaxLogText)
+	}
+	return corazarules.BoundLogText(m.Expand(tx))
+}
+
 // expandRuleMessages stores the expanded msg and logdata in the RULE collection,
 // bounded like the matched rule's own copies so a large MATCHED_VAR is not kept twice.
 func (r *Rule) expandRuleMessages(tx *Transaction) {
 	ruleCol := tx.variables.rule
 	if r.Msg != nil {
-		ruleCol.SetIndex("msg", 0, corazarules.BoundLogText(r.Msg.Expand(tx)))
+		ruleCol.SetIndex("msg", 0, expandLogText(r.Msg, tx))
 	}
 	if r.LogData != nil {
-		ruleCol.SetIndex("logdata", 0, corazarules.BoundLogText(r.LogData.Expand(tx)))
+		ruleCol.SetIndex("logdata", 0, expandLogText(r.LogData, tx))
 	}
 }
 

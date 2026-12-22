@@ -196,4 +196,19 @@ func TestExpand(t *testing.T) {
 			t.Errorf("unexpected expansion: want %q, have %q", want, have)
 		}
 	})
+
+	t.Run("bounded is the start of the whole", func(t *testing.T) {
+		for _, texts := range [][]string{{"abcdef"}, {"abc", "def"}, {"", "abcdef", ""}, {"abcé", "f"}} {
+			m := &macro{}
+			for _, text := range texts {
+				m.tokens = append(m.tokens, macroToken{text, variables.Unknown, ""})
+			}
+			whole := m.Expand(nil)
+			for limit := 0; limit <= len(whole)+1; limit++ {
+				if want, have := whole[:min(limit, len(whole))], m.ExpandBounded(nil, limit); want != have {
+					t.Errorf("%q, limit %d: want %q, have %q", texts, limit, want, have)
+				}
+			}
+		}
+	})
 }

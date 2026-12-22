@@ -3002,6 +3002,50 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 	}
 }
 
+// BenchmarkRuleEvalLogData evaluates a rule with a CRS logdata on a short and on a long value.
+func BenchmarkRuleEvalLogData(b *testing.B) {
+	for _, size := range []int{100, 10_000, 1_000_000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			waf := NewWAF()
+			rule := NewRule()
+			rule.ID_ = 1000
+			rule.LogID_ = "1000"
+			rule.Phase_ = types.PhaseRequestHeaders
+			rule.operator = &ruleOperatorParams{
+				Operator: newTestUnconditionalMatch(b),
+				Function: "@unconditionalMatch",
+			}
+			if err := rule.AddVariable(variables.ArgsGet, "", false); err != nil {
+				b.Fatal(err)
+			}
+			var err error
+			if rule.Msg, err = macro.NewMacro("SQL Injection Attack"); err != nil {
+				b.Fatal(err)
+			}
+			if rule.LogData, err = macro.NewMacro("Matched Data: %{TX.0} found within %{MATCHED_VAR_NAME}: %{MATCHED_VAR}"); err != nil {
+				b.Fatal(err)
+			}
+			if err := waf.Rules.Add(rule); err != nil {
+				b.Fatal(err)
+			}
+			value := strings.Repeat("a", size)
+
+			b.ReportAllocs()
+			for b.Loop() {
+				tx := waf.NewTransaction()
+				tx.AddGetRequestArgument("q", value)
+				waf.Rules.Eval(types.PhaseRequestHeaders, tx)
+				if len(tx.matchedRules) != 1 {
+					b.Fatal("rule did not match")
+				}
+				if err := tx.Close(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestAuditLogArgsSurviveTransactionReuse(t *testing.T) {
 	tx := makeTransaction(t)
 	tx.AddGetRequestArgument("user", "alice")

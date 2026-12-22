@@ -141,6 +141,28 @@ func (m *macro) ExpandedLen(tx plugintypes.TransactionState) int {
 	return n
 }
 
+// ExpandBounded returns the first limit bytes of m.Expand(tx) without building
+// the rest. A cut result is a copy, so it does not keep a long value alive.
+func (m *macro) ExpandBounded(tx plugintypes.TransactionState, limit int) string {
+	if len(m.tokens) == 1 {
+		v := expandToken(tx, m.tokens[0])
+		if len(v) > limit {
+			return strings.Clone(v[:limit])
+		}
+		return v
+	}
+	res := strings.Builder{}
+	for _, token := range m.tokens {
+		v := expandToken(tx, token)
+		if room := limit - res.Len(); len(v) >= room {
+			res.WriteString(v[:room])
+			break
+		}
+		res.WriteString(v)
+	}
+	return res.String()
+}
+
 // compile is used to parse the input and generate the corresponding token
 // Example input: %{var.foo} and %{var.bar}
 // expected result:

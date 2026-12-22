@@ -191,6 +191,9 @@ func (mr *MatchedRule) Context() context.Context {
 
 const maxSizeLogMessage = 280
 
+// MaxLogText is the length BoundLogText cuts to.
+const MaxLogText = maxSizeLogMessage
+
 // maxExtraRuleDetails bounds how many matched values after the first are written to a log record.
 const maxExtraRuleDetails = 16
 
