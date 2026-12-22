@@ -289,7 +289,9 @@ func (f *folder) class() {
 			break
 		}
 		if strings.HasPrefix(e[j:], "[:") {
-			if end := strings.Index(e[j:], ":]"); end != -1 {
+			// "[:]" is not a class name, as in regexp/syntax.
+			if end := strings.Index(e[j+2:], ":]"); end != -1 {
+				end += 2
 				name := e[j : j+end+2]
 				if f.fold && (name == "[:upper:]" || name == "[:lower:]") {
 					name = "[:alpha:]"

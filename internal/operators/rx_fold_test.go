@@ -44,6 +44,8 @@ func TestRxCaseFoldAsciiOnly(t *testing.T) {
 		{`(?i)\x6b`, kelvin, false},
 		{`(?i)[[:upper:]]`, "a", true},
 		{`(?i)[k-m]`, "L", true},
+		{`(?i)^[[:]x`, ":X", true},
+		{`(?i)^[[:]x`, "xX", false},
 		{`(?i)[\]k]`, "K", true},
 		{`(?is)k`, "K", true},
 		{`(?i-s)k`, "K", true},

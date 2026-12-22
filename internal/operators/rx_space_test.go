@@ -32,6 +32,10 @@ func TestRxSpaceClassIncludesVerticalTab(t *testing.T) {
 		{"quoted text", `^a\Q\s\Eb$`, "a\vb", false},
 		{"quoted text literal", `^a\Q\s\Eb$`, `a\sb`, true},
 		{"posix class untouched", `^a[[:space:]]b$`, "a\vb", true},
+		{"posix class beside \\s", `^[[:digit:]\s]+$`, "1\v2", true},
+		{"posix class beside \\s, other input", `^[[:digit:]\s]+$`, "1:2", false},
+		{"set of [ and :", `^[[:]\s+x$`, ": x", true},
+		{"set of [ and :, no blank", `^[[:]\s+x$`, ":x", false},
 		{"binary matcher", `\xac\s\xed`, "\xac\v\xed", true},
 		{"other escapes untouched", `^\d\w$`, "1a", true},
 	}
