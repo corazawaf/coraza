@@ -544,20 +544,6 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 	rule.File_ = options.ParserConfig.ConfigFile
 	rule.Line_ = options.ParserConfig.LastLine
 
-	if options.WAF != nil && options.WAF.Logger != nil {
-		if vars, transforms := rule.RestpathNonLowercaseTransformations(); len(vars) > 0 && len(transforms) > 0 {
-			for _, v := range vars {
-				for _, t := range transforms {
-					options.WAF.Logger.Warn().
-						Int("rule_id", rule.ID_).
-						Str("variable", v).
-						Str("transformation", t).
-						Msg(fmt.Sprintf("@restpath on %s with t:%s: an encoded '/' or '?' ends a placeholder; use REQUEST_URI_RAW", v, t))
-				}
-			}
-		}
-	}
-
 	if parent := getLastRuleExpectingChain(options.WAF); parent != nil {
 		parsed, _ := parseActions(options.WAF.Logger, rawActions)
 		if hasDisruptiveActions(parsed) {
@@ -574,6 +560,7 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 		// While the ID_ will be kept to 0 being a chain rule, the LogID_ is meant to be
 		// the printable ID that represents the chain rule, therefore the parent's ID is inherited.
 		rule.LogID_ = parent.LogID_
+		warnRestpathTransformations(options.WAF, rule)
 		lastChain := parent
 		for lastChain.Chain != nil {
 			lastChain = lastChain.Chain
@@ -594,7 +581,37 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 		// we only want Raw for the parent
 		rule.Raw_ = options.Raw
 	}
+	warnRestpathTransformations(options.WAF, rule)
 	return rule, nil
+}
+
+func warnRestpathTransformations(waf *corazawaf.WAF, rule *corazawaf.Rule) {
+	if waf == nil || waf.Logger == nil || rule == nil {
+		return
+	}
+	vars, transforms := rule.RestpathNonLowercaseTransformations()
+	if len(vars) == 0 || len(transforms) == 0 {
+		return
+	}
+	ruleID := rule.ID_
+	if ruleID == 0 && rule.ParentID_ != 0 {
+		ruleID = rule.ParentID_
+	}
+	for _, v := range vars {
+		for _, t := range transforms {
+			ev := waf.Logger.Warn().
+				Int("rule_id", ruleID).
+				Str("variable", v).
+				Str("transformation", t)
+			if rule.File_ != "" {
+				ev = ev.Str("file", rule.File_)
+			}
+			if rule.Line_ > 0 {
+				ev = ev.Int("line", rule.Line_)
+			}
+			ev.Msg(fmt.Sprintf("@restpath on %s with t:%s: an encoded '/' or '?' ends a placeholder; use REQUEST_URI_RAW", v, t))
+		}
+	}
 }
 
 func parseActionOperator(data string) (vars string, op string, actions string, err error) {

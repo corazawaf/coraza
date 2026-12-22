@@ -870,7 +870,7 @@ func (r *Rule) RestpathNonLowercaseTransformations() ([]string, []string) {
 	}
 	var vars []string
 	for _, v := range r.variables {
-		if v.Count {
+		if v.Count || isFullyNegatedVariable(v) {
 			continue
 		}
 		if v.Variable == variables.RequestURI || v.Variable == variables.RequestFilename {
@@ -890,6 +890,15 @@ func (r *Rule) RestpathNonLowercaseTransformations() ([]string, []string) {
 		return nil, nil
 	}
 	return vars, transforms
+}
+
+func isFullyNegatedVariable(v ruleVariableParams) bool {
+	for _, ex := range v.Exceptions {
+		if ex.KeyStr == "" && ex.KeyRx == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // ClearTransformations clears all the transformations

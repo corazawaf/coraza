@@ -718,6 +718,23 @@ func TestRestpathTransformationWarning(t *testing.T) {
 			rule:       `SecRule REQUEST_URI "@rx /users/" "id:9,phase:1,pass,t:normalizePath"`,
 			wantNoWarn: true,
 		},
+		{
+			name:       "fully negated REQUEST_URI with REQUEST_URI_RAW does not warn",
+			rule:       `SecRule REQUEST_URI|REQUEST_URI_RAW|!REQUEST_URI "@restpath /users/{id}" "id:10,phase:1,pass,t:urlDecode"`,
+			wantNoWarn: true,
+		},
+		{
+			name: "SecRuleUpdateActionById adding non-lowercase transformation warns",
+			rule: "SecRule REQUEST_URI \"@restpath /users/{id}\" \"id:11,phase:1,pass\"\n" +
+				"SecRuleUpdateActionById 11 \"t:urlDecode\"",
+			wantWarnContain: []string{"[WARN]", "rule_id=11", "@restpath on REQUEST_URI with t:urlDecode"},
+		},
+		{
+			name: "chain child @restpath rule logs parent rule_id",
+			rule: "SecRule REQUEST_METHOD \"@streq GET\" \"id:12,phase:1,pass,chain\"\n" +
+				"\tSecRule REQUEST_URI \"@restpath /users/{id}\" \"t:urlDecode\"",
+			wantWarnContain: []string{"[WARN]", "rule_id=12", "@restpath on REQUEST_URI with t:urlDecode"},
+		},
 	}
 
 	for _, tt := range tests {
