@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -97,6 +98,7 @@ func (v ruleVariableParams) writtenVariable() variables.RuleVariable {
 }
 
 type ruleTransformationParams struct {
+	Name string
 	// The transformation function to be used
 	Function plugintypes.Transformation
 }
@@ -850,10 +852,44 @@ func (r *Rule) AddTransformation(name string, t plugintypes.Transformation) erro
 	if t == nil || name == "" {
 		return fmt.Errorf("invalid transformation %q not found", name)
 	}
-	r.transformations = append(r.transformations, ruleTransformationParams{Function: t})
+	r.transformations = append(r.transformations, ruleTransformationParams{Name: name, Function: t})
 	r.transformationsID = transformationID(r.transformationsID, name)
 	r.transformationPrefixIDs = append(r.transformationPrefixIDs, r.transformationsID)
 	return nil
+}
+
+// RestpathNonLowercaseTransformations reports any REQUEST_URI or REQUEST_FILENAME
+// targets and non-lowercase transformations when the rule uses the @restpath operator.
+func (r *Rule) RestpathNonLowercaseTransformations() ([]string, []string) {
+	if r.operator == nil {
+		return nil, nil
+	}
+	op := strings.TrimPrefix(strings.TrimPrefix(r.operator.Function, "!"), "@")
+	if !strings.EqualFold(op, "restpath") {
+		return nil, nil
+	}
+	var vars []string
+	for _, v := range r.variables {
+		if v.Count {
+			continue
+		}
+		if v.Variable == variables.RequestURI || v.Variable == variables.RequestFilename {
+			vars = append(vars, v.Variable.Name())
+		}
+	}
+	if len(vars) == 0 {
+		return nil, nil
+	}
+	var transforms []string
+	for _, t := range r.transformations {
+		if !strings.EqualFold(t.Name, "lowercase") {
+			transforms = append(transforms, t.Name)
+		}
+	}
+	if len(transforms) == 0 {
+		return nil, nil
+	}
+	return vars, transforms
 }
 
 // ClearTransformations clears all the transformations

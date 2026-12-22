@@ -665,3 +665,82 @@ SecRule REQUEST_URI "b" "t:none"`,
 		})
 	}
 }
+
+func TestRestpathTransformationWarning(t *testing.T) {
+	tests := []struct {
+		name            string
+		rule            string
+		wantWarnContain []string
+		wantNoWarn      bool
+	}{
+		{
+			name:            "REQUEST_URI with t:normalizePath warns",
+			rule:            `SecRule REQUEST_URI "@restpath /users/{id}" "id:1,phase:1,pass,t:normalizePath"`,
+			wantWarnContain: []string{"[WARN]", "@restpath on REQUEST_URI with t:normalizePath", "REQUEST_URI_RAW"},
+		},
+		{
+			name:            "REQUEST_FILENAME with t:urlDecode warns",
+			rule:            `SecRule REQUEST_FILENAME "@restpath /users/{id}" "id:2,phase:1,pass,t:urlDecode"`,
+			wantWarnContain: []string{"[WARN]", "@restpath on REQUEST_FILENAME with t:urlDecode", "REQUEST_URI_RAW"},
+		},
+		{
+			name:            "negated !@restpath on REQUEST_URI with t:normalizePath warns",
+			rule:            `SecRule REQUEST_URI "!@restpath /users/{id}" "id:3,phase:1,pass,t:normalizePath"`,
+			wantWarnContain: []string{"[WARN]", "@restpath on REQUEST_URI with t:normalizePath"},
+		},
+		{
+			name:            "t:lowercase plus t:normalizePath warns for normalizePath",
+			rule:            `SecRule REQUEST_URI "@restpath /users/{id}" "id:4,phase:1,pass,t:lowercase,t:normalizePath"`,
+			wantWarnContain: []string{"[WARN]", "@restpath on REQUEST_URI with t:normalizePath"},
+		},
+		{
+			name:       "REQUEST_URI with no transformation does not warn",
+			rule:       `SecRule REQUEST_URI "@restpath /users/{id}" "id:5,phase:1,pass"`,
+			wantNoWarn: true,
+		},
+		{
+			name:       "REQUEST_URI with only t:lowercase does not warn",
+			rule:       `SecRule REQUEST_URI "@restpath /users/{id}" "id:6,phase:1,pass,t:lowercase"`,
+			wantNoWarn: true,
+		},
+		{
+			name:       "REQUEST_URI with t:none clearing prior transformation does not warn",
+			rule:       `SecRule REQUEST_URI "@restpath /users/{id}" "id:7,phase:1,pass,t:normalizePath,t:none,t:lowercase"`,
+			wantNoWarn: true,
+		},
+		{
+			name:       "REQUEST_URI_RAW with t:normalizePath does not warn",
+			rule:       `SecRule REQUEST_URI_RAW "@restpath /users/{id}" "id:8,phase:1,pass,t:normalizePath"`,
+			wantNoWarn: true,
+		},
+		{
+			name:       "non-restpath operator with t:normalizePath does not warn",
+			rule:       `SecRule REQUEST_URI "@rx /users/" "id:9,phase:1,pass,t:normalizePath"`,
+			wantNoWarn: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			logsBuf := &bytes.Buffer{}
+			waf.Logger = debuglog.Default().WithLevel(debuglog.LevelWarn).WithOutput(logsBuf)
+			p := NewParser(waf)
+			if err := p.FromString(tt.rule); err != nil {
+				t.Fatalf("unexpected parse error: %v", err)
+			}
+			got := logsBuf.String()
+			if tt.wantNoWarn {
+				if got != "" {
+					t.Errorf("expected no warning, got %q", got)
+				}
+				return
+			}
+			for _, sub := range tt.wantWarnContain {
+				if !strings.Contains(got, sub) {
+					t.Errorf("expected warning containing %q, got %q", sub, got)
+				}
+			}
+		})
+	}
+}

@@ -544,6 +544,20 @@ func ParseRule(options RuleOptions) (*corazawaf.Rule, error) {
 	rule.File_ = options.ParserConfig.ConfigFile
 	rule.Line_ = options.ParserConfig.LastLine
 
+	if options.WAF != nil && options.WAF.Logger != nil {
+		if vars, transforms := rule.RestpathNonLowercaseTransformations(); len(vars) > 0 && len(transforms) > 0 {
+			for _, v := range vars {
+				for _, t := range transforms {
+					options.WAF.Logger.Warn().
+						Int("rule_id", rule.ID_).
+						Str("variable", v).
+						Str("transformation", t).
+						Msg(fmt.Sprintf("@restpath on %s with t:%s: an encoded '/' or '?' ends a placeholder; use REQUEST_URI_RAW", v, t))
+				}
+			}
+		}
+	}
+
 	if parent := getLastRuleExpectingChain(options.WAF); parent != nil {
 		parsed, _ := parseActions(options.WAF.Logger, rawActions)
 		if hasDisruptiveActions(parsed) {
