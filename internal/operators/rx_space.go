@@ -63,7 +63,9 @@ func pcreSpaceClasses(expr string) string {
 				i++
 			}
 		case c == '[' && inClass && i+1 < len(expr) && expr[i+1] == ':':
-			if end := strings.Index(expr[i:], ":]"); end != -1 {
+			// "[:]" is not a class name, as in regexp/syntax.
+			if end := strings.Index(expr[i+2:], ":]"); end != -1 {
+				end += 2
 				b.WriteString(expr[i : i+end+2])
 				i += end + 1
 			} else {
