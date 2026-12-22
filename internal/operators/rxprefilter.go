@@ -1344,10 +1344,7 @@ func buildCombinedPF(v combinedRequired, ci bool, re *syntax.Regexp) func(string
 // parsed the original rule pattern without the (?m) flag (i.e. options.Arguments,
 // not the (?sm)-wrapped data string from newRX).
 func extractExactMatch(re *syntax.Regexp) (lit string, ci bool) {
-	// Unwrap outer captures that regexp/syntax sometimes emits.
-	for re.Op == syntax.OpCapture {
-		re = re.Sub[0]
-	}
+	// A capture group is not unwrapped: the caller stores TX:0 only.
 	if re.Op != syntax.OpConcat || len(re.Sub) != 3 {
 		return "", false
 	}
