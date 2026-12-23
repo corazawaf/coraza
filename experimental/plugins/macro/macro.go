@@ -171,6 +171,16 @@ func isValidMacroChar(c byte) bool {
 	return c == '[' || c == ']' || c == '.' || c == '_' || c == '-' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
 }
 
+// Variables calls yield with each variable the macro expands and its key, until
+// yield returns false.
+func (m *macro) Variables(yield func(v variables.RuleVariable, key string) bool) {
+	for _, token := range m.tokens {
+		if token.variable != variables.Unknown && !yield(token.variable, token.key) {
+			return
+		}
+	}
+}
+
 // String returns the original string
 func (m *macro) String() string {
 	return m.original

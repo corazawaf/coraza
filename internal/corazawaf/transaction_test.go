@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"regexp"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -2830,60 +2829,51 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 	}
 }
 
-// Masking of query and body pairs is covered by the sanitise.yaml and
-// sanitise_limit.yaml profiles. These are the pair shapes their requests do not
+// Masking of query and body pairs is covered by the sanitize.yaml and
+// sanitize_limit.yaml profiles. These are the pair shapes their requests do not
 // have.
-func TestSanitiseURLEncoded(t *testing.T) {
-	sanitised := map[string]struct{}{"password": {}}
+func TestSanitizeURLEncoded(t *testing.T) {
+	sanitized := map[string]struct{}{"password": {}}
 	tests := []struct {
 		name string
 		in   string
 		want string
 	}{
 		{"splits on the separator the argument parsers use", "x=1;password=s3cret&y=2", "x=1;password=s3cret&y=2"},
-		{"empty value is kept empty", "password=&x=1", "password=&x=1"},
+		{"an empty value gets the same mask", "password=&x=1", "password=**sanitized**&x=1"},
 		{"pair without a value is untouched", "password&x=1", "password&x=1"},
 		{"empty input", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, masked := sanitiseURLEncoded(tt.in, sanitised)
-			if got != tt.want {
-				t.Errorf("sanitiseURLEncoded(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-			if len(masked) != 0 {
-				t.Errorf("masked values = %q, want none", masked)
+			if got := sanitizeURLEncoded(tt.in, sanitized); got != tt.want {
+				t.Errorf("sanitizeURLEncoded(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
 }
 
-// Masking of a path argument is covered by the sanitise.yaml profile, for a
+// Masking of a path argument is covered by the sanitize.yaml profile, for a
 // whole segment and for a value inside one. These are the paths its requests
 // do not have.
-func TestSanitisePath(t *testing.T) {
+func TestSanitizePath(t *testing.T) {
 	tests := []struct {
-		name       string
-		in         string
-		values     []string
-		want       string
-		wantMasked []string
+		name   string
+		in     string
+		values []string
+		want   string
 	}{
-		{"a value spanning segments is masked where it appears", "/static/a/b/c.js", []string{"a/b"}, "/static/***/c.js", nil},
-		{"a plus sign in a segment is literal", "/k/a+b", []string{"a+b"}, "/k/***", []string{"a+b"}},
-		{"a segment that only decodes to a space is not a plus", "/k/a+b", []string{"a b"}, "/k/a+b", nil},
-		{"the query is left alone", "/k/abc?next=abc", []string{"abc"}, "/k/***?next=abc", []string{"abc"}},
-		{"an encoded value inside a segment is not found", "/files/report-p%40ss.pdf", []string{"p@ss"}, "/files/report-p%40ss.pdf", nil},
-		{"no values", "/k/abc", nil, "/k/abc", nil},
+		{"a value spanning segments is masked where it appears", "/static/ab/cd/e.js", []string{"ab/cd"}, "/static/**sanitized**/e.js"},
+		{"a short value is masked only as a whole segment", "/a/banana", []string{"a"}, "/**sanitized**/banana"},
+		{"a plus sign in a segment is literal", "/k/a+b", []string{"a+b"}, "/k/**sanitized**"},
+		{"a segment that only decodes to a space is not a plus", "/k/a+b", []string{"a b"}, "/k/a+b"},
+		{"an encoded value inside a segment is not found", "/files/report-p%40ss.pdf", []string{"p@ss"}, "/files/report-p%40ss.pdf"},
+		{"no values", "/k/abc", nil, "/k/abc"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, masked := sanitisePath(tt.in, tt.values)
-			if got != tt.want {
-				t.Errorf("sanitisePath(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-			if !slices.Equal(masked, tt.wantMasked) {
-				t.Errorf("masked values = %q, want %q", masked, tt.wantMasked)
+			if got := sanitizePath(tt.in, tt.values); got != tt.want {
+				t.Errorf("sanitizePath(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
@@ -2898,104 +2888,169 @@ func TestMaskValues(t *testing.T) {
 		many[i] = "zz" + strconv.Itoa(i)
 	}
 	tests := []struct {
-		name       string
-		in         string
-		values     []string
-		budget     int
-		want       string
-		wantBudget int
+		name   string
+		in     string
+		values []string
+		budget int
+		want   string
 	}{
-		{"every occurrence of every value is masked", "pw hunter22 tok abc, again hunter22", []string{"hunter22", "abc"}, 0, "pw ******** tok ***, again ********", 0},
-		{"values are taken in the order given", "abcd", []string{"abcd", "bc"}, 0, "****", 0},
-		{"a few values are looked for without a budget", "nothing here", many[:maskSearchPasses], 0, "nothing here", 0},
+		{"every occurrence of every value is masked", "pw hunter22 tok abc, again hunter22", []string{"hunter22", "abc"}, 0, "pw **sanitized** tok **sanitized**, again **sanitized**"},
+		{"values that overlap or touch share one mask", "xabcdbcy", []string{"bc", "abcd"}, 0, "x**sanitized**y"},
+		{"a value is not looked for in a mask", "hunter22 tok", []string{"hunter22", "sanitized"}, 0, "**sanitized** tok"},
+		{"a few values are looked for without a budget", "nothing here", many[:maskSearchPasses], 0, "nothing here"},
 		// Each value costs the length of the text: with maskSearchPasses at 16,
 		// the 17 values of many cost 85 in the 5 bytes of "ab cd", and 18 cost 90.
-		{"more values take their work from the budget", "ab cd", append([]string{"cd"}, many...), 100, "ab **", 10},
-		{"work equal to the budget is done", "ab cd", many, 85, "ab cd", 0},
-		{"work over the budget masks the text whole and keeps the budget", "ab cd", many, 84, "*****", 84},
-		{"no values costs nothing", "text", nil, 5, "text", 5},
-		{"empty text costs nothing", "", many, 5, "", 5},
+		{"more values take their work from the budget", "ab cd", append([]string{"cd"}, many...), 90, "ab **sanitized**"},
+		{"work over the budget masks the text whole", "ab cd", many, 84, "**sanitized**"},
+		{"no values", "text", nil, 0, "text"},
+		{"empty text", "", many, 0, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, left := maskValues(tt.in, tt.values, tt.budget)
-			if got != tt.want {
+			if got := maskValues(tt.in, tt.values, tt.budget); got != tt.want {
 				t.Errorf("maskValues(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-			if left != tt.wantBudget {
-				t.Errorf("budget left = %d, want %d", left, tt.wantBudget)
 			}
 		})
 	}
 }
 
-// Not a profile: the harness cannot make the buffered request body unreadable.
-// The record must leave the body out and must not read it a second time, since
-// a body that a later read returned would be logged without having been masked.
-func TestAuditLogReadsSanitisedRequestBodyOnce(t *testing.T) {
+// Not a profile: the harness cannot count the reads of the buffered request
+// body or make it unreadable. The body is read once, for the request body part
+// only, and a body that cannot be read is left out of the record.
+func TestAuditLogReadsSanitizedRequestBody(t *testing.T) {
 	if !environment.HasAccessToFS {
 		t.Skip("skipping test as it requires access to filesystem")
 	}
+	tests := []struct {
+		name      string
+		parts     string
+		wantReads int
+	}{
+		{"the request body part reads it once", "ABCKZ", 1},
+		{"without the request body part it is not read", "ABKZ", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			waf := NewWAF()
+			waf.RequestBodyAccess = true
+			// A body over the in-memory limit is kept in a temporary file, and
+			// closing that file makes every read of the body fail.
+			waf.SetRequestBodyInMemoryLimit(8)
+			tx := waf.NewTransaction()
+			tx.AuditLogParts = types.AuditLogParts(tt.parts)
+			tx.ProcessURI("/login", "POST", "HTTP/1.1")
+			tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
+			tx.ProcessRequestHeaders()
+			const body = "user=bob&password=hunter22"
+			if _, _, err := tx.WriteRequestBody([]byte(body)); err != nil {
+				t.Fatalf("Failed to write request body: %s", err.Error())
+			}
+			if _, err := tx.ProcessRequestBody(); err != nil {
+				t.Fatalf("Failed to process request body: %s", err.Error())
+			}
+			tx.SanitizeArg("password")
+			// The entry of a rule that matched REQUEST_BODY is masked from the
+			// variable, not from another read of the buffer.
+			tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{
+				Audit_: true,
+				Rule_:  &corazarules.RuleMetadata{ID_: 1},
+				MatchedDatas_: []types.MatchData{&corazarules.MatchData{
+					Variable_: variables.RequestBody,
+					Value_:    body,
+					Message_:  "body seen",
+				}},
+			})
+
+			file := tx.requestBodyBuffer.writer
+			if file == nil {
+				t.Fatal("request body was not buffered in a file")
+			}
+			t.Cleanup(func() { os.Remove(file.Name()) })
+			if err := file.Close(); err != nil {
+				t.Fatalf("Failed to close the request body file: %s", err.Error())
+			}
+
+			readers := len(tx.requestBodyBuffer.readers)
+			al := tx.AuditLog()
+			if body := al.Transaction().Request().Body(); body != "" {
+				t.Errorf("request body = %q, want it left out", body)
+			}
+			if got := len(tx.requestBodyBuffer.readers) - readers; got != tt.wantReads {
+				t.Errorf("request body was read %d times, want %d", got, tt.wantReads)
+			}
+			// Close reports the file that this test already closed.
+			_ = tx.Close()
+		})
+	}
+}
+
+// Not a profile: the ARGS copy of the record is read by formatters, not by
+// rules. A key has to find in it what it finds in ARGS, in either build.
+func TestAuditLogSanitizedArgsFindKeysAsArgsDoes(t *testing.T) {
+	tx := NewWAF().NewTransaction()
+	tx.ProcessURI("/?Password=abc123", "GET", "HTTP/1.1")
+	tx.SanitizeArg("password")
+
+	want := tx.variables.args.Get("Password")
+	got := tx.AuditLog().Transaction().Request().Args().Get("Password")
+	if len(got) != len(want) {
+		t.Fatalf("the record finds %d values for the key, ARGS finds %d", len(got), len(want))
+	}
+	for _, v := range got {
+		if v != "**sanitized**" {
+			t.Errorf("value = %q, want it masked", v)
+		}
+	}
+}
+
+// Not a profile: the harness does not see what the error callback gets, which
+// is what connectors write their error log from.
+func TestErrorCallbackGetsSanitizedRule(t *testing.T) {
 	waf := NewWAF()
-	waf.RequestBodyAccess = true
-	// A body over the in-memory limit is kept in a temporary file, and closing
-	// that file makes every read of the body fail.
-	waf.SetRequestBodyInMemoryLimit(8)
+	var got []types.MatchedRule
+	waf.SetErrorCallback(func(mr types.MatchedRule) { got = append(got, mr) })
 	tx := waf.NewTransaction()
-	tx.AuditLogParts = types.AuditLogParts("ABCKZ")
-	tx.ProcessURI("/login", "POST", "HTTP/1.1")
-	tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
-	tx.ProcessRequestHeaders()
-	const body = "user=bob&password=%68unter22"
-	if _, _, err := tx.WriteRequestBody([]byte(body)); err != nil {
-		t.Fatalf("Failed to write request body: %s", err.Error())
-	}
-	if _, err := tx.ProcessRequestBody(); err != nil {
-		t.Fatalf("Failed to process request body: %s", err.Error())
-	}
-	if got := tx.variables.argsPost.Get("password"); len(got) != 1 || got[0] != "hunter22" {
-		t.Fatalf("ARGS_POST:password = %q, want it parsed from the body", got)
-	}
-	tx.SanitiseArg("password")
-	// A rule that matched REQUEST_BODY while it could be read logged the body as
-	// the client spelled it.
-	tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{
-		Audit_: true,
-		Rule_:  &corazarules.RuleMetadata{ID_: 1},
-		MatchedDatas_: []types.MatchData{&corazarules.MatchData{
-			Variable_: variables.RequestBody,
-			Value_:    body,
-			Message_:  "body seen",
-			Data_:     "body " + body,
-		}},
-	})
+	tx.ProcessURI("/?password=hunter22", "GET", "HTTP/1.1")
 
-	file := tx.requestBodyBuffer.writer
-	if file == nil {
-		t.Fatal("request body was not buffered in a file")
+	rule := NewRule()
+	rule.ID_ = 1
+	rule.Log = true
+	logdata, err := macro.NewMacro("data %{MATCHED_VAR}")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Remove(file.Name()) })
-	if err := file.Close(); err != nil {
-		t.Fatalf("Failed to close the request body file: %s", err.Error())
+	rule.LogData = logdata
+	match := func() {
+		tx.MatchRule(rule, []types.MatchData{&corazarules.MatchData{
+			Variable_: variables.ArgsGet,
+			Key_:      "password",
+			Value_:    "hunter22",
+			Message_:  "seen",
+			Data_:     "data hunter22",
+		}})
 	}
+	match()
+	tx.SanitizeArg("password")
+	match()
 
-	readers := len(tx.requestBodyBuffer.readers)
-	al := tx.AuditLog()
-	if body := al.Transaction().Request().Body(); body != "" {
-		t.Errorf("request body = %q, want it left out after a failed read", body)
+	if len(got) != 2 {
+		t.Fatalf("callback ran %d times, want 2", len(got))
 	}
-	if got := len(tx.requestBodyBuffer.readers) - readers; got != 1 {
-		t.Errorf("request body was read %d times, want 1", got)
+	// A line written before the action ran is not taken back.
+	if got[0].MatchedDatas()[0].Value() != "hunter22" {
+		t.Errorf("value before the action = %q, want it unchanged", got[0].MatchedDatas()[0].Value())
 	}
-	// Without the body the redactor does not know how the password was spelled
-	// in it, so it cannot search the message and has to mask it whole.
-	messages := al.Messages()
-	if len(messages) != 1 {
-		t.Fatalf("got %d messages, want 1", len(messages))
+	md := got[1].MatchedDatas()[0]
+	for name, s := range map[string]string{
+		"error log": got[1].ErrorLog(), "uri": got[1].URI(), "data": got[1].Data(),
+		"match value": md.Value(), "match data": md.Data(),
+	} {
+		if strings.Contains(s, "hunter22") {
+			t.Errorf("%s has the sanitized value: %s", name, s)
+		}
 	}
-	if data := messages[0].Data().Data(); strings.Contains(data, "%68unter22") {
-		t.Errorf("message data = %q, want the password masked as the body spelled it", data)
+	// Rules and callers that inspect the match still get the original.
+	if v := tx.MatchedRules()[1].MatchedDatas()[0].Value(); v != "hunter22" {
+		t.Errorf("MatchedRules value = %q, want the original", v)
 	}
-	// Close reports the file that this test already closed.
-	_ = tx.Close()
 }

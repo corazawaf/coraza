@@ -107,6 +107,13 @@ type MatchedRule struct {
 	Rule_ types.RuleMetadata
 
 	Context_ context.Context
+
+	// Macros_ is the rule that matched. The audit log redactor asks it which
+	// variables the message and log data were expanded from.
+	Macros_ any
+	// ErrorLogRule_ is the copy with masked values that ErrorLog uses, or nil
+	// when no sanitize* action had run when the rule matched.
+	ErrorLogRule_ *MatchedRule
 }
 
 var _ types.MatchedRule = (*MatchedRule)(nil)
@@ -258,6 +265,9 @@ func (mr MatchedRule) AuditLog() string {
 
 // ErrorLog returns the same as audit log but without matchData
 func (mr MatchedRule) ErrorLog() string {
+	if mr.ErrorLogRule_ != nil {
+		return mr.ErrorLogRule_.ErrorLog()
+	}
 	matchData := mr.MatchedDatas_[0]
 	msg := matchData.Message()
 	for _, md := range mr.MatchedDatas_ {

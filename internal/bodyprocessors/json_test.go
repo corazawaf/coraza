@@ -745,30 +745,27 @@ func TestMaskJSONValues(t *testing.T) {
 		maxRecursion int
 		match        func(string) bool
 		want         string
-		wantMasked   []string
 		wantComplete bool
 	}{
-		{"string keeps its quotes", `{"user":"bob","password":"s3cret"}`, 10, names("json.password"), `{"user":"bob","password":"******"}`, []string{"s3cret"}, true},
-		{"key is matched after unescaping", `{"pass\u0077ord":"s3cret"}`, 10, names("json.password"), `{"pass\u0077ord":"******"}`, []string{"s3cret"}, true},
-		{"number and boolean are masked whole", `{"pin":1234,"admin":true}`, 10, names("json.pin", "json.admin"), `{"pin":****,"admin":****}`, []string{"1234", "true"}, true},
-		{"null and empty string have nothing to mask", `{"a":null,"b":""}`, 10, names("json.a", "json.b"), `{"a":null,"b":""}`, nil, true},
-		{"nested object and array index", `{"a":{"b":"x1"},"l":["y2","z3"]}`, 10, names("json.a.b", "json.l.1"), `{"a":{"b":"**"},"l":["y2","**"]}`, []string{"x1", "z3"}, true},
-		{"a repeated name is masked every time", `{"password":"x1","password":"y2"}`, 10, names("json.password"), `{"password":"**","password":"**"}`, []string{"x1", "y2"}, true},
-		{"a literal dotted name collides with the nested path", `{"a":{"b":"x1"},"a.b":"y2"}`, 10, names("json.a.b"), `{"a":{"b":"**"},"a.b":"**"}`, []string{"x1", "y2"}, true},
-		{"top-level array", `["x1","y2"]`, 10, names("json.0"), `["**","y2"]`, []string{"x1"}, true},
-		{"no selected key", `{"user":"bob"}`, 10, names("json.password"), `{"user":"bob"}`, nil, true},
-		{"nesting past the recursion limit is not complete", `{"a":{"b":"x1"}}`, 1, names("json.a.b"), `{"a":{"b":"x1"}}`, nil, false},
-		{"a body cut short is not complete", `{"password":"s3cret","user":"bo`, 10, names("json.password"), `{"password":"******","user":"bo`, []string{"s3cret"}, false},
-		{"empty input is not complete", ``, 10, names("json.password"), ``, nil, false},
+		{"string keeps its quotes", `{"user":"bob","password":"s3cret"}`, 10, names("json.password"), `{"user":"bob","password":"MASK"}`, true},
+		{"key is matched after unescaping", `{"pass\u0077ord":"s3cret"}`, 10, names("json.password"), `{"pass\u0077ord":"MASK"}`, true},
+		{"number and boolean are masked whole", `{"pin":1234,"admin":true}`, 10, names("json.pin", "json.admin"), `{"pin":"MASK","admin":"MASK"}`, true},
+		{"null and an empty string get the same mask", `{"a":null,"b":""}`, 10, names("json.a", "json.b"), `{"a":"MASK","b":"MASK"}`, true},
+		{"a selected array or object is replaced whole", `{"a":["x1",{"b":"y2"}],"c":{"d":"z3"},"e":1}`, 10, names("json.a", "json.c"), `{"a":"MASK","c":"MASK","e":1}`, true},
+		{"nested object and array index", `{"a":{"b":"x1"},"l":["y2","z3"]}`, 10, names("json.a.b", "json.l.1"), `{"a":{"b":"MASK"},"l":["y2","MASK"]}`, true},
+		{"a repeated name is masked every time", `{"password":"x1","password":"y2"}`, 10, names("json.password"), `{"password":"MASK","password":"MASK"}`, true},
+		{"a literal dotted name collides with the nested path", `{"a":{"b":"x1"},"a.b":"y2"}`, 10, names("json.a.b"), `{"a":{"b":"MASK"},"a.b":"MASK"}`, true},
+		{"top-level array", `["x1","y2"]`, 10, names("json.0"), `["MASK","y2"]`, true},
+		{"no selected key", `{"user":"bob"}`, 10, names("json.password"), `{"user":"bob"}`, true},
+		{"nesting past the recursion limit is not complete", `{"a":{"b":"x1"}}`, 1, names("json.a.b"), `{"a":{"b":"x1"}}`, false},
+		{"a body cut short is not complete", `{"password":"s3cret","user":"bo`, 10, names("json.password"), `{"password":"MASK","user":"bo`, false},
+		{"empty input is not complete", ``, 10, names("json.password"), ``, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, masked, complete := MaskJSONValues(tt.json, tt.maxRecursion, tt.match)
+			got, complete := MaskJSONValues(tt.json, tt.maxRecursion, "MASK", tt.match)
 			if got != tt.want {
 				t.Errorf("MaskJSONValues(%s) = %s, want %s", tt.json, got, tt.want)
-			}
-			if !slices.Equal(masked, tt.wantMasked) {
-				t.Errorf("masked values = %q, want %q", masked, tt.wantMasked)
 			}
 			if complete != tt.wantComplete {
 				t.Errorf("complete = %t, want %t", complete, tt.wantComplete)
@@ -783,14 +780,21 @@ func TestMaskJSONValues(t *testing.T) {
 			// The nesting bombs have no scalar to select.
 			continue
 		}
-		t.Run("keys agree with readJSON/"+tt.name, func(t *testing.T) {
+		t.Run("every argument of readJSON can be selected/"+tt.name, func(t *testing.T) {
 			args, _, _ := readJSON(tt.json, maxRecursion, 0)
-			MaskJSONValues(tt.json, maxRecursion, func(key string) bool {
-				if _, ok := args[key]; !ok {
-					t.Errorf("key %q is not an argument of %s", key, tt.json)
-				}
+			seen := map[string]bool{
+				// The length of a top-level array, which is not in the text.
+				"json": true,
+			}
+			MaskJSONValues(tt.json, maxRecursion, "MASK", func(key string) bool {
+				seen[key] = true
 				return false
 			})
+			for key := range args {
+				if !seen[key] {
+					t.Errorf("argument %q of %s cannot be selected", key, tt.json)
+				}
+			}
 		})
 	}
 }

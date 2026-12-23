@@ -134,12 +134,12 @@ type Transaction struct {
 	// it will write to the audit log
 	audit bool
 
-	// sanitise holds the arguments and headers the sanitise* actions asked to
-	// mask in the audit log.
-	sanitise auditLogSanitise
+	// sanitize holds the arguments and headers the sanitize* actions asked to
+	// mask in the logs.
+	sanitize auditLogSanitize
 
 	// lastMatchedVariable and lastMatchedKey identify the variable that matched
-	// last, so sanitiseMatched knows what to mask.
+	// last, so sanitizeMatched knows what to mask.
 	lastMatchedVariable variables.RuleVariable
 	lastMatchedKey      string
 
@@ -613,6 +613,7 @@ func (tx *Transaction) MatchRule(r *Rule, mds []types.MatchData) {
 		Audit_:           r.Audit,
 		MatchedDatas_:    mds,
 		Context_:         tx.context,
+		Macros_:          r,
 	}
 
 	// Starting from Coraza 3.4, MatchedRule are including the disruptive action (DisruptiveAction_)
@@ -639,9 +640,17 @@ func (tx *Transaction) MatchRule(r *Rule, mds []types.MatchData) {
 		}
 	}
 
+	// The rule itself keeps the original values. Its error log line, and what
+	// the callback that writes the error log gets, do not have the sanitized ones.
+	mr.ErrorLogRule_ = tx.errorLogRule(mr)
+
 	tx.matchedRules = append(tx.matchedRules, mr)
 	if tx.WAF.ErrorLogCb != nil && r.Log {
-		tx.WAF.ErrorLogCb(mr)
+		if mr.ErrorLogRule_ != nil {
+			tx.WAF.ErrorLogCb(mr.ErrorLogRule_)
+		} else {
+			tx.WAF.ErrorLogCb(mr)
+		}
 	}
 }
 
@@ -1574,12 +1583,12 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		highestSeverity = ""
 	}
 
-	// redactor is nil unless a sanitise* action ran in this transaction.
+	// redactor is nil unless a sanitize* action ran in this transaction.
 	redactor := tx.newAuditLogRedactor()
 	requestURI := tx.variables.requestURI.Get()
 	requestArgs := tx.variables.args
 	if redactor != nil {
-		requestURI = redactor.uri(requestURI)
+		requestURI = redactor.maskedURI
 		requestArgs = redactor.args()
 	}
 
@@ -1612,19 +1621,14 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		case types.AuditLogPartRequestHeaders:
 			al.Transaction_.Request_.Headers_ = tx.variables.requestHeaders.Data()
 			if redactor != nil {
-				redactor.headers(al.Transaction_.Request_.Headers_, tx.sanitise.requestHeaders)
+				redactor.headers(al.Transaction_.Request_.Headers_, tx.sanitize.requestHeaders)
 			}
 		case types.AuditLogPartRequestBody:
-			var (
-				body string
-				err  error
-			)
-			if redactor != nil {
-				body, err = redactor.requestBody()
-			} else {
-				body, err = tx.readRequestBodyForAuditLog()
-			}
+			body, err := tx.readRequestBodyForAuditLog()
 			if err == nil {
+				if redactor != nil {
+					body = redactor.maskRequestBody(body)
+				}
 				al.Transaction_.Request_.Body_ = body
 			}
 
@@ -1638,6 +1642,9 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 				al.Transaction_.Response_ = &auditlog.TransactionResponse{}
 			}
 			al.Transaction_.Response_.Body_ = tx.variables.responseBody.Get()
+			if redactor != nil {
+				al.Transaction_.Response_.Body_ = redactor.responseBody()
+			}
 		case types.AuditLogPartResponseHeaders:
 			if al.Transaction_.Response_ == nil {
 				al.Transaction_.Response_ = &auditlog.TransactionResponse{}
@@ -1646,7 +1653,7 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 			al.Transaction_.Response_.Status_ = status
 			al.Transaction_.Response_.Headers_ = tx.variables.responseHeaders.Data()
 			if redactor != nil {
-				redactor.headers(al.Transaction_.Response_.Headers_, tx.sanitise.responseHeaders)
+				redactor.headers(al.Transaction_.Response_.Headers_, tx.sanitize.responseHeaders)
 			}
 		case types.AuditLogPartAuditLogTrailer:
 			auditLogPartAuditLogTrailerSet = true

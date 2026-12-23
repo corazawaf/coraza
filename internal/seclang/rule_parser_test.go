@@ -533,28 +533,33 @@ func TestParseActions(t *testing.T) {
 			expectError:  true,
 		},
 		{
-			name:         "sanitise actions with their arguments",
-			inputActions: "id:1,phase:2,pass,sanitiseArg:password,sanitiseRequestHeader:Authorization,sanitiseResponseHeader:Set-Cookie,sanitiseMatched",
+			name:         "sanitize actions with their arguments",
+			inputActions: "id:1,phase:2,pass,sanitizeArg:password,sanitizeRequestHeader:Authorization,sanitizeResponseHeader:Set-Cookie,sanitizeMatched",
 			expectError:  false,
 		},
 		{
-			name:         "sanitiseArg without a name",
-			inputActions: "id:1,phase:2,pass,sanitiseArg",
+			name:         "the sanitise spelling of ModSecurity v2 is not an alias",
+			inputActions: "id:1,phase:2,pass,sanitiseArg:password",
 			expectError:  true,
 		},
 		{
-			name:         "sanitiseRequestHeader without a name",
-			inputActions: "id:1,phase:2,pass,sanitiseRequestHeader",
+			name:         "sanitizeArg without a name",
+			inputActions: "id:1,phase:2,pass,sanitizeArg",
 			expectError:  true,
 		},
 		{
-			name:         "sanitiseResponseHeader without a name",
-			inputActions: "id:1,phase:2,pass,sanitiseResponseHeader",
+			name:         "sanitizeRequestHeader without a name",
+			inputActions: "id:1,phase:2,pass,sanitizeRequestHeader",
 			expectError:  true,
 		},
 		{
-			name:         "sanitiseMatched with an argument",
-			inputActions: "id:1,phase:2,pass,sanitiseMatched:password",
+			name:         "sanitizeResponseHeader without a name",
+			inputActions: "id:1,phase:2,pass,sanitizeResponseHeader",
+			expectError:  true,
+		},
+		{
+			name:         "sanitizeMatched with an argument",
+			inputActions: "id:1,phase:2,pass,sanitizeMatched:password",
 			expectError:  true,
 		},
 		{
