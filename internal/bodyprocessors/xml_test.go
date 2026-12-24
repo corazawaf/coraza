@@ -283,6 +283,7 @@ func TestXMLHTMLVoidElementNames(t *testing.T) {
 		input     string
 		wantAttrs []string
 		want      []string
+		wantErr   bool
 	}{
 		{
 			name:  "xmlrpcParamWithEndTag",
@@ -301,10 +302,21 @@ func TestXMLHTMLVoidElementNames(t *testing.T) {
 			wantAttrs: []string{"a"},
 			want:      []string{"text"},
 		},
+		{
+			name:    "textAfterRootWithVoidElementName",
+			input:   `<root><param>text</param></root>outside`,
+			wantErr: true,
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			attrs, contents, err := readXML(bytes.NewReader([]byte(tc.input)))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
