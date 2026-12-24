@@ -29,7 +29,7 @@ type MatchedRule interface {
 	Message() string
 	// Data is the macro expanded logdata
 	Data() string
-	// URI is the full request uri unparsed
+	// URI is the request URI as REQUEST_URI holds it: path and query, percent-decoded once
 	URI() string
 	// TransactionID is the transaction ID
 	TransactionID() string

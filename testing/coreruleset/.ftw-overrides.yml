@@ -18,12 +18,12 @@ test_overrides:
     test_ids: [5]
     reason: |
       Apache rejects a CONNECT to a domain without a port with 400 before CRS runs.
-      Go parses the target as an authority, so Coraza sees the URI as
-      //www.coreruleset.org, 920100 does not match, and albedo answers 404.
+      Go accepts it: Coraza sees the target as sent, 920100 matches, and the
+      anomaly score stays under the threshold, so albedo answers 404.
     output:
       status: 404
       log:
-        no_expect_ids: [920100]
+        expect_ids: [920100]
   - rule_id: 920100
     test_ids: [8]
     reason: |
@@ -52,10 +52,10 @@ test_overrides:
       status: 505
   - rule_id: 920290
     test_ids: [1]
-    reason: "TODO"
+    reason: "Apache answers an empty Host header with 400 before CRS runs; Coraza passes it to the rules, so 920290 matches"
     output:
       log:
-        expect_ids: [920280] # TODO: understand why 920280 (Missing Host Header) is triggered and not 920290 (Empty Host header). See what go-ftw sends.
+        expect_ids: [920290]
   - rule_id: 920290
     test_ids: [4]
     reason: "TODO"

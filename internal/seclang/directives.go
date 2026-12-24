@@ -117,7 +117,8 @@ func directiveSecMarker(options *DirectiveOptions) error {
 
 	rule := corazawaf.NewRule()
 	rule.Raw_ = fmt.Sprintf("SecMarker %s", options.Opts)
-	rule.SecMark_ = options.Opts
+	// skipAfter resolves \" in its target, so the marker name must too.
+	rule.SecMark_ = utils.UnescapeQuotedString(options.Opts)
 	rule.ID_ = 0
 	rule.LogID_ = "0"
 	rule.Phase_ = 0
@@ -324,11 +325,12 @@ func directiveSecRequestBodyAccess(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Configures the maximum JSON recursion depth limit Coraza will accept.
+// Description: Configures the maximum nesting depth Coraza will accept in a JSON or XML request body.
 // Default: 1024
 // Syntax: SecRequestBodyJsonDepthLimit [LIMIT]
 // ---
-// Anything over the limit will generate a REQBODY_ERROR in the JSON body processor.
+// Anything over the limit will generate a REQBODY_ERROR in the JSON and XML body processors.
+// For XML the depth is the number of elements open at once.
 //
 // Example:
 // ```seclang
@@ -407,8 +409,7 @@ func directiveSecRuleEngine(options *DirectiveOptions) error {
 // Syntax: SecTmpDir /path/to/dir
 // ---
 // **Note:** This handler backs `SecArgumentSeparator`, `SecCookieFormat`,
-// `SecRuleUpdateTargetByMsg`, `SecRuleScript`, `SecRulePerfTime`, `SecUnicodeMap` and
-// `SecTmpDir`. All are accepted and ignored.
+// `SecRulePerfTime`, `SecUnicodeMap` and `SecTmpDir`. All are accepted and ignored.
 //
 // Example:
 // ```seclang
@@ -418,8 +419,42 @@ func directiveUnsupported(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Sets an identifier for the web application being protected. The value is exposed
-// to rules and audit logs.
+// Description: Accepts and ignores a script rule. It is refused when it is part of a rule chain,
+// because dropping the link would join the rules around it to the wrong chain.
+// Syntax: SecRuleScript /path/to/script.lua [ACTIONS]
+// ---
+// Example:
+// ```seclang
+// SecRuleScript "/path/to/script.lua" "id:1,phase:1,pass"
+// ```
+func directiveSecRuleScript(options *DirectiveOptions) error {
+	// Opts lost the quotes around the line, so the arguments are read from the raw line.
+	args := options.Opts
+	if options.Raw != "" {
+		_, args, _ = strings.Cut(options.Raw, " ")
+	}
+	args = strings.TrimSpace(args)
+	var actions string
+	if _, rest, err := cutQuotedString(args); err == nil {
+		actions = rest
+	} else {
+		_, actions, _ = strings.Cut(args, " ")
+	}
+	// The actions are not used, so an action list that fails to parse is not reported.
+	acts, _ := parseActions(nil, utils.MaybeRemoveQuotes(strings.TrimSpace(actions)))
+	for _, a := range acts {
+		if a.Key == "chain" {
+			return errors.New("SecRuleScript cannot start a rule chain")
+		}
+	}
+	if getLastRuleExpectingChain(options.WAF) != nil {
+		return errors.New("SecRuleScript cannot be a link of a rule chain")
+	}
+	return nil
+}
+
+// Description: Sets an identifier for the web application being protected. The value is written
+// to the audit log trailer (part H); it is not available to rules.
 // Syntax: SecWebAppID "NAME"
 // ---
 // Example:
@@ -435,10 +470,12 @@ func directiveSecWebAppID(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Sets the server signature Coraza reports. Surrounding quotes, if present, are
-// removed.
+// Description: Would set the server signature. Surrounding quotes, if present, are removed.
 // Syntax: SecServerSignature "SIGNATURE"
 // ---
+// **Note:** Coraza accepts this directive for compatibility with ModSecurity configurations, but
+// it has no effect. The engine does not write a Server response header.
+//
 // Example:
 // ```seclang
 // SecServerSignature "Apache/2.2.15"
@@ -504,7 +541,7 @@ func directiveSecRuleRemoveByMsg(options *DirectiveOptions) error {
 		return errEmptyOptions
 	}
 
-	options.WAF.Rules.DeleteByMsg(options.Opts)
+	options.WAF.Rules.DeleteByMsg(utils.UnescapeQuotedString(options.Opts))
 	return nil
 }
 
@@ -575,14 +612,16 @@ func directiveSecResponseBodyMimeTypesClear(options *DirectiveOptions) error {
 	if len(options.Opts) > 0 {
 		return errors.New("unexpected options")
 	}
-	options.WAF.ResponseBodyMimeTypes = nil
+	options.WAF.ResponseBodyMimeTypes = []string{}
 	return nil
 }
 
 // Description: Configures which MIME types are to be considered for response body buffering.
 // Syntax: SecResponseBodyMimeType MIMETYPE MIMETYPE ...
+// Default: text/plain text/html
 // ---
-// Multiple SecResponseBodyMimeType directives can be used to add MIME types.
+// The first SecResponseBodyMimeType directive replaces the default list;
+// further directives add MIME types to it.
 // Use SecResponseBodyMimeTypesClear to clear previously configured MIME types and start over.
 //
 // Example:
@@ -594,7 +633,14 @@ func directiveSecResponseBodyMimeType(options *DirectiveOptions) error {
 		return errEmptyOptions
 	}
 
-	options.WAF.ResponseBodyMimeTypes = strings.Split(options.Opts, " ")
+	// Types are separated by white space and each may be quoted on its own.
+	// The first directive replaces the default list; later ones add to it.
+	// Only the Clear directive empties the list.
+	mimeTypes := strings.Fields(options.Opts)
+	for i, mimeType := range mimeTypes {
+		mimeTypes[i] = strings.Trim(mimeType, `"'`)
+	}
+	options.WAF.ResponseBodyMimeTypes = append(options.WAF.ResponseBodyMimeTypes, mimeTypes...)
 	return nil
 }
 
@@ -766,7 +812,7 @@ func directiveSecConnWriteStateLimit(options *DirectiveOptions) error {
 }
 
 // Description: Sets an identifier for this Coraza instance, useful when several sensors write to
-// a shared log.
+// a shared log. The value is written to the audit log trailer (part H).
 // Syntax: SecSensorID "ID"
 // ---
 // Example:
@@ -927,7 +973,7 @@ func directiveSecHashEngine(options *DirectiveOptions) error {
 
 // Description: Defines the default list of actions, which will be inherited
 // by the rules in the same configuration context.
-// Default: phase:2,log,auditlog,pass
+// Default: log,auditlog,pass in every phase without its own SecDefaultAction
 // Syntax: SecDefaultAction "phase:2,log,auditlog,deny,status:403"
 // ---
 // Every rule following a previous `SecDefaultAction` directive in the same configuration
@@ -939,6 +985,9 @@ func directiveSecHashEngine(options *DirectiveOptions) error {
 // a phase 3 rule to be disrupted if the thread score is high.
 // - You can set the default disruptive action to deny and each risky rule will interrupt
 // the connection.
+//
+// A phase without a `SecDefaultAction` uses `log,auditlog,pass`, so rules in any phase are
+// logged unless they say `nolog` or `noauditlog`. A `SecDefaultAction` replaces it for its phase only.
 //
 // Important: Every `SecDefaultAction` directive must specify a disruptive action and a processing
 // phase and cannot contain metadata actions.
@@ -1035,6 +1084,8 @@ func directiveSecAuditLog(options *DirectiveOptions) error {
 //   - HTTPS : Audit log entries will be sent to the target URL, specified by SecAuditLog.
 //   - Syslog : Audit log entries will be sent to the syslog server, specified by SecAuditLog
 //     in one of formats: "ADDRESS:PORT" (TCP), "udp://ADDRESS:PORT", or "unixgram:///var/run/syslog".
+//     An entry larger than a datagram transport accepts is sent as several consecutive messages,
+//     each starting with `[coraza audit log tx_id="ID" part N/M]`.
 //
 // Example:
 // ```seclang
@@ -1100,10 +1151,9 @@ func directiveSecAuditLogStorageDir(options *DirectiveOptions) error {
 // Description: Configures the mode (permissions) of any directories created for the
 // concurrent audit logs, using an octal mode value as parameter (as used in `chmod`).
 // Syntax: SecAuditLogDirMode octal_mode|"default"
-// Default: 0600
+// Default: 0700
 // ---
-// The default mode for new audit log directories (0600) only grants read/write access
-// to the owner.
+// The default mode for new audit log directories (0700) only grants access to the owner.
 //
 // Example:
 // ```seclang
@@ -1199,7 +1249,8 @@ func directiveSecAuditLogRelevantStatus(options *DirectiveOptions) error {
 // - A: Audit log header (mandatory).
 // - B: Request headers.
 // - C: Request body (present only if the request body exists and Coraza is configured
-// to intercept it. This would require `SecRequestBodyAccess` to be set to on).
+// to intercept it. This would require `SecRequestBodyAccess` to be set to on). A body larger
+// than `SecRequestBodyInMemoryLimit` is cut to that many bytes, followed by `... (N bytes omitted)`.
 // - D: Reserved for intermediary response headers; not implemented yet.
 // - E: Intermediary response body (present only if Coraza is configured to intercept
 // response bodies, and if the audit log engine is configured to record it. Intercepting
@@ -1336,10 +1387,19 @@ func directiveSecUploadFileMode(options *DirectiveOptions) error {
 	return nil
 }
 
-// Description: Sets the maximum number of uploaded files handled per request. The value is parsed
-// but not yet enforced; see corazawaf/coraza#1686 for the surrounding discussion.
+// Description: Sets the maximum number of file parts of a multipart request body that
+// are stored.
+// Default: 100
 // Syntax: SecUploadFileLimit [NUMBER]
 // ---
+// Past the limit the multipart processor keeps parsing: later file parts are listed in
+// FILES, FILES_NAMES and FILES_SIZES but their content is discarded instead of written
+// to a temp file, and later fields are inspected as usual. It sets
+// MULTIPART_FILE_LIMIT_EXCEEDED and MULTIPART_STRICT_ERROR to 1, so rule 200003 in
+// coraza.conf-recommended rejects the request. Every file part counts, with or without
+// filesystem access. A quoted-printable file part writes a second, decoded temp file,
+// so at most twice the limit of temp files are written. 0 disables the limit.
+//
 // Example:
 // ```seclang
 // SecUploadFileLimit 10
@@ -1349,9 +1409,15 @@ func directiveSecUploadFileLimit(options *DirectiveOptions) error {
 		return errEmptyOptions
 	}
 
-	var err error
-	options.WAF.UploadFileLimit, err = strconv.Atoi(options.Opts)
-	return err
+	limit, err := strconv.Atoi(options.Opts)
+	if err != nil {
+		return err
+	}
+	if limit < 0 {
+		return errors.New("SecUploadFileLimit must not be negative")
+	}
+	options.WAF.UploadFileLimit = limit
+	return nil
 }
 
 // Description: Configures the directory where uploaded files will be stored.
@@ -1460,10 +1526,15 @@ func directiveSecDebugLogLevel(options *DirectiveOptions) error {
 }
 
 // Description: Updates the target (variable) list of the specified rule(s).
-// Syntax: SecRuleUpdateTargetById ID TARGET1[|TARGET2|TARGET3]
+// Syntax: SecRuleUpdateTargetById ID|RANGE [ID|RANGE ...] TARGET1[|TARGET2|TARGET3]
 // ---
 // This directive will append variables to the specified rule with the targets provided in the second parameter.
 // The rule ID can be single IDs or ranges of IDs. The targets are separated by a pipe character.
+// It applies only to rules already loaded, so place it after the rules it updates
+// (for example after `Include crs/*.conf`). An ID or range that matches no loaded
+// rule is skipped after its targets are checked, and the only notice is a warning
+// in the debug log.
+// ModSecurity's replacement-target form, with a second target argument, is rejected.
 //
 // Example:
 // ```seclang
@@ -1474,20 +1545,24 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 		return errEmptyOptions
 	}
 
-	idsOrRanges := strings.Fields(options.Opts)
-	length := len(idsOrRanges)
-	if length < 2 {
+	idsOrRanges, variables, err := splitUpdateTargetArguments(options.Opts)
+	if err != nil {
+		return err
+	}
+	if len(idsOrRanges) == 0 {
 		return errors.New("syntax error: SecRuleUpdateTargetById id \"VARIABLES\"")
 	}
-	// The last element is expected to be the variable(s)
-	variables := idsOrRanges[length-1]
-	for _, idOrRange := range idsOrRanges[:length-1] {
+	// A rule matched by several ids or ranges of the list is updated once.
+	updated := map[*corazawaf.Rule]bool{}
+	for _, idOrRange := range idsOrRanges {
 		if idx := strings.Index(idOrRange, "-"); idx == -1 {
 			id, err := strconv.Atoi(idOrRange)
 			if err != nil {
 				return err
 			}
-			return updateTargetBySingleID(id, variables, options)
+			if err := updateTargetBySingleID(id, variables, options, updated); err != nil {
+				return err
+			}
 		} else {
 			if idx == 0 {
 				return fmt.Errorf("SecRuleUpdateTargetById: invalid negative id: %s", idOrRange)
@@ -1502,7 +1577,10 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 				return err
 			}
 			if start == end {
-				return updateTargetBySingleID(start, variables, options)
+				if err := updateTargetBySingleID(start, variables, options, updated); err != nil {
+					return err
+				}
+				continue
 			}
 			if start > end {
 				return fmt.Errorf("invalid range: %s", idOrRange)
@@ -1512,8 +1590,15 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 			// would point at the loop copy and every target added below would
 			// be discarded when the iteration ends.
 			rules := options.WAF.Rules.GetRules()
+			matched := false
 			for i := range rules {
-				if rules[i].ID_ >= start && rules[i].ID_ <= end {
+				// A SecMarker, or the landing point of a removed rule, is not a rule to update.
+				if rules[i].SecMark_ == "" && rules[i].ID_ >= start && rules[i].ID_ <= end {
+					matched = true
+					if updated[&rules[i]] {
+						continue
+					}
+					updated[&rules[i]] = true
 					rp := RuleParser{
 						rule: &rules[i],
 						options: RuleOptions{
@@ -1521,22 +1606,92 @@ func directiveSecRuleUpdateTargetByID(options *DirectiveOptions) error {
 						},
 						defaultActions: map[types.RulePhase][]ruleAction{},
 					}
-					if err := rp.ParseVariables(strings.Trim(variables, "\"")); err != nil {
+					if err := rp.ParseVariables(removeArgumentQuotes(variables)); err != nil {
 						return err
 					}
 				}
+			}
+			if !matched {
+				if err := checkTargetsWithoutRule(variables, options); err != nil {
+					return err
+				}
+				options.WAF.Logger.Warn().Str("rule_range", idOrRange).Msg("SecRuleUpdateTargetById: rule not found, skipping")
 			}
 		}
 	}
 	return nil
 }
 
-func updateTargetBySingleID(id int, variables string, options *DirectiveOptions) error {
+var errUpdateTargetReplacement = errors.New("SecRuleUpdateTargetById: the replacement-target form (a second target argument) is not supported")
+
+// splitUpdateTargetArguments splits the options of SecRuleUpdateTargetById into its ids and ranges
+// and its target list. A target list in double quotes is one argument, blanks inside it included,
+// as the action list of SecRuleUpdateActionById, and must have its closing quote. ModSecurity's
+// replacement-target form, a second target argument after the list, is rejected rather than half applied.
+func splitUpdateTargetArguments(opts string) ([]string, string, error) {
+	var ids []string
+	var variables string
+	if q := strings.IndexByte(opts, '"'); q > 0 && (opts[q-1] == ' ' || opts[q-1] == '\t') {
+		ids = strings.Fields(opts[:q])
+		variables = strings.TrimSpace(opts[q:])
+		list, after, err := cutQuotedString(variables)
+		if err != nil {
+			return nil, "", fmt.Errorf("SecRuleUpdateTargetById: invalid target list: %w", err)
+		}
+		if strings.TrimSpace(after) != "" {
+			return nil, "", errUpdateTargetReplacement
+		}
+		variables = list
+	} else {
+		ids = strings.Fields(opts)
+		if len(ids) > 0 {
+			// The last element is expected to be the variable(s)
+			variables = ids[len(ids)-1]
+			ids = ids[:len(ids)-1]
+		}
+	}
+	// An id or range starts with a digit, or with '-' (rejected later as a negative id).
+	// Anything else just before the target list is a target: the replacement-target form.
+	if n := len(ids); n > 0 {
+		if c := ids[n-1][0]; c != '-' && (c < '0' || c > '9') {
+			return nil, "", errUpdateTargetReplacement
+		}
+	}
+	return ids, variables, nil
+}
+
+// removeArgumentQuotes trims double quotes and removes a matched pair of single quotes.
+func removeArgumentQuotes(arg string) string {
+	return utils.MaybeRemoveQuotes(strings.Trim(arg, "\""))
+}
+
+// checkTargetsWithoutRule parses the targets into a scratch rule, so that an invalid
+// target list fails even when the id or range matches no rule.
+func checkTargetsWithoutRule(variables string, options *DirectiveOptions) error {
+	rp := RuleParser{
+		rule: corazawaf.NewRule(),
+		options: RuleOptions{
+			WAF: options.WAF,
+		},
+		defaultActions: map[types.RulePhase][]ruleAction{},
+	}
+	return rp.ParseVariables(removeArgumentQuotes(variables))
+}
+
+func updateTargetBySingleID(id int, variables string, options *DirectiveOptions, updated map[*corazawaf.Rule]bool) error {
 
 	rule := options.WAF.Rules.FindByID(id)
 	if rule == nil {
-		return fmt.Errorf("SecRuleUpdateTargetById: rule \"%d\" not found", id)
+		if err := checkTargetsWithoutRule(variables, options); err != nil {
+			return err
+		}
+		options.WAF.Logger.Warn().Int("rule_id", id).Msg("SecRuleUpdateTargetById: rule not found, skipping")
+		return nil
 	}
+	if updated[rule] {
+		return nil
+	}
+	updated[rule] = true
 	rp := RuleParser{
 		rule: rule,
 		options: RuleOptions{
@@ -1544,7 +1699,7 @@ func updateTargetBySingleID(id int, variables string, options *DirectiveOptions)
 		},
 		defaultActions: map[types.RulePhase][]ruleAction{},
 	}
-	return rp.ParseVariables(strings.Trim(variables, "\""))
+	return rp.ParseVariables(removeArgumentQuotes(variables))
 }
 
 // hasDisruptiveActions checks if any of the parsed actions are disruptive.
@@ -1559,7 +1714,7 @@ func hasDisruptiveActions(actions []ruleAction) bool {
 }
 
 // Description: Updates the action list of the specified rule(s).
-// Syntax: SecRuleUpdateActionById ID ACTIONLIST
+// Syntax: SecRuleUpdateActionById ID|RANGE [ID|RANGE ...] ACTIONLIST
 // ---
 // This directive will overwrite the action list of the specified rule with the actions provided in the second parameter.
 // It has two limitations: it cannot be used to change the ID or phase of a rule.
@@ -1570,25 +1725,61 @@ func hasDisruptiveActions(actions []ruleAction) bool {
 // SecRuleUpdateActionById 12345 "deny,status:403"
 // ```
 // The rule ID can be single IDs or ranges of IDs.
+// It applies only to rules already loaded, so place it after the rules it updates
+// (for example after `Include crs/*.conf`). An ID or range that matches no loaded
+// rule is skipped after its actions are checked, and the only notice is a warning
+// in the debug log.
 func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	if len(options.Opts) == 0 {
 		return errEmptyOptions
 	}
 
-	idsOrRanges := strings.Fields(options.Opts)
-	idsOrRangesLen := len(idsOrRanges)
-	if idsOrRangesLen < 2 {
+	var idsOrRanges []string
+	var actions string
+	if q := strings.IndexByte(options.Opts, '"'); q >= 0 {
+		// A quoted action list is one argument, blanks inside it included
+		// (SecRuleUpdateActionById 1001 "deny, status:403"). Like the action list of
+		// SecRule, it ends at its first unescaped closing quote and nothing may follow,
+		// so a stray line continuation cannot pull the next directive into it.
+		idsOrRanges = strings.Fields(options.Opts[:q])
+		list, after, err := cutQuotedString(options.Opts[q:])
+		if err != nil || strings.TrimSpace(after) != "" {
+			return fmt.Errorf("SecRuleUpdateActionById: invalid action list: %q", options.Opts[q:])
+		}
+		actions = list
+	} else {
+		idsOrRanges = strings.Fields(options.Opts)
+		if len(idsOrRanges) > 0 {
+			// The last element is expected to be the action(s)
+			actions = idsOrRanges[len(idsOrRanges)-1]
+			idsOrRanges = idsOrRanges[:len(idsOrRanges)-1]
+		}
+	}
+	if len(idsOrRanges) < 1 || actions == "" {
 		return errors.New("syntax error: SecRuleUpdateActionById id \"ACTION1,ACTION2,...\"")
 	}
-	// The last element is expected to be the action(s)
-	actions := idsOrRanges[idsOrRangesLen-1]
-	for _, idOrRange := range idsOrRanges[:idsOrRangesLen-1] {
+	// The id of a rule cannot be updated: an id action would give every listed rule the
+	// same id. Reject it before any rule is changed.
+	listed, err := parseActions(options.WAF.Logger, strings.Trim(actions, "\""))
+	if err != nil {
+		return err
+	}
+	for _, a := range listed {
+		if a.Key == "id" {
+			return errors.New("SecRuleUpdateActionById: the id of a rule cannot be updated")
+		}
+	}
+	// A rule matched by several ids or ranges of the list is updated once.
+	updated := map[*corazawaf.Rule]bool{}
+	for _, idOrRange := range idsOrRanges {
 		if idx := strings.Index(idOrRange, "-"); idx == -1 {
 			id, err := strconv.Atoi(idOrRange)
 			if err != nil {
 				return err
 			}
-			return updateActionBySingleID(id, actions, options)
+			if err := updateActionBySingleID(id, actions, options, updated); err != nil {
+				return err
+			}
 		} else {
 			if idx == 0 {
 				return fmt.Errorf("SecRuleUpdateActionById: invalid negative id: %s", idOrRange)
@@ -1603,7 +1794,10 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 				return err
 			}
 			if start == end {
-				return updateActionBySingleID(start, actions, options)
+				if err := updateActionBySingleID(start, actions, options, updated); err != nil {
+					return err
+				}
+				continue
 			}
 			if start > end {
 				return fmt.Errorf("invalid range: %s", idOrRange)
@@ -1622,9 +1816,21 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 			hasDisruptiveAction := hasDisruptiveActions(parsedActions)
 
 			rules := options.WAF.Rules.GetRules()
+			matched := false
 			for i := range rules {
-				if rules[i].ID_ < start || rules[i].ID_ > end {
+				// A SecMarker, or the landing point of a removed rule, is not a rule to update.
+				if rules[i].SecMark_ != "" || rules[i].ID_ < start || rules[i].ID_ > end {
 					continue
+				}
+				matched = true
+				if updated[&rules[i]] {
+					continue
+				}
+				updated[&rules[i]] = true
+
+				ruleActions, err := resolveBlockAction(parsedActions, rules[i].Phase_, options)
+				if err != nil {
+					return err
 				}
 
 				// Only clear disruptive actions if the update contains a disruptive action
@@ -1639,21 +1845,84 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 					},
 					defaultActions: map[types.RulePhase][]ruleAction{},
 				}
-				if err := rp.applyParsedActions(parsedActions); err != nil {
+				if err := rp.applyParsedActions(ruleActions); err != nil {
 					return err
 				}
+			}
+			if !matched {
+				if err := checkActionsWithoutRule(parsedActions, options); err != nil {
+					return err
+				}
+				options.WAF.Logger.Warn().Str("rule_range", idOrRange).Msg("SecRuleUpdateActionById: rule not found, skipping")
 			}
 		}
 	}
 	return nil
 }
 
-func updateActionBySingleID(id int, actions string, options *DirectiveOptions) error {
-	rule := options.WAF.Rules.FindByID(id)
-	if rule == nil {
-		return fmt.Errorf("SecRuleUpdateActionById: rule \"%d\" not found", id)
+// resolveBlockAction replaces `block` in an update list with the disruptive action of the
+// SecDefaultAction for the phase, or of the built-in default actions when the phase has none.
+// `block` is kept only when that list has no disruptive action.
+func resolveBlockAction(acts []ruleAction, phase types.RulePhase, options *DirectiveOptions) ([]ruleAction, error) {
+	hasBlock := false
+	for _, a := range acts {
+		if a.Key == "block" {
+			hasBlock = true
+			break
+		}
 	}
+	if !hasBlock {
+		return acts, nil
+	}
+	rp := RuleParser{
+		options:        RuleOptions{WAF: options.WAF},
+		defaultActions: map[types.RulePhase][]ruleAction{},
+	}
+	if options.Parser.HasRuleDefaultActions {
+		for _, da := range options.Parser.RuleDefaultActions {
+			if err := rp.ParseDefaultActions(da); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if rp.defaultActions[phase] == nil {
+		if err := rp.ParseDefaultActions(fmt.Sprintf("phase:%d,%s", phase, defaultActions)); err != nil {
+			return nil, err
+		}
+	}
+	var disruptive *ruleAction
+	for i, d := range rp.defaultActions[phase] {
+		if d.Atype == plugintypes.ActionTypeDisruptive {
+			disruptive = &rp.defaultActions[phase][i]
+		}
+	}
+	if disruptive == nil {
+		return acts, nil
+	}
+	res := make([]ruleAction, 0, len(acts))
+	for _, a := range acts {
+		if a.Key == "block" {
+			a = *disruptive
+		}
+		res = append(res, a)
+	}
+	return res, nil
+}
 
+// checkActionsWithoutRule applies the actions to a scratch rule, so that an invalid action
+// or action argument fails even when the id or range matches no rule.
+func checkActionsWithoutRule(actions []ruleAction, options *DirectiveOptions) error {
+	rp := RuleParser{
+		rule: corazawaf.NewRule(),
+		options: RuleOptions{
+			WAF: options.WAF,
+		},
+		defaultActions: map[types.RulePhase][]ruleAction{},
+	}
+	return rp.applyParsedActions(actions)
+}
+
+func updateActionBySingleID(id int, actions string, options *DirectiveOptions, updated map[*corazawaf.Rule]bool) error {
 	// Parse actions first to check if any are disruptive.
 	// Trim surrounding quotes from the SecLang action list syntax.
 	trimmedActions := strings.Trim(actions, "\"")
@@ -1661,6 +1930,19 @@ func updateActionBySingleID(id int, actions string, options *DirectiveOptions) e
 	if err != nil {
 		return err
 	}
+
+	rule := options.WAF.Rules.FindByID(id)
+	if rule == nil {
+		if err := checkActionsWithoutRule(parsedActions, options); err != nil {
+			return err
+		}
+		options.WAF.Logger.Warn().Int("rule_id", id).Msg("SecRuleUpdateActionById: rule not found, skipping")
+		return nil
+	}
+	if updated[rule] {
+		return nil
+	}
+	updated[rule] = true
 
 	// Check if any of the new actions are disruptive.
 	// hasDisruptiveActions returns false when parsedActions is empty or contains
@@ -1672,6 +1954,11 @@ func updateActionBySingleID(id int, actions string, options *DirectiveOptions) e
 	// disruptive actions but preserves them if only non-disruptive actions are updated
 	if hasDisruptiveAction {
 		rule.ClearDisruptiveActions()
+	}
+
+	parsedActions, err = resolveBlockAction(parsedActions, rule.Phase_, options)
+	if err != nil {
+		return err
 	}
 
 	// Apply the parsed actions to the rule without re-parsing
@@ -1707,7 +1994,7 @@ func directiveSecRuleUpdateTargetByTag(options *DirectiveOptions) error {
 	// Indexed, not ranged: see the note in directiveSecRuleUpdateTargetByID.
 	rules := options.WAF.Rules.GetRules()
 	for i := range rules {
-		inputTag := strings.Trim(tagAndvars[0], "\"")
+		inputTag := removeArgumentQuotes(tagAndvars[0])
 		if utils.InSlice(inputTag, rules[i].Tags_) {
 			rp := RuleParser{
 				rule: &rules[i],
@@ -1716,10 +2003,56 @@ func directiveSecRuleUpdateTargetByTag(options *DirectiveOptions) error {
 				},
 				defaultActions: map[types.RulePhase][]ruleAction{},
 			}
-			inputVars := strings.Trim(tagAndvars[1], "\"")
+			inputVars := removeArgumentQuotes(tagAndvars[1])
 			if err := rp.ParseVariables(inputVars); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// Description: Updates the target (variable) list of the specified rule(s) by message.
+// Syntax: SecRuleUpdateTargetByMsg MSG TARGET1[|TARGET2|TARGET3]
+// ---
+// Appends the targets provided in the second parameter to every rule whose `msg` equals the first
+// parameter, or excludes them when prefixed with `!`. Matching is by case-sensitive string equality.
+// The message may contain spaces. The targets are separated by a pipe character.
+//
+// Example:
+// ```seclang
+// SecRuleUpdateTargetByMsg "SQL Injection Attack" "!ARGS:query"
+// ```
+func directiveSecRuleUpdateTargetByMsg(options *DirectiveOptions) error {
+	const syntaxErr = "syntax error: SecRuleUpdateTargetByMsg \"msg\" \"VARIABLES\""
+	opts := strings.TrimSpace(options.Opts)
+	// The message may contain spaces, so split at the last whitespace.
+	i := strings.LastIndexAny(opts, " \t")
+	if i < 0 {
+		return errors.New(syntaxErr)
+	}
+	msg := strings.TrimSpace(strings.Trim(strings.TrimSpace(opts[:i]), "\""))
+	inputVars := strings.Trim(opts[i+1:], "\"")
+	if msg == "" || inputVars == "" || strings.Contains(msg, "\"") {
+		return errors.New(syntaxErr)
+	}
+
+	// Indexed, not ranged: see the note in directiveSecRuleUpdateTargetByID.
+	rules := options.WAF.Rules.GetRules()
+	for i := range rules {
+		// Rules without a msg action have a nil Msg.
+		if rules[i].Msg == nil || rules[i].Msg.String() != msg {
+			continue
+		}
+		rp := RuleParser{
+			rule: &rules[i],
+			options: RuleOptions{
+				WAF: options.WAF,
+			},
+			defaultActions: map[types.RulePhase][]ruleAction{},
+		}
+		if err := rp.ParseVariables(inputVars); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1729,6 +2062,10 @@ func directiveSecRuleUpdateTargetByTag(options *DirectiveOptions) error {
 // Enabling it logs a warning: a faulty rule that does not load cannot protect anything, so this
 // is a migration aid rather than a setting to run with. When a SecRule that is a link of a chain
 // fails, the whole chain is dropped.
+// A rule or chain dropped this way was never loaded and leaves nothing in its place: a `skipAfter`
+// that names its id finds no target and skips the rest of the phase, as it does for a marker that
+// is not defined. This differs from a rule removed with `SecRuleRemoveById`, `SecRuleRemoveByTag`
+// or `SecRuleRemoveByMsg`, which stays the place where the skip ends.
 // Syntax: SecIgnoreRuleCompilationErrors On|Off
 // ---
 // Example:
@@ -1776,9 +2113,10 @@ func directiveSecDataset(options *DirectiveOptions) error {
 			Msg("Dataset already exists, overwriting")
 	}
 	var arr []string
-	data := strings.Trim(d, "`")
+	// Drop blanks around the block first, or an opening backtick after extra blanks stays as a record.
+	data := strings.Trim(utils.TrimASCIISpace(d), "`")
 	for s := range strings.SplitSeq(data, "\n") {
-		s = strings.TrimSpace(s)
+		s = utils.TrimASCIISpace(s)
 		if s == "" || s[0] == '#' {
 			continue
 		}
@@ -1792,11 +2130,27 @@ func directiveSecDataset(options *DirectiveOptions) error {
 // Default: 1000
 // Syntax: SecArgumentsLimit [LIMIT]
 // ---
-// The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded or JSON request
-// bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
-// use the same limit. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
+// The query string (ARGS_GET), the path (ARGS_PATH), and urlencoded, multipart or JSON
+// request bodies (ARGS_POST) are each counted separately; JSON response bodies (RESPONSE_ARGS)
+// use the same limit, and so do XML request bodies (XML), whose attribute values and text
+// values share one count. Arguments beyond the limit are dropped and ARGUMENTS_LIMIT_REACHED
 // is set to 1, so a rule can reject the request (see rules 200004 and 200005 in
-// coraza.conf-recommended). The value must be greater than 0.
+// coraza.conf-recommended) or the parsed response (rule 200012). A dropped request body
+// argument also sets REQBODY_ERROR to 1 and adds "SecArgumentsLimit exceeded" to
+// REQBODY_ERROR_MSG, prefixed with the active body processor, if any
+// ("JSON: SecArgumentsLimit exceeded"), so rule 200002 can reject the request in
+// configurations that predate rules 200004/200005. The value must be greater than 0.
+// The @validateSchema operator also refuses JSON documents with more values than this
+// limit.
+//
+// Note: ModSecurity v2 sets REQBODY_ERROR for every request-argument origin. Coraza
+// sets it for request-body arguments only; query and path overflows set only
+// ARGUMENTS_LIMIT_REACHED.
+//
+// Note: ModSecurity does not apply the limit to the XML collection, only to the
+// arguments built from an XML body when SecParseXmlIntoArgs is enabled. Coraza
+// applies it to the XML collection, and stops reading the body at that point
+// (see ADR-0084).
 //
 // Example:
 // ```seclang

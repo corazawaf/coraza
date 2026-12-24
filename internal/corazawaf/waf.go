@@ -82,7 +82,8 @@ type WAF struct {
 	// Defines if rules are going to be evaluated
 	RuleEngine types.RuleEngineStatus
 
-	// Responses will only be loaded if mime is listed here
+	// Responses will only be loaded if mime is listed here.
+	// Nil means the default, text/plain and text/html; an empty list buffers no type.
 	ResponseBodyMimeTypes []string
 
 	// Web Application id, apps sharing the same id will share persistent collections
@@ -111,7 +112,8 @@ type WAF struct {
 	UploadKeepFiles types.UploadKeepFilesStatus
 	// UploadFileMode instructs the waf to set the file mode for uploaded files
 	UploadFileMode fs.FileMode
-	// UploadFileLimit is the maximum size of the uploaded file to be stored
+	// UploadFileLimit is the maximum number (a count, not a size) of file parts of
+	// a multipart request body that are stored; zero means no limit
 	UploadFileLimit int
 	// UploadDir is the directory where the uploaded files will be stored
 	UploadDir string
@@ -123,6 +125,12 @@ type WAF struct {
 	RequestBodyLimitAction types.BodyLimitAction
 
 	ResponseBodyLimitAction types.BodyLimitAction
+
+	// Values the operator wrote, kept when DetectionOnly forces ProcessPartial
+	// on the two fields above, for transactions switched to On by ctl:ruleEngine.
+	ConfiguredRequestBodyLimitAction  types.BodyLimitAction
+	ConfiguredResponseBodyLimitAction types.BodyLimitAction
+	DetectionOnlyOverrodeBodyLimits   bool
 
 	ArgumentSeparator string
 
@@ -173,6 +181,8 @@ type WAF struct {
 
 // Options is used to pass options to the WAF instance
 type Options struct {
+	// ID is the transaction unique ID. When empty, or when it contains a path
+	// separator or a control character, a random ID is generated.
 	ID      string
 	Context context.Context
 }
@@ -190,6 +200,9 @@ func (w *WAF) NewTransaction() *Transaction {
 func (w *WAF) NewTransactionWithOptions(opts Options) *Transaction {
 	if opts.ID == "" {
 		opts.ID = stringutils.RandomString(19)
+	} else if !isValidTransactionID(opts.ID) {
+		w.Logger.Warn().Msg("Transaction ID contains a path separator or control character, generating a new one")
+		opts.ID = stringutils.RandomString(19)
 	}
 
 	if opts.Context == nil {
@@ -197,6 +210,19 @@ func (w *WAF) NewTransactionWithOptions(opts Options) *Transaction {
 	}
 
 	return w.newTransaction(opts)
+}
+
+// isValidTransactionID reports whether id can be used verbatim wherever the
+// transaction ID ends up: as one element of the concurrent audit log file path
+// and as a field of single-line log records. Only bytes that break either use
+// are refused, anything else (UUIDs, proxy request IDs, ...) is kept as is.
+func isValidTransactionID(id string) bool {
+	for i := 0; i < len(id); i++ {
+		if c := id[i]; c == '/' || c == '\\' || c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // NewTransactionWithID Creates a new initialized transaction for this WAF instance
@@ -225,6 +251,7 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.lastPhase = 0
 	tx.ruleRemoveByID = nil
 	tx.ruleRemoveByIDRanges = nil
+	tx.multiphaseMissed = nil
 	tx.ruleRemoveTargetByID = map[int][]ruleVariableParams{}
 	tx.Skip = 0
 	tx.AllowType = 0
@@ -261,12 +288,6 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 		tx.transformationCache = map[transformationKey]transformationValue{}
 	}
 
-	// set capture variables
-	for i := 0; i <= 10; i++ {
-		is := strconv.Itoa(i)
-		tx.variables.tx.Set(is, []string{""})
-	}
-
 	// Some defaults
 	tx.variables.filesCombinedSize.Set("0")
 	tx.variables.urlencodedError.Set("0")
@@ -276,9 +297,12 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.variables.multipartDataAfter.Set("0")
 	tx.variables.multipartDuplicatePartHeader.Set("0")
 	tx.variables.multipartInvalidQuoting.Set("0")
+	tx.variables.multipartFileLimitExceeded.Set("0")
 	tx.variables.outboundDataError.Set("0")
 	tx.variables.reqbodyError.Set("0")
 	tx.variables.reqbodyProcessorError.Set("0")
+	tx.variables.resBodyError.Set("0")
+	tx.variables.resBodyProcessorError.Set("0")
 	tx.variables.requestBodyLength.Set("0")
 	tx.variables.duration.Set("0")
 	tx.variables.highestSeverity.Set(strconv.Itoa(defaultHighestSeverity))
@@ -348,15 +372,19 @@ func NewWAF() *WAF {
 		auditLogWriter:             logWriter,
 		auditLogWriterInitialized:  false,
 		AuditLogWriterConfig:       auditlog.NewConfig(),
+		// Same default as documented on SecAuditLogParts in internal/seclang/directives.go.
 		AuditLogParts: types.AuditLogParts{
+			types.AuditLogPartHeader,
 			types.AuditLogPartRequestHeaders,
 			types.AuditLogPartRequestBody,
 			types.AuditLogPartResponseHeaders,
 			types.AuditLogPartAuditLogTrailer,
+			types.AuditLogPartEndMarker,
 		},
 		AuditLogFormat:     "Native",
 		Logger:             logger,
 		ArgumentLimit:      1000,
+		UploadFileLimit:    100,
 		RxPreFilterEnabled: defaultRxPreFilterEnabled,
 	}
 

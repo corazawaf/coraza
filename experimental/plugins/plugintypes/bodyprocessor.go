@@ -27,7 +27,14 @@ type BodyProcessorOptions struct {
 	ResponseBodyRecursionLimit int
 	// ArgumentLimit is the maximum number of arguments accepted per collection.
 	// When exceeded, additional arguments are dropped and ArgumentsLimitReached is set.
+	// A request body processor only needs to set ArgumentsLimitReached: the transaction
+	// then also sets RequestBodyError and adds "SecArgumentsLimit exceeded" to
+	// RequestBodyErrorMsg.
 	ArgumentLimit int
+	// UploadFileLimit is the maximum number of file parts of a multipart request
+	// body that are stored. Past it, file parts are still parsed and listed but
+	// not stored, and MultipartFileLimitExceeded is set. Zero means no limit.
+	UploadFileLimit int
 }
 
 // BodyProcessor interface is used to create

@@ -6,8 +6,6 @@
 package operators
 
 import (
-	"strings"
-
 	"github.com/corazawaf/coraza/v3/experimental/plugins/macro"
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -19,6 +17,8 @@ import (
 //
 // Arguments:
 // String to search for within the input. Supports variable expansion using %{VAR} syntax.
+// Without a macro, the string may use the |hex| notation of @pm, e.g. "|0d 0a|"; a malformed hex
+// part leaves the string as written. With a macro, the string is used as written.
 //
 // Returns:
 // true if the parameter string is found anywhere in the input, false otherwise
@@ -33,6 +33,9 @@ import (
 // ```
 type strmatch struct {
 	data macro.Macro
+	// literal is the argument with its |hex| notation decoded, used when the
+	// argument holds no macro.
+	literal string
 }
 
 var _ plugintypes.Operator = (*strmatch)(nil)
@@ -44,12 +47,19 @@ func newStrmatch(options plugintypes.OperatorOptions) (plugintypes.Operator, err
 	if err != nil {
 		return nil, err
 	}
+	if e, ok := m.(interface{ IsExpandable() bool }); ok && !e.IsExpandable() {
+		// The decoded bytes are matched as they are, never read as a macro.
+		return &strmatch{literal: decodeHexPhrase(data)}, nil
+	}
 	return &strmatch{data: m}, nil
 }
 
 func (o *strmatch) Evaluate(tx plugintypes.TransactionState, value string) bool {
-	data := o.data.Expand(tx)
-	return strings.Contains(value, data)
+	if o.data == nil {
+		return containsLinear(value, o.literal)
+	}
+	data, ok := expandFitting(o.data, tx, len(value), false)
+	return ok && containsLinear(value, data)
 }
 
 func init() {

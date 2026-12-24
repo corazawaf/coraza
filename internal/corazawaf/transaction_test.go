@@ -5,6 +5,7 @@ package corazawaf
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,7 +49,9 @@ func TestTxSettersMultipart(t *testing.T) {
 		"%{request_uri_raw}":               "/testurl.php?id=123&b=456",
 		"%{files_names}":                   "file1",
 		"%{files_combined_size}":           "72",
-		"%{files_sizes.a.txt}":             "19",
+		"%{files_sizes.file1}":             "19",
+		"%{files.file1}":                   "a.txt",
+		"%{files_names.file1}":             "file1",
 	}
 
 	validateMacroExpansion(exp, tx, t)
@@ -196,6 +199,7 @@ func TestWriteRequestBody(t *testing.T) {
 		avoidRequestBodyLimitActionInit bool
 		shouldInterrupt                 bool
 		limitReached                    bool // If the limit is reached, INBOUND_DATA_ERROR should be set
+		limitRaisedAfterInit            int  // If set, the transaction limit is raised to this value after creation
 	}{
 		{
 			name:                   "LimitNotReached",
@@ -225,6 +229,13 @@ func TestWriteRequestBody(t *testing.T) {
 			requestBodyLimitAction: types.BodyLimitActionProcessPartial,
 			limitReached:           true,
 		},
+		{
+			name:                   "LimitRaisedAfterInit",
+			requestBodyLimit:       urlencodedBodyLen - 3,
+			requestBodyLimitAction: types.BodyLimitActionReject,
+			limitRaisedAfterInit:   urlencodedBodyLen + 2,
+			limitReached:           false,
+		},
 	}
 
 	urlencodedBodyLenThird := urlencodedBodyLen / 3
@@ -247,6 +258,9 @@ func TestWriteRequestBody(t *testing.T) {
 								waf.RequestBodyLimitAction = testCase.requestBodyLimitAction
 							}
 							tx := waf.NewTransaction()
+							if testCase.limitRaisedAfterInit != 0 {
+								tx.RequestBodyLimit = int64(testCase.limitRaisedAfterInit)
+							}
 							tx.AddRequestHeader("content-type", "application/x-www-form-urlencoded")
 
 							it := tx.ProcessRequestHeaders()
@@ -478,6 +492,50 @@ func TestProcessLoggingDoesNoEvaluationOnEngineOff(t *testing.T) {
 	}
 }
 
+// auditLogWriterStub is an audit log writer whose Write returns err.
+type auditLogWriterStub struct{ err error }
+
+func (auditLogWriterStub) Init(plugintypes.AuditLogConfig) error { return nil }
+func (w auditLogWriterStub) Write(plugintypes.AuditLog) error    { return w.err }
+func (auditLogWriterStub) Close() error                          { return nil }
+
+// Not a profile: the harness has no audit log writer that fails, and it reads the
+// matched rules of the transaction, which the reported entry is not part of.
+func TestProcessLoggingReportsAuditLogFailure(t *testing.T) {
+	tests := []struct {
+		name     string
+		writeErr error
+		want     string
+	}{
+		{name: "record written"},
+		{name: "record not written", writeErr: errors.New("file name too long"), want: `Failed to write audit log: file name too long`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tx := makeTransaction(t)
+			tx.AuditEngine = types.AuditEngineOn
+			tx.WAF.SetAuditLogWriter(auditLogWriterStub{err: tt.writeErr})
+			var reported []string
+			tx.WAF.ErrorLogCb = func(mr types.MatchedRule) {
+				reported = append(reported, mr.ErrorLog())
+			}
+			tx.ProcessLogging()
+			if tt.want == "" {
+				if len(reported) != 0 {
+					t.Fatalf("nothing to report, got %q", reported)
+				}
+				return
+			}
+			if len(reported) != 1 || !strings.Contains(reported[0], tt.want) || !strings.Contains(reported[0], `[severity "error"]`) {
+				t.Fatalf("want one error log entry with %q, got %q", tt.want, reported)
+			}
+			if len(tx.MatchedRules()) != 0 {
+				t.Errorf("the entry is not a rule match, got %d matched rules", len(tx.MatchedRules()))
+			}
+		})
+	}
+}
+
 func TestAuditLog(t *testing.T) {
 	tx := makeTransaction(t)
 	tx.AuditLogParts = types.AuditLogParts("ABCDEFGHIJK")
@@ -574,6 +632,47 @@ func TestAuditLogPartJFileSizeParseError(t *testing.T) {
 	}
 }
 
+func TestAuditLogPartJFileNamesBounded(t *testing.T) {
+	collect := func(names ...string) []string {
+		tx := makeTransaction(t)
+		tx.AuditLogParts = types.AuditLogParts("AJZ")
+		for _, n := range names {
+			tx.variables.files.Add("", n)
+		}
+		var out []string
+		for _, f := range tx.AuditLog().Transaction().Request().Files() {
+			out = append(out, f.Name())
+		}
+		if err := tx.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if got := collect("a.txt"); len(got) != 1 || got[0] != "a.txt" {
+		t.Errorf("short name changed: %q", got)
+	}
+
+	long := strings.Repeat("x", 1<<20)
+	if got := collect(long); len(got) != 1 || len(got[0]) > 1100 {
+		t.Errorf("long name not cut: %d entries", len(got))
+	}
+
+	many := make([]string, 0, 5001)
+	for i := 0; i < 5000; i++ {
+		many = append(many, strings.Repeat("y", 1000))
+	}
+	many = append(many, "last.php")
+	got := collect(many...)
+	total := 0
+	for _, n := range got {
+		total += len(n)
+	}
+	if len(got) != len(many) || got[len(got)-1] != "last.php" || total > 1<<20 {
+		t.Errorf("many names: %d entries, %d bytes, last %q", len(got), total, got[len(got)-1])
+	}
+}
+
 var responseBodyWriters = map[string]func(tx *Transaction, body string) (*types.Interruption, int, error){
 	"WriteResponseBody": func(tx *Transaction, body string) (*types.Interruption, int, error) {
 		return tx.WriteResponseBody([]byte(body))
@@ -600,6 +699,7 @@ func TestWriteResponseBody(t *testing.T) {
 		responseBodyLimitAction types.BodyLimitAction
 		shouldInterrupt         bool
 		limitReached            bool // If the limit is reached, OUTBOUND_DATA_ERROR should be set
+		limitRaisedAfterInit    int  // If set, the transaction limit is raised to this value after creation
 	}{
 		{
 			name:                    "LimitNotReached",
@@ -627,6 +727,13 @@ func TestWriteResponseBody(t *testing.T) {
 			// responseBodyLimitAction: types.BodyLimitActionProcessPartial,
 			limitReached: true,
 		},
+		{
+			name:                    "LimitRaisedAfterInit",
+			responseBodyLimit:       urlencodedBodyLen - 3,
+			responseBodyLimitAction: types.BodyLimitActionReject,
+			limitRaisedAfterInit:    urlencodedBodyLen + 2,
+			limitReached:            false,
+		},
 	}
 
 	urlencodedBodyLenThird := urlencodedBodyLen / 3
@@ -653,6 +760,9 @@ func TestWriteResponseBody(t *testing.T) {
 							}
 
 							tx := waf.NewTransaction()
+							if testCase.limitRaisedAfterInit != 0 {
+								tx.ResponseBodyLimit = int64(testCase.limitRaisedAfterInit)
+							}
 							tx.AddResponseHeader("content-type", "text/plain")
 
 							it := tx.ProcessResponseHeaders(200, "HTTP/1")
@@ -850,6 +960,53 @@ func TestAuditLogFields(t *testing.T) {
 	}
 }
 
+func TestAuditLogResponseStatusForInterruption(t *testing.T) {
+	tests := []struct {
+		name         string
+		responseCode string
+		interruption *types.Interruption
+		want         int
+	}{
+		{"not interrupted keeps variable", "404", nil, 404},
+		{"request phase interruption", "", &types.Interruption{Action: "deny", Status: 400}, 400},
+		{"response phase interruption", "200", &types.Interruption{Action: "deny", Status: 403}, 403},
+		{"interruption without status keeps variable", "200", &types.Interruption{Action: "drop"}, 200},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := makeTransaction(t)
+			tx.AuditLogParts = types.AuditLogParts("ABCDEFHZ")
+			if tc.responseCode != "" {
+				tx.variables.responseStatus.Set(tc.responseCode)
+			}
+			tx.interruption = tc.interruption
+			if got := tx.AuditLog().Transaction().Response().Status(); got != tc.want {
+				t.Fatalf("response status: got %d, want %d", got, tc.want)
+			}
+			if err := tx.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestAuditLogResponseProtocol(t *testing.T) {
+	for _, proto := range []string{"HTTP/2.0", "HTTP/1.0", "HTTP/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			tx := makeTransaction(t)
+			tx.AuditLogParts = types.AuditLogParts("ABCDEFGHIJK")
+			tx.ProcessResponseHeaders(404, proto)
+			al := tx.AuditLog()
+			if got := al.Transaction().Response().Protocol(); got != proto {
+				t.Fatalf("response protocol: want %q, have %q", proto, got)
+			}
+			if err := tx.Close(); err != nil {
+				t.Fatalf("Failed to close transaction: %s", err.Error())
+			}
+		})
+	}
+}
+
 func TestAuditLogMessageFiltering(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -865,7 +1022,7 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 			audit:          true,
 			wantInAuditLog: true,
 			wantInErrorLog: true,
-			desc:           "log sets both flags: rule appears in error log and audit log",
+			desc:           "log,auditlog: rule appears in error log and audit log",
 		},
 		{
 			name:           "nolog action (log=false, audit=false)",
@@ -887,9 +1044,9 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 			name:           "log,noauditlog (log=true, audit=false)",
 			log:            true,
 			audit:          false,
-			wantInAuditLog: false,
+			wantInAuditLog: true,
 			wantInErrorLog: true,
-			desc:           "log,noauditlog: rule appears in error log only",
+			desc:           "log,noauditlog: noauditlog only affects relevance, the record still lists the rule (ADR-0035)",
 		},
 	}
 
@@ -931,8 +1088,8 @@ func TestAuditLogMessageFiltering(t *testing.T) {
 }
 
 func TestAuditLogHPartMessageFiltering(t *testing.T) {
-	// When only H (AuditLogTrailer) is set without K (RulesMatched),
-	// error messages should still be filtered by the Audit flag.
+	// When only H (AuditLogTrailer) is set without K (RulesMatched), the error messages
+	// of rules that log or carry auditlog are still listed (ADR-0035).
 	tests := []struct {
 		name           string
 		log            bool
@@ -946,10 +1103,10 @@ func TestAuditLogHPartMessageFiltering(t *testing.T) {
 			wantInAuditLog: true,
 		},
 		{
-			name:           "log,noaudit: excluded from H-only messages",
+			name:           "log,noaudit: appears in H-only messages",
 			log:            true,
 			audit:          false,
-			wantInAuditLog: false,
+			wantInAuditLog: true,
 		},
 		{
 			name:           "nolog,audit: appears in H-only messages",
@@ -1031,7 +1188,7 @@ func TestMatchRuleDisruptiveActionPopulated(t *testing.T) {
 
 			tx.AddGetRequestArgument("test", "0")
 
-			var matchedValues []types.MatchData
+			var matchedValues multiphaseMatches
 			rule.doEvaluate(debuglog.Noop(), types.PhaseRequestHeaders, tx, &matchedValues, 0, tx.transformationCache)
 
 			if len(tx.matchedRules) != 1 {
@@ -1071,69 +1228,18 @@ func TestResetCapture(t *testing.T) {
 }
 
 func TestRelevantAuditLogging(t *testing.T) {
+	// With SecAuditEngine RelevantOnly a transaction is audit logged if a rule
+	// marked it for audit logging (tx.audit) OR its status matches
+	// SecAuditLogRelevantStatus.
+	// Regression test for https://github.com/corazawaf/coraza/issues/1576 and
+	// https://github.com/corazawaf/coraza/issues/1809
 	tests := []struct {
-		name         string
-		status       string
-		interruption *types.Interruption
-		relevantLog  bool
-	}{
-		{
-			name:         "TestRelevantAuditLogging",
-			status:       "403",
-			interruption: nil,
-			relevantLog:  true,
-		},
-		{
-			name:         "TestNotRelevantAuditLogging",
-			status:       "200",
-			interruption: nil,
-			relevantLog:  false,
-		},
-		{
-			name: "TestRelevantAuditLoggingWithInterruption",
-			interruption: &types.Interruption{
-				Status: 403,
-				Action: "deny",
-			},
-			relevantLog: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tx := makeTransaction(t)
-			debugLog := bytes.Buffer{}
-			tx.debugLogger = debuglog.Default().WithLevel(debuglog.LevelDebug).WithOutput(&debugLog)
-			tx.WAF.AuditLogRelevantStatus = regexp.MustCompile(`(403)`)
-			tx.variables.responseStatus.Set(tt.status)
-			tx.interruption = tt.interruption
-			tx.AuditEngine = types.AuditEngineRelevantOnly
-			tx.audit = true // Mimics that there is something to audit
-			tx.ProcessLogging()
-			// TODO how do we check if the log was written?
-			if err := tx.Close(); err != nil {
-				t.Error(err)
-			}
-			if tt.relevantLog && strings.Contains(debugLog.String(), "Transaction status not marked for audit logging") {
-				t.Errorf("unexpected debug log: %q. Transaction status should be marked for audit logging", debugLog.String())
-			}
-			if !tt.relevantLog && !strings.Contains(debugLog.String(), "Transaction status not marked for audit logging") {
-				t.Errorf("missing debug log. Transaction status should be not marked for audit logging not being relevant")
-			}
-		})
-	}
-}
-
-func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
-	// Regression test for https://github.com/corazawaf/coraza/issues/1576
-	// When tx.audit is false (no rule with auditlog action matched),
-	// SecAuditLogRelevantStatus should still cause logging if the status matches.
-	tests := []struct {
-		name         string
-		status       string
-		audit        bool
-		interruption *types.Interruption
-		shouldLog    bool
+		name             string
+		status           string
+		audit            bool
+		noRelevantStatus bool
+		interruption     *types.Interruption
+		shouldLog        bool
 	}{
 		{
 			name:      "audit=false, relevant status via response → should log",
@@ -1157,16 +1263,17 @@ func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
 			shouldLog: true,
 		},
 		{
-			name:      "audit=true, relevant status → should log",
-			status:    "403",
-			audit:     true,
-			shouldLog: true,
+			name:             "audit=false, no relevant status configured → should not log",
+			status:           "403",
+			audit:            false,
+			noRelevantStatus: true,
+			shouldLog:        false,
 		},
 		{
-			name:      "audit=true, non-relevant status → should not log",
+			name:      "audit=true, non-relevant status → should log",
 			status:    "200",
 			audit:     true,
-			shouldLog: false,
+			shouldLog: true,
 		},
 	}
 
@@ -1175,7 +1282,9 @@ func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
 			tx := makeTransaction(t)
 			debugLog := bytes.Buffer{}
 			tx.debugLogger = debuglog.Default().WithLevel(debuglog.LevelDebug).WithOutput(&debugLog)
-			tx.WAF.AuditLogRelevantStatus = regexp.MustCompile(`^(?:5|4[0-9][0-35-9])`)
+			if !tt.noRelevantStatus {
+				tx.WAF.AuditLogRelevantStatus = regexp.MustCompile(`^(?:5|4[0-9][0-35-9])`)
+			}
 			tx.variables.responseStatus.Set(tt.status)
 			tx.interruption = tt.interruption
 			tx.AuditEngine = types.AuditEngineRelevantOnly
@@ -1203,7 +1312,7 @@ func TestRelevantAuditLoggingWithoutAuditFlag(t *testing.T) {
 // Transaction: when it does, make sure the field is reset on pool reuse, then
 // update wantFields.
 func TestTransactionFieldCount(t *testing.T) {
-	const wantFields = 35
+	const wantFields = 36
 	if got := reflect.TypeFor[Transaction]().NumField(); got != wantFields {
 		t.Fatalf("Transaction has %d fields, want %d. If you added a field, make sure it "+
 			"is reset on pool reuse in newTransaction() (or Close()), then update wantFields.", got, wantFields)
@@ -1438,6 +1547,23 @@ func TestDuplicateContentTypeHeaderUsesFirstForBodyProcessorSelection(t *testing
 				t.Errorf("reqbodyProcessor = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// Not a profile: the regression is an allocation per repeated header, which a
+// profile cannot observe. Adding one more Authorization header must cost no
+// more than adding one more of any other header, however many came before.
+func TestRepeatedAuthorizationHeaderDoesNotCopyEarlierValues(t *testing.T) {
+	tx := NewWAF().NewTransaction()
+	defer func() { _ = tx.Close() }()
+	for i := 0; i < 1000; i++ {
+		tx.AddRequestHeader("Authorization", "Basic a")
+		tx.AddRequestHeader("X-Other", "a")
+	}
+	auth := testing.AllocsPerRun(100, func() { tx.AddRequestHeader("Authorization", "Basic a") })
+	other := testing.AllocsPerRun(100, func() { tx.AddRequestHeader("X-Other", "a") })
+	if auth > other {
+		t.Errorf("allocations per Authorization header = %v, per other header = %v", auth, other)
 	}
 }
 
@@ -1741,6 +1867,40 @@ func TestTxSetServerName(t *testing.T) {
 	if err := tx.Close(); err != nil {
 		t.Fatalf("Failed to close transaction: %s", err.Error())
 	}
+
+	// SERVER_NAME is normalised as seclang-spec S006 decision 3 says
+	// (GHSA-xw42-fxgp-mrxq); normalising twice changes nothing.
+	names := map[string]string{
+		"":                        "",
+		"coraza.io":               "coraza.io",
+		"ADMIN.example.com":       "admin.example.com",
+		"admin.example.com:80":    "admin.example.com",
+		"admin.example.com.":      "admin.example.com",
+		"Admin.Example.Com.:8080": "admin.example.com",
+		"admin.example.com:":      "admin.example.com",
+		":80":                     "",
+		"[::1]":                   "[::1]",
+		"[::1]:8080":              "[::1]",
+		"[FE80::1]:443":           "[fe80::1]",
+		"[admin.example.com]":     "[admin.example.com]",
+		"[admin.example.com]:80":  "admin.example.com",
+		"[fe80::1%eth0]:80":       "[fe80::1%eth0]",
+		"[192.0.2.1]:80":          "192.0.2.1",
+		"[::ffff:192.0.2.1]:80":   "[::ffff:192.0.2.1]",
+		"::1":                     "::1",
+		"www.coraza.io:1:2":       "www.coraza.io:1:2",
+		"192.0.2.1:8080":          "192.0.2.1",
+		"\u212aey.example":        "\u212aey.example",
+		"xn--BCHER-KVA.example":   "xn--bcher-kva.example",
+	}
+	for in, want := range names {
+		if got := normalizeServerName(in); got != want {
+			t.Errorf("normalizeServerName(%q) = %q, want %q", in, got, want)
+		}
+		if got := normalizeServerName(want); got != want {
+			t.Errorf("normalizeServerName(%q) = %q, want it unchanged", want, got)
+		}
+	}
 }
 
 func TestTxAddArgument(t *testing.T) {
@@ -1853,8 +2013,11 @@ func TestTxProcessURI(t *testing.T) {
 	tx := waf.NewTransaction()
 	uri := "http://example.com/path/to/file.html?query=string&other=value"
 	tx.ProcessURI(uri, "GET", "HTTP/1.1")
-	if s := tx.variables.requestURI.Get(); s != uri {
+	if s := tx.variables.requestURI.Get(); s != "/path/to/file.html?query=string&other=value" {
 		t.Fatalf("failed to set request uri, got %s", s)
+	}
+	if s := tx.variables.requestURIRaw.Get(); s != uri {
+		t.Fatalf("failed to keep the raw request uri, got %s", s)
 	}
 	if s := tx.variables.requestBasename.Get(); s != "file.html" {
 		t.Fatalf("failed to set request path, got %s", s)
@@ -2272,6 +2435,16 @@ func TestAddArgsRepeatedKeyOverlimit(t *testing.T) {
 			if total > limit {
 				t.Fatalf("expected at most %d total values under a repeated key, got %d", limit, total)
 			}
+			// Only a dropped request-body argument is a request body error; after many drops the reason is recorded once.
+			wantBodyError := name == "post"
+			if got := tx.variables.reqbodyError.Get() == "1"; got != wantBodyError {
+				t.Fatalf("REQBODY_ERROR set: got %v, want %v", got, wantBodyError)
+			}
+			if wantBodyError {
+				if got := tx.variables.reqbodyErrorMsg.Get(); got != argumentsLimitExceededMsg {
+					t.Fatalf("REQBODY_ERROR_MSG: got %q, want %q", got, argumentsLimitExceededMsg)
+				}
+			}
 
 			if err := tx.Close(); err != nil {
 				t.Fatalf("Failed to close transaction: %s", err.Error())
@@ -2407,7 +2580,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2425,7 +2598,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2446,7 +2619,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: true})
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2467,7 +2640,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tx.matchedRules = append(tx.matchedRules, &corazarules.MatchedRule{Log_: false})
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2485,7 +2658,7 @@ func TestUploadKeepFiles(t *testing.T) {
 		tmpFile := createTmpFile(t)
 
 		col := tx.Variables().FilesTmpNames().(*collections.Map)
-		col.Add("", tmpFile)
+		col.Add("avatar", tmpFile)
 
 		if err := tx.Close(); err != nil {
 			t.Fatal(err)
@@ -2826,5 +2999,96 @@ func BenchmarkRuleEvalWithRemovedRules(b *testing.B) {
 
 	for b.Loop() {
 		waf.Rules.Eval(types.PhaseRequestHeaders, tx)
+	}
+}
+
+func TestAuditLogArgsSurviveTransactionReuse(t *testing.T) {
+	tx := makeTransaction(t)
+	tx.AddGetRequestArgument("user", "alice")
+	al := tx.AuditLog()
+	if err := tx.Close(); err != nil {
+		t.Fatalf("Failed to close transaction: %s", err.Error())
+	}
+	// A recycled transaction fills the same maps with another request's arguments.
+	tx.AddGetRequestArgument("user", "bob")
+	var alice, bob bool
+	for _, md := range al.Transaction().Request().Args().FindAll() {
+		alice = alice || md.Value() == "alice"
+		bob = bob || md.Value() == "bob"
+	}
+	if !alice || bob {
+		t.Fatalf("record arguments changed after close: alice=%v bob=%v", alice, bob)
+	}
+}
+
+func TestProcessURIRequestURIHasNoSchemeOrHost(t *testing.T) {
+	tests := []struct {
+		name    string
+		uri     string
+		wantURI string
+	}{
+		{"origin form", "/a/b?x=1", "/a/b?x=1"},
+		{"absolute form", "http://example.com/a/b?x=1", "/a/b?x=1"},
+		{"absolute form with port and user", "https://user:pw@example.com:8443/a?x=1", "/a?x=1"},
+		{"absolute form without a path", "http://example.com", "/"},
+		{"absolute form with a query and no path", "http://example.com?x=1", "/?x=1"},
+		{"absolute form without an authority", "http:/admin?x=1", "/admin?x=1"},
+		// Scheme and host are cut from the target as sent, then the rest is decoded:
+		// decoding first would end the host at the encoded slash in the userinfo.
+		{"absolute form with an encoded slash in the userinfo", "http://u%2Fx@example.com/p?y=%41", "/p?y=A"},
+		// url.ParseRequestURI rejects the control byte; the fallback cuts the same way.
+		{"absolute form with a control byte", "http://example.com/a\x00b?x=1", "/a\x00b?x=1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := NewWAF().NewTransaction()
+			defer func() { _ = tx.Close() }()
+			tx.ProcessURI(tc.uri, "GET", "HTTP/1.1")
+			if got := tx.variables.requestURI.Get(); got != tc.wantURI {
+				t.Errorf("REQUEST_URI = %q, want %q", got, tc.wantURI)
+			}
+			if got := tx.variables.requestURIRaw.Get(); got != tc.uri {
+				t.Errorf("REQUEST_URI_RAW = %q, want %q", got, tc.uri)
+			}
+		})
+	}
+}
+
+// Not a profile: a profile cannot seed an existing REQBODY_ERROR_MSG before the helper runs.
+func TestRecordRequestBodyError(t *testing.T) {
+	tests := []struct {
+		name      string
+		processor string
+		existing  string
+		reason    string
+		want      string
+	}{
+		{"first reason is prefixed", "JSON", "", "invalid JSON", "JSON: invalid JSON"},
+		{"no processor, no prefix", "", "", "SecArgumentsLimit exceeded", "SecArgumentsLimit exceeded"},
+		{"second reason is appended", "JSON", "JSON: SecArgumentsLimit exceeded", "invalid JSON", "JSON: SecArgumentsLimit exceeded; JSON: invalid JSON"},
+		{"repeated reason is recorded once", "URLENCODED", "URLENCODED: SecArgumentsLimit exceeded", "SecArgumentsLimit exceeded", "URLENCODED: SecArgumentsLimit exceeded"},
+		{"substring of an earlier reason is not a repeat", "JSON", "JSON: unexpected EOF", "EOF", "JSON: unexpected EOF; JSON: EOF"},
+		{"suffix after a colon is not a repeat", "JSON", "JSON: parse error: EOF", "EOF", "JSON: parse error: EOF; JSON: EOF"},
+		{"processor set after a bare reason prefixes the new one", "JSON", "SecArgumentsLimit exceeded", "invalid JSON", "SecArgumentsLimit exceeded; JSON: invalid JSON"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := NewTransactionVariables()
+			v.reqbodyProcessor.Set(tt.processor)
+			if tt.existing != "" {
+				v.reqbodyError.Set("1")
+				v.reqbodyErrorMsg.Set(tt.existing)
+			}
+
+			v.recordRequestBodyError(tt.reason)
+
+			if v.reqbodyError.Get() != "1" {
+				t.Error("expected REQBODY_ERROR to be set")
+			}
+			if got := v.reqbodyErrorMsg.Get(); got != tt.want {
+				t.Errorf("REQBODY_ERROR_MSG: got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

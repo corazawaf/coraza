@@ -171,12 +171,12 @@ var jsonTests = []struct {
 			"json.false": "false",
 		},
 	},
-	// For this test we won't validate keys since the implementation
-	// might process empty objects/arrays differently
 	{
+		// A member whose value is an empty object or array keeps its name
+		// visible to ARGS_NAMES. See GHSA-vcxm-4mjc-j679.
 		name: "nested_empty",
-		json: `{"a": {}, "b": []}`,
-		want: map[string]string{},
+		json: `{"a": {}, "b": [], "c": {"$nin": []}}`,
+		want: map[string]string{"json.a": "", "json.b": "", "json.c.$nin": ""},
 	},
 	{
 		// CRS rule 944130 matches suspicious literal Java class names (e.g.
@@ -225,16 +225,6 @@ func TestReadJSON(t *testing.T) {
 		tt := tc
 		t.Run(tt.name, func(t *testing.T) {
 			jsonMap, _, err := readJSON(tt.json, maxRecursion, 0)
-
-			// Special case for nested_empty - just check that the function doesn't error
-			if tt.name == "nested_empty" {
-				if err != nil {
-					t.Error(err)
-				}
-				// Print the keys for debugging
-				t.Logf("Actual keys for nested_empty: %v", mapKeys(jsonMap))
-				return
-			}
 
 			if err != nil {
 				if tt.err == nil || err.Error() != tt.err.Error() {
@@ -678,6 +668,16 @@ func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
 			name: "long key under many single-element arrays",
 			body: `{"` + strings.Repeat("a", 20000) + `":` + strings.Repeat("[", 200) + strings.Repeat("]", 200) + `}`,
 		},
+		{
+			name: "body-sized key repeated per leaf",
+			body: `{"` + strings.Repeat("a", 2<<20) + `":{"a0":1,"a1":1,"a2":1,"a3":1,"a4":1,"a5":1,"a6":1,"a7":1}}`,
+		},
+		{
+			// A 1.2 KB body: eight times its size is under flattenBytesFloor,
+			// so the floor is the bound, and 100 copies of the key outgrow it.
+			name: "small body with a long key repeated per element",
+			body: `{"` + strings.Repeat("a", 1000) + `":[` + strings.Repeat("0,", 99) + `0]}`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -714,22 +714,60 @@ func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
 // TestReadJSONLeavesOrdinaryPayloadsIntact guards the byte budget against
 // truncating traffic it was never meant to touch.
 func TestReadJSONLeavesOrdinaryPayloadsIntact(t *testing.T) {
-	var sb strings.Builder
-	sb.WriteString(`{"users":[`)
+	var users strings.Builder
+	users.WriteString(`{"users":[`)
 	for i := range 200 {
 		if i > 0 {
-			sb.WriteString(",")
+			users.WriteString(",")
 		}
-		sb.WriteString(`{"id":` + strconv.Itoa(i) + `,"name":"user` + strconv.Itoa(i) +
+		users.WriteString(`{"id":` + strconv.Itoa(i) + `,"name":"user` + strconv.Itoa(i) +
 			`","email":"u` + strconv.Itoa(i) + `@example.com","active":true}`)
 	}
-	sb.WriteString(`]}`)
+	users.WriteString(`]}`)
 
-	res, truncated, err := readJSON(sb.String(), 10000, 1000)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	var ids strings.Builder
+	ids.WriteString(`{"selected_product_ids":[`)
+	for i := range 250 {
+		if i > 0 {
+			ids.WriteString(",")
+		}
+		ids.WriteString(strconv.Itoa(i + 1))
 	}
-	if truncated {
-		t.Errorf("a %d byte API-shaped payload must not be truncated, got %d arguments", sb.Len(), len(res))
+	ids.WriteString(`]}`)
+
+	tests := []struct {
+		name string
+		body string
+		// want is the number of flattened arguments: every scalar, plus one
+		// entry for the length of each list.
+		want int
+	}{
+		{
+			name: "list of objects",
+			body: users.String(),
+			want: 200*4 + 1,
+		},
+		{
+			// Every element repeats the key, so this 918 byte body flattens
+			// to more than eight times its size.
+			name: "list of short numbers under one long key",
+			body: ids.String(),
+			want: 250 + 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, truncated, err := readJSON(tt.body, 10000, 1000)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if truncated {
+				t.Errorf("a %d byte API-shaped payload must not be truncated, got %d arguments", len(tt.body), len(res))
+			}
+			if len(res) != tt.want {
+				t.Errorf("expected all %d arguments, got %d", tt.want, len(res))
+			}
+		})
 	}
 }

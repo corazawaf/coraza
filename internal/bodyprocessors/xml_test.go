@@ -5,6 +5,10 @@ package bodyprocessors
 
 import (
 	"bytes"
+	"io"
+	"runtime"
+	"slices"
+	gostrings "strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/internal/strings"
@@ -116,6 +120,158 @@ func TestXMLUnexpectedEOF(t *testing.T) {
 				if got, want := contents[i], tc.Want[i]; got != want {
 					t.Errorf("Expected content got=%s, want=%s", got, want)
 				}
+			}
+		})
+	}
+}
+
+// Not a profile: the claim is about memory growth, which no profile assertion sees.
+// Text cut into many pieces must cost memory linear in its size: doubling the
+// pieces must not quadruple the bytes allocated.
+func TestXMLManyTextPiecesAllocLinear(t *testing.T) {
+	allocated := func(n int) uint64 {
+		body := "<a>" + gostrings.Repeat("x<!---->", n) + "</a>"
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if _, _, err := readXML(gostrings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	small, large := allocated(4000), allocated(8000)
+	if large > 3*small {
+		t.Errorf("bytes allocated grow faster than the input: %d for 4000 pieces, %d for 8000", small, large)
+	}
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// Not a profile: the rows compare the kept values in order and the bytes read
+// from the body, which no profile assertion sees.
+func TestXMLValueLimit(t *testing.T) {
+	tests := []struct {
+		name          string
+		body          string
+		limit         int
+		wantAttrs     []string
+		wantContent   []string
+		wantTruncated bool
+		// maxRead, when set, is the most bytes of the body that may be read.
+		maxRead int
+	}{
+		{
+			name:          "text values over the limit are dropped",
+			body:          `<r><a>1</a><a>2</a><a>3</a><a>4</a></r>`,
+			limit:         3,
+			wantContent:   []string{"1", "2", "3"},
+			wantTruncated: true,
+		},
+		{
+			name:        "a body with exactly the limit is kept whole",
+			body:        `<r><a>1</a><a>2</a><a>3</a></r>`,
+			limit:       3,
+			wantContent: []string{"1", "2", "3"},
+		},
+		{
+			name:          "attribute values and text values share one count",
+			body:          `<r a="1"><b c="2">3</b><d>4</d></r>`,
+			limit:         3,
+			wantAttrs:     []string{"1", "2"},
+			wantContent:   []string{"3"},
+			wantTruncated: true,
+		},
+		{
+			name:        "a limit of zero keeps every value",
+			body:        `<r a="1"><b c="2">3</b><d>4</d></r>`,
+			limit:       0,
+			wantAttrs:   []string{"1", "2"},
+			wantContent: []string{"3", "4"},
+		},
+		{
+			name:          "the joined form of a text cut by a comment counts as a value",
+			body:          `<r>a<!---->b</r>`,
+			limit:         2,
+			wantContent:   []string{"a", "b"},
+			wantTruncated: true,
+		},
+		{
+			name:          "the normalized form of an attribute value counts as a value",
+			body:          "<r a=\"x\ty\"/>",
+			limit:         1,
+			wantAttrs:     []string{"x\ty"},
+			wantTruncated: true,
+		},
+		{
+			name:          "one tag with more attributes than the limit",
+			body:          `<r a b="2" c=3 d='4' e/>`,
+			limit:         3,
+			wantAttrs:     []string{"a", "2", "3"},
+			wantTruncated: true,
+		},
+		{
+			name:      "one tag with exactly the limit",
+			body:      `<r a b="2" c=3/>`,
+			limit:     3,
+			wantAttrs: []string{"a", "2", "3"},
+		},
+		{
+			name:      "names, spaces and '>' inside a quoted value are not attributes",
+			body:      `<r a="b c > d=e f" g = 'h "i" j'/>`,
+			limit:     2,
+			wantAttrs: []string{"b c > d=e f", `h "i" j`},
+		},
+		{
+			name:        "a tag written inside a comment or a CDATA section is not counted",
+			body:        `<r><!-- <x a b c d e f> --><![CDATA[<x a b c d e f>]]></r>`,
+			limit:       2,
+			wantContent: []string{"<x a b c d e f>"},
+		},
+		{
+			name:          "a tag of many attributes is not read to its end",
+			body:          "<r" + gostrings.Repeat(" a", 200000) + "/>",
+			limit:         3,
+			wantAttrs:     []string{"a", "a", "a"},
+			wantTruncated: true,
+			maxRead:       8192,
+		},
+		{
+			name:          "a body of many small elements is not read to its end",
+			body:          "<r>" + gostrings.Repeat("<a>1</a>", 50000) + "</r>",
+			limit:         3,
+			wantContent:   []string{"1", "1", "1"},
+			wantTruncated: true,
+			maxRead:       8192,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := &countingReader{r: gostrings.NewReader(tt.body)}
+			attrs, content, truncated, err := readXMLCut(body, 0, tt.limit, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(attrs, tt.wantAttrs) {
+				t.Errorf("attribute values: got %q, want %q", attrs, tt.wantAttrs)
+			}
+			if !slices.Equal(content, tt.wantContent) {
+				t.Errorf("text values: got %q, want %q", content, tt.wantContent)
+			}
+			if truncated != tt.wantTruncated {
+				t.Errorf("truncated: got %v, want %v", truncated, tt.wantTruncated)
+			}
+			if tt.maxRead > 0 && body.n > tt.maxRead {
+				t.Errorf("read %d bytes of %d, want at most %d", body.n, len(tt.body), tt.maxRead)
 			}
 		})
 	}

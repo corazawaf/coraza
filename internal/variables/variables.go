@@ -41,6 +41,8 @@ const (
 	// ```
 	FilesCombinedSize
 	// Description: Represents the amount of bytes that FULL_REQUEST may use.
+	// It counts the request header lines and, with SecRequestBodyAccess On, the body;
+	// it is available from phase 2.
 	// ---
 	// ```seclang
 	// SecRule FULL_REQUEST_LENGTH "@eq 205" "id:21"
@@ -123,7 +125,11 @@ const (
 	// SecRule REMOTE_ADDR "@ipMatch 192.168.1.101" "phase:1,id:35,log,pass,msg:'Request from a specific IP address'"
 	// ```
 	RemoteAddr
-	// RemoteHost kept for compatibility
+	// Description: This variable holds the client address, same as REMOTE_ADDR. No hostname is resolved.
+	// ---
+	// ```seclang
+	// SecRule REMOTE_HOST "@ipMatch 192.168.1.0/24" "phase:1,id:36,deny"
+	// ```
 	RemoteHost
 	// Description: This variable holds information on the source port that the client used when
 	// initiating the connection.
@@ -137,7 +143,9 @@ const (
 	// Description: Contains the status of the request body processor used for request body
 	// parsing. The values can be 0 (no error) or 1 (error). This variable will be set by
 	// request body processors (typically the multipart/request-data parser, JSON or the XML
-	// parser) when they fail to do their work.
+	// parser) when they fail to do their work. It is also set to 1 when a request body
+	// argument is dropped because SecArgumentsLimit was reached, with
+	// "SecArgumentsLimit exceeded" added to REQBODY_ERROR_MSG.
 	// ---
 	// ```seclang
 	// SecRule REQBODY_ERROR "@eq 1" "phase:2,id:39,deny,log,msg:'Request Body Processor Error Detected'"
@@ -146,18 +154,20 @@ const (
 	// **Note**: Your policies must have a rule to check for request body processor errors at the very beginning of phase 2. Failure to do so will leave the door open for impedance mismatch attacks. It is possible, for example, that a payload that cannot be parsed by Coraza can be successfully parsed by more tolerant parser operating in the application. If your policy dictates blocking, then you should reject the request if error is detected. When operating in detection-only mode, your rule should alert with high severity when request body processing fails.
 	ReqbodyError
 	// Description: If there's been an error during request body parsing, the variable will
-	// contain the following error message:
+	// contain the reasons, each prefixed with the body processor active when it was
+	// recorded, if any. A body that both exceeds SecArgumentsLimit and fails to parse lists
+	// both reasons, separated by "; ".
 	// ---
 	// ```seclang
 	// SecRule REQBODY_ERROR_MSG "failed to parse" "id:40"
 	// ```
 	ReqbodyErrorMsg
-	// Description: Same as REQBODY_ERROR, set to 1 when the request body processor fails.
-	// Unlike REQBODY_ERROR_MSG, the corresponding error message in REQBODY_PROCESSOR_ERROR_MSG
-	// contains only the raw error string without the processor name prefix.
+	// Description: Set to 1 when the request body processor fails. Unlike REQBODY_ERROR, it
+	// is not set by an argument dropped because of SecArgumentsLimit.
 	ReqbodyProcessorError
-	// Description: Same as REQBODY_ERROR_MSG, but contains only the raw error string from
-	// the body processor, without the processor name prepended.
+	// Description: Contains only the raw error string from the body processor, without the
+	// processor name prefix and without the SecArgumentsLimit reason that REQBODY_ERROR_MSG
+	// may also carry.
 	ReqbodyProcessorErrorMsg
 	// Description: Contains the name of the currently used request body processor. The default
 	// possible values are URLENCODED, MULTIPART, XML, JSON, and RAW.
@@ -194,7 +204,7 @@ const (
 	// is based on the actual body buffer size, not on the content-length header.
 	RequestBodyLength
 	// Description: Holds the relative request URL without the query string part
-	// (e.g., /index.php).
+	// (e.g., /index.php), percent-decoded the same way as REQUEST_URI.
 	// ---
 	// ```seclang
 	// SecRule REQUEST_FILENAME "^/cgi-bin/login\.php$" phase:2,id:46,t:none,t:normalizePath
@@ -223,18 +233,24 @@ const (
 	// SecRule REQUEST_PROTOCOL "!^HTTP/(0\.9|1\.0|1\.1)$" "id:51,t:none,deny,log,msg:'Suspicious HTTP protocol version used'"
 	// ```
 	RequestProtocol
-	// Description: Holds the full request URL including the query string data. It is the
-	// parsed and normalized form of REQUEST_URI_RAW: fragments are stripped and the URL is
-	// reconstructed from the parsed components. If parsing fails, the raw URI is used as-is.
+	// Description: Holds the request path and query string, without scheme and host (an
+	// authority-form CONNECT target is kept as sent), after
+	// URI percent-decoding: every '%' followed by two hexadecimal digits becomes the byte
+	// they encode, once (%2526 becomes %26). '+', a '%' not followed by two hexadecimal
+	// digits and %u sequences are kept as sent; unlike t:urlDecode, '+' is not a space.
+	// Scheme and host are removed and a raw "#" is stripped from the path before decoding.
+	// The value is set before phase 1 and is the same in every phase. Decoding can produce
+	// any byte, including NUL, '/', '?' and '#': rules that depend on the request's own
+	// delimiters or on its encoding read REQUEST_URI_RAW or QUERY_STRING.
 	// ---
 	// ```seclang
-	// SecRule REQUEST_URI "attack" "phase:1,id:52,t:none,t:urlDecode,t:lowercase,t:normalizePath,deny"
+	// SecRule REQUEST_URI "attack" "phase:1,id:52,t:none,t:lowercase,t:normalizePath,deny"
 	// ```
 	//
-	// **Note**: Anti-evasion transformations are not used on REQUEST_URI. You will have to specify them in the rules that use this variable.
+	// **Note**: Apart from the percent-decoding above, anti-evasion transformations are not used on REQUEST_URI. You will have to specify them in the rules that use this variable.
 	RequestURI
 	// Description: Holds the raw request URI exactly as received on the request line, before
-	// any parsing or normalization. This includes the domain name if the client sent an
+	// any parsing, normalization or decoding. This includes the domain name if the client sent an
 	// absolute URI (e.g., http://www.example.com/index.php?p=X).
 	// ---
 	// ```seclang
@@ -243,9 +259,9 @@ const (
 	//
 	// **Note**: Anti-evasion transformations are not used on REQUEST_URI_RAW. You will have to specify them in the rules that use this variable.
 	RequestURIRaw
-	// Description: Holds the data for the response body. Populated only when no response
-	// body processor is active. When a processor (e.g. XML) is used, the body is parsed
-	// into the processor's own collections instead.
+	// Description: Holds the data for the response body. Populated whether or not a response
+	// body processor is active. When a processor (e.g. JSON) is used, the body is also parsed
+	// into the processor's own collections.
 	// By default, buffering only occurs for MIME types listed in SecResponseBodyMimeType.
 	// ```ctl:forceResponseBodyVariable=on``` bypasses this MIME type check, forcing buffering
 	// regardless of the Content-Type.
@@ -257,8 +273,7 @@ const (
 	// **Note**: Requires response body buffering to be enabled.
 	ResponseBody
 	// Description: Response body length in bytes. Available starting from phase 4 only when
-	// response body buffering is enabled and no response body processor is active. If a body
-	// processor (e.g. XML) is used, this variable will not be populated.
+	// response body buffering is enabled, whether or not a response body processor is active.
 	//
 	// **Note**: Requires response body buffering to be enabled.
 	ResponseContentLength
@@ -693,15 +708,22 @@ const (
 	// SecRule TIME_YEAR "^2006$" "id:81"
 	// ```
 	TimeYear
+	// Description: Holds the authentication scheme of the first Authorization request
+	// header, such as Basic or Bearer.
+	AuthType
+	// Description: Contains the full request, laid out as in ModSecurity v2: the request
+	// line followed by a blank line, each request header as "name: value" and a newline,
+	// a blank line, and the request body when SecRequestBodyAccess is On. Header names keep the case they were received
+	// in. Available starting with phase 2. FULL_REQUEST_LENGTH holds its length.
+	FullRequest
+	// Description: Holds the decoded request path, the same value as REQUEST_FILENAME.
+	// Coraza does not split extra path information from the script name, so in the
+	// URI /index.php/123 PATH_INFO is /index.php/123, not /123.
+	PathInfo
 
 	// Unsupported variables. Variables comments are not starting with "Description" so that they are not
 	// included in the documentation.
 
-	// Holds the authentication method used to validate a user
-	AuthType
-	// Contains the full request including the request line, headers, and body.
-	// The maximum size is determined by FULL_REQUEST_LENGTH.
-	FullRequest
 	// MultipartBoundaryQuoted kept for compatibility
 	MultipartBoundaryQuoted
 	// MultipartBoundaryWhitespace kept for compatibility
@@ -710,7 +732,8 @@ const (
 	MultipartCrlfLfLines
 	// MultipartDataBefore kept for compatibility
 	MultipartDataBefore
-	// MultipartFileLimitExceeded kept for compatibility
+	// MultipartFileLimitExceeded is 1 when a multipart body has more file parts than
+	// SecUploadFileLimit allows
 	MultipartFileLimitExceeded
 	// MultipartHeaderFolding kept for compatibility
 	MultipartHeaderFolding
@@ -728,10 +751,6 @@ const (
 	MultipartStrictError
 	// MultipartUnmatchedBoundary kept for compatibility
 	MultipartUnmatchedBoundary
-	// Contains the extra request URI information, also known as path info. (For
-	// example, in the URI /index.php/123, /123 is the path info.) Available only in embedded
-	// deployments.
-	PathInfo
 	// Contains the value set with setsid. See SESSION for a
 	// complete example.
 	Sessionid
@@ -748,8 +767,11 @@ const (
 	// IP is kept for compatibility
 	IP
 	// URIParseError is set to 1 when the request URI could not be parsed by
-	// url.ParseRequestURI (e.g. it contains raw control bytes). QUERY_STRING
-	// and ARGS_GET are populated from a best-effort split on "?" in that case.
+	// url.ParseRequestURI (e.g. it contains raw control bytes) or contains a raw "#".
+	// QUERY_STRING and ARGS_GET are populated from a best-effort split on "?" in
+	// the first case, and keep everything after "?" in the second.
+	// It is also set for a "scheme:rest" target (no slash after the colon, not
+	// CONNECT); REQUEST_FILENAME then holds the decoded rest.
 	URIParseError
 	// ArgumentsLimitReached is set to 1 when the number of arguments
 	// exceeds the configured SecArgumentsLimit and arguments were dropped.

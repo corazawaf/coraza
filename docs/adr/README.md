@@ -131,6 +131,18 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0060](0060-json-bounded-recursion-prescan.md) | GHSA-6gcq-wc29-5xf2 | 2026-09-30 | unreleased | P | Iterative depth pre-scan before `gjson.Valid` in the JSON body processor |
 | [0061](0061-transformation-cache-value-identity.md) | [#1682](https://github.com/corazawaf/coraza/pull/1682) | 2026-10-15 | unreleased | ⚡ | Transformation cache keyed by value identity |
 | [0062](0062-ctl-ruleengine-off-is-final.md) | [#1863](https://github.com/corazawaf/coraza/pull/1863) | 2026-11-21 (expected) | unreleased | P | `ctl:ruleEngine=Off` is final for the transaction |
+| [0063](0063-transaction-id-validation.md) | [#1743](https://github.com/corazawaf/coraza/pull/1743) | 2026-10-18 (expected) | unreleased | F | Replace transaction IDs that cannot be a path element or a log field |
 | [0071](0071-empty-transformation-cache-at-phase-end.md) | [#1865](https://github.com/corazawaf/coraza/pull/1865) | 2026-11-27 | unreleased | ⚡ | Empty the transformation cache when a phase ends |
+| [0072](0072-rx-prefilter-matcher-sizing.md) | [#1806](https://github.com/corazawaf/coraza/pull/1806) | 2026-11-05 (expected) | unreleased | ⚡ | `@rx` `anyRequired` matcher sized for one needle per keyword |
+| [0073](0073-detectsqli-windowed-inspection.md) | No linked issue | 2026-11-25 | unreleased | ⚡ | Inspect long `@detectSQLi` values in overlapping windows |
+| [0074](0074-audit-error-line-once-per-rule.md) | No linked issue | 2026-12-11 | unreleased | ⚡ | Write a rule's error line once per rule in audit log part K |
+| [0075](0075-request-uri-percent-decoded.md) | [#1915](https://github.com/corazawaf/coraza/pull/1915) | 2026-12-21 | unreleased | P | `REQUEST_URI` is percent-decoded once, like `REQUEST_FILENAME` |
+| [0076](0076-rx-anchors-whole-value.md) | [#1922](https://github.com/corazawaf/coraza/pull/1922) | 2026-12-18 (expected) | unreleased | P | `@rx` anchors `^` and `$` to the whole value by default |
+| [0078](0078-hex-notation-in-pmfromfile-pmfromdataset-and-strmatch.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | P | Decode the `\|hex\|` notation in `@pmFromFile`, `@pmFromDataset` and `@strmatch` |
+| [0080](0080-multipart-filename-star-only-part-is-a-field.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | P | A multipart part named only by `filename*` is a field and a strict error |
+| [0081](0081-multipart-upload-file-limit.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | P | Enforce `SecUploadFileLimit` by not storing files past the limit |
+| [0082](0082-server-name-normalised-in-setservername.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | P | `SetServerName` normalises `SERVER_NAME` |
+| [0083](0083-report-failed-audit-log-write-to-error-callback.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | F | Report a failed audit log write through the error callback |
+| [0084](0084-xml-values-count-against-secargumentslimit.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | ⚡ | Count XML request body values against `SecArgumentsLimit` |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor

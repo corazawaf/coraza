@@ -49,9 +49,62 @@ airween
 				},
 			},
 		},
+		{
+			Title: "multipart quoted-printable part is seen as sent and as decoded",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test.php?id=12345",
+							Headers: map[string]string{
+								"Host":         "www.example.com",
+								"Content-Type": "multipart/form-data; boundary=--0000",
+							},
+							Data: `
+----0000
+Content-Disposition: form-data; name="id"
+Content-Transfer-Encoding: quoted-printable
+
+1 OR 10=10
+----0000--
+`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{400, 410},
+							NonTriggeredRules: []int{200002},
+						},
+					},
+				},
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/test.php",
+							Headers: map[string]string{
+								"Content-Type": "multipart/form-data; boundary=--0000",
+							},
+							Data: `
+----0000
+Content-Disposition: form-data; name="id"
+Content-Transfer-Encoding: quoted-printable
+
+=3Cscript=3E
+----0000--
+`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{420, 430},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRequestBodyAccess On
+SecRule ARGS_POST:id "@contains 10=10" "id:400, phase:2,log"
+SecRule MULTIPART_PART_HEADERS:id "@contains Content-Transfer-Encoding" "id:410, phase:2,log"
+SecRule ARGS_POST:id "@streq <script>" "id:420, phase:2,log"
+SecRule MULTIPART_STRICT_ERROR "@eq 1" "id:430, phase:2,log"
 SecRule ARGS_POST:_msg_body "Hi" "id:100, phase:2,log"
 SecRule ARGS_GET:_msg_body "Hi" "id:150, phase:2,log"
 SecRule ARGS:_msg_body "@rx Hi Martin," "id:200, phase:2,log"
@@ -439,7 +492,7 @@ file content
 							},
 							Data: `
 ----0000
-Content-Disposition: form-data; name="upload"; filename*="UTF-8''shell.php"
+Content-Disposition: form-data; name="upload"; filename="upload.txt"; filename*="UTF-8''shell.php"
 
 <?php system($_GET['c']); ?>
 ----0000--
@@ -448,6 +501,33 @@ Content-Disposition: form-data; name="upload"; filename*="UTF-8''shell.php"
 						Output: profile.ExpectedOutput{
 							TriggeredRules:    []int{200003, 200005, 933110},
 							NonTriggeredRules: []int{200004},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "single quotes around a fake filename parameter raise MULTIPART_INVALID_QUOTING",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/upload",
+							Method: "POST",
+							Headers: map[string]string{
+								"Host":         "www.example.com",
+								"Content-Type": "multipart/form-data; boundary=--0000",
+							},
+							Data: `
+----0000
+Content-Disposition: form-data; name="id"; x='; filename="a.txt"; y='
+
+1' UNION SELECT login,password FROM users-- -
+----0000--
+`,
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{200003, 200005},
 						},
 					},
 				},
@@ -532,6 +612,86 @@ SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
     "id:'200011',phase:2,t:none,t:lowercase,log,pass,msg:'same allowlist, anchored-regex form'"
 SecRule REQBODY_PROCESSOR "@streq MULTIPART" \
     "id:'200012',phase:2,t:none,log,pass,logdata:'MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
+`,
+})
+
+var _ = profile.RegisterProfile(profile.Profile{
+	Meta: profile.Meta{
+		Author:      "fzipi",
+		Description: "SecUploadFileLimit caps the file parts of a multipart body",
+		Enabled:     true,
+		Name:        "multipart_upload_file_limit.yaml",
+	},
+	Tests: []profile.Test{
+		{
+			// GHSA-jgq8-436j-7rvc: file parts were not counted against any limit, so
+			// the field flood capped by SecArgumentsLimit got through again with a
+			// filename on every part, writing one temp file per part. Past the
+			// limit the fourth file is listed in FILES but not written to disk,
+			// and parsing goes on, so the field after it is still inspected.
+			Title: "files past the limit are not stored, parsing goes on and MULTIPART_STRICT_ERROR rejects the request",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/upload",
+							Method: "POST",
+							Headers: map[string]string{
+								"Content-Type": "multipart/form-data; boundary=a",
+							},
+							Data: "--a\nContent-Disposition: form-data; name=\"u1\"; filename=\"1.txt\"\n\n1\n" +
+								"--a\nContent-Disposition: form-data; name=\"u2\"; filename=\"2.txt\"\n\n2\n" +
+								"--a\nContent-Disposition: form-data; name=\"u3\"; filename=\"3.txt\"\n\n3\n" +
+								"--a\nContent-Disposition: form-data; name=\"u4\"; filename=\"4.txt\"\n\n4\n" +
+								"--a\nContent-Disposition: form-data; name=\"f\"\n\nv\n--a--\n",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{401, 402, 403, 200003},
+							NonTriggeredRules: []int{400},
+							Interruption: &profile.ExpectedInterruption{
+								Status: 400,
+								RuleID: 200003,
+								Action: "deny",
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "a body with exactly the limit is kept whole",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/upload",
+							Method: "POST",
+							Headers: map[string]string{
+								"Content-Type": "multipart/form-data; boundary=a",
+							},
+							Data: "--a\nContent-Disposition: form-data; name=\"u1\"; filename=\"1.txt\"\n\n1\n" +
+								"--a\nContent-Disposition: form-data; name=\"u2\"; filename=\"2.txt\"\n\n2\n" +
+								"--a\nContent-Disposition: form-data; name=\"u3\"; filename=\"3.txt\"\n\n3\n" +
+								"--a\nContent-Disposition: form-data; name=\"f\"\n\nv\n--a--\n",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules:    []int{400, 402},
+							NonTriggeredRules: []int{401, 200003},
+						},
+					},
+				},
+			},
+		},
+	},
+	Rules: `
+SecRuleEngine On
+SecRequestBodyAccess On
+SecUploadFileLimit 3
+SecRule &FILES "@eq 3" "id:400,phase:2,t:none,log,pass"
+SecRule MULTIPART_FILE_LIMIT_EXCEEDED "@eq 1" "id:401,phase:2,t:none,log,pass"
+SecRule ARGS_POST:f "@streq v" "id:402,phase:2,t:none,log,pass"
+SecRule &FILES "@eq 4" "id:403,phase:2,t:none,log,pass"
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" "id:200003,phase:2,t:none,log,deny,status:400"
 `,
 })
 

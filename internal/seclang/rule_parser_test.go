@@ -129,14 +129,13 @@ func TestSecRuleUpdateTargetVariableNegation(t *testing.T) {
 		t.Fatalf("unexpexted error, want %q, have %q", expectedErr, errors.Unwrap(err).Error())
 	}
 
-	// Try to update undefined rule
+	// An undefined rule is skipped, as in ModSecurity
 	err = p.FromString(`
 		SecRule REQUEST_URI|REQUEST_COOKIES "abc" "id:9,phase:2"
 		SecRuleUpdateTargetById 99 "!REQUEST_HEADERS:xyz"
 	`)
-	expectedErr = errors.New("SecRuleUpdateTargetById: rule \"99\" not found")
-	if errors.Unwrap(err).Error() != expectedErr.Error() {
-		t.Fatalf("unexpected error, want %q, have %q", expectedErr, errors.Unwrap(err).Error())
+	if err != nil {
+		t.Fatalf("unexpected error updating an undefined rule: %v", err)
 	}
 }
 
@@ -188,7 +187,7 @@ func TestDefaultActionsErrors(t *testing.T) {
 func TestDefaultActionsForPhase2Overridable(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	p := NewParser(waf)
-	// A SecDefaultAction at phase:2 defined by the user has to override the hardcoded defaultActionsPhase2
+	// A SecDefaultAction at phase:2 defined by the user has to override the hardcoded defaultActions
 	err := p.FromString(`
 	SecDefaultAction "phase:2,nolog,noauditlog,pass"
 	SecAction "id:1,noauditlog"
@@ -202,35 +201,34 @@ func TestDefaultActionsForPhase2Overridable(t *testing.T) {
 	if waf.Rules.GetRules()[0].Audit != false {
 		t.Error("failed to set audit to false")
 	}
-	if waf.Rules.GetRules()[1].Log != false {
-		t.Error("phase 1 rules shouldn't have log set by default actions of different phases")
+	if waf.Rules.GetRules()[1].Log != true {
+		t.Error("phase 1 rules should keep the hardcoded log default when only phase 2 is overridden")
 	}
-	if waf.Rules.GetRules()[1].Audit != false {
-		t.Error("phase 1 rules shouldn't have log set by default actions of different phases")
+	if waf.Rules.GetRules()[1].Audit != true {
+		t.Error("phase 1 rules should keep the hardcoded auditlog default when only phase 2 is overridden")
 	}
 }
 
 func TestDefaultActionsForPhase2(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	p := NewParser(waf)
-	// Via defaultActionsPhase2 variable, the default actions for phase 2 are hardcoded in Coraza.
+	// Via defaultActions variable, the default actions are hardcoded in Coraza for every phase.
 	// Only a SecDefaultAction of the same phase should override it.
 	err := p.FromString(`
-	SecDefaultAction "phase:3,log,auditlog,pass"
-	SecAction "id:1,phase:2"
-	SecAction "id:2,phase:1"`)
+	SecDefaultAction "phase:3,nolog,noauditlog,pass"
+	SecAction "id:1,phase:1"
+	SecAction "id:2,phase:2"
+	SecAction "id:3,phase:3"
+	SecAction "id:4,phase:4"
+	SecAction "id:5,phase:5"`)
 	if err != nil {
 		t.Errorf("unexpected error: %s", err.Error())
 	}
-	if waf.Rules.GetRules()[0].Log != true {
-		t.Error("failed to set log to true because of default actions")
-	}
-	if waf.Rules.GetRules()[0].Audit != true {
-		t.Error("failed to set audit to true because of default actions")
-	}
-
-	if waf.Rules.GetRules()[1].Log || waf.Rules.GetRules()[1].Audit {
-		t.Error("phase 1 rules shouldn't have log set by default actions of different phases")
+	for _, r := range waf.Rules.GetRules() {
+		want := r.ID_ != 3
+		if r.Log != want || r.Audit != want {
+			t.Errorf("rule %d: log=%t audit=%t, want both %t", r.ID_, r.Log, r.Audit, want)
+		}
 	}
 }
 
@@ -541,10 +539,12 @@ func TestParseActions(t *testing.T) {
 			expectedLogLine: "[WARN] unclosed quotes",
 		},
 		{
-			name:            "unclosed quotes #2",
-			inputActions:    "id:1,phase:2,log,deny,tag:'this_is_a_tag,logdata:'log data'",
-			expectError:     false,
-			expectedLogLine: "[WARN] unclosed quotes",
+			name:         "unclosed quotes #2",
+			inputActions: "id:1,phase:2,log,deny,tag:'this_is_a_tag,logdata:'log data'",
+			expectError:  false,
+			// The tag value's quote closes at the apostrophe before "log data"; what follows
+			// is now text after that close rather than a reopened, still-unclosed quote.
+			expectedLogLine: "[WARN] text after closing quote",
 		},
 	}
 
@@ -580,5 +580,88 @@ func BenchmarkParseActions(b *testing.B) {
 	actionsToBeParsed := "id:980170,phase:5,pass,t:none,noauditlog,msg:'Anomaly Scores:Inbound Scores - Outbound Scores',tag:test"
 	for i := 0; i < b.N; i++ {
 		_, _ = parseActions(nil, actionsToBeParsed)
+	}
+}
+
+func TestIgnoredScriptRuleInChain(t *testing.T) {
+	tests := map[string]struct {
+		conf    string
+		wantErr bool
+	}{
+		"script alone": {
+			conf: `SecRuleScript "/f.lua" "id:1,phase:1,pass"
+SecRule ARGS "x" "id:2,phase:1,pass"`,
+		},
+		"chain inside a quoted action value": {
+			conf: `SecRuleScript "/f.lua" "id:1,phase:1,pass,msg:'a,chain,b'"
+SecRule ARGS "x" "id:2,phase:1,pass"`,
+		},
+		"script starts chain": {
+			conf: `SecRuleScript "/f.lua" "id:1,phase:1,pass,chain"
+SecRule ARGS "x"`,
+			wantErr: true,
+		},
+		"script is last link": {
+			conf: `SecRule ARGS "x" "id:1,phase:1,pass,chain"
+SecRuleScript "/f.lua"`,
+			wantErr: true,
+		},
+		"script is middle link": {
+			conf: `SecRule ARGS "x" "id:1,phase:1,pass,chain"
+SecRuleScript "/f.lua" "chain"
+SecRule ARGS "y"`,
+			wantErr: true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := NewParser(corazawaf.NewWAF()).FromString(tc.conf)
+			if tc.wantErr && err == nil {
+				t.Fatal("expected an error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestIgnoredCompilationErrorDropsWholeChain(t *testing.T) {
+	// With SecIgnoreRuleCompilationErrors On, a faulty rule drops its whole chain:
+	// no leftover link may attach to or replace a neighbouring rule.
+	const before = `SecRule ARGS "a" "id:1,phase:2,deny"` + "\n"
+	const after = "\n" + `SecRule ARGS "z" "id:9,phase:2,deny"`
+	tests := map[string]string{
+		"starter unknown variable": `SecRule NO_SUCH_VAR "a" "id:100,phase:1,pass,chain"
+SecRule REQUEST_URI "b" "ctl:ruleEngine=Off"`,
+		"starter duplicated id": `SecRule ARGS "a" "id:1,phase:2,deny,chain"
+SecRule REQUEST_URI "b" "ctl:ruleEngine=Off"`,
+		"last link unknown operator": `SecRule ARGS "a" "id:100,phase:2,pass,chain"
+SecRule REQUEST_URI "@noSuchOperator b" "t:none"`,
+		"middle link unknown action": `SecRule ARGS "a" "id:100,phase:2,pass,chain"
+SecRule REQUEST_URI "b" "noSuchAction,chain"
+SecRule REQUEST_URI "c" "ctl:ruleEngine=Off"`,
+		"middle link disruptive": `SecRule ARGS "a" "id:100,phase:2,pass,chain"
+SecRule REQUEST_URI "b" "pass,chain"
+SecRule REQUEST_URI "c" "ctl:ruleEngine=Off"`,
+		"unquoted actions": `SecRule NO_SUCH_VAR "a" id:100,phase:2,pass,chain
+SecRule REQUEST_URI "b" "ctl:ruleEngine=Off"`,
+		"action link": `SecRule NO_SUCH_VAR "a" "id:100,phase:2,pass,chain"
+SecAction "chain,ctl:ruleEngine=Off"
+SecRule REQUEST_URI "b" "t:none"`,
+	}
+	for name, chain := range tests {
+		t.Run(name, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			p := NewParser(waf)
+			conf := "SecIgnoreRuleCompilationErrors On\n" + before + chain + after
+			if err := p.FromString(conf); err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			rules := waf.Rules.GetRules()
+			if len(rules) != 2 || rules[0].ID_ != 1 || rules[1].ID_ != 9 || rules[0].Chain != nil || rules[1].Chain != nil {
+				t.Errorf("expected exactly rules 1 and 9 without links, got %d rules", len(rules))
+			}
+		})
 	}
 }

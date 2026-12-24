@@ -20,6 +20,8 @@ import (
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
+func init() { sensorFormatters["ocsf"] = &ocsfFormatter{} }
+
 func TestOCSFFormatter(t *testing.T) {
 	for _, al := range createAuditLogs() {
 		f := &ocsfFormatter{}
@@ -42,8 +44,9 @@ func TestOCSFFormatter(t *testing.T) {
 		}
 
 		// validate Unix Timestamp
-		if wra.Time != al.Transaction().UnixTimestamp() {
-			t.Errorf("failed to match audit log Unix Timestamp, \ngot: %s\nexpected: %s", fmt.Sprint(wra.Time), fmt.Sprint(al.Transaction().UnixTimestamp()))
+		// the transaction holds nanoseconds, the OCSF time is milliseconds
+		if wantTime := al.Transaction().UnixTimestamp() / 1e6; wra.Time != wantTime {
+			t.Errorf("failed to match audit log Unix Timestamp, \ngot: %s\nexpected: %s", fmt.Sprint(wra.Time), fmt.Sprint(wantTime))
 		}
 
 		// validate transaction interruption
@@ -546,4 +549,22 @@ func createAuditLogs() []*Log {
 	})
 
 	return transactionLogs
+}
+
+func TestOCSFSeverityFromHighestSeverity(t *testing.T) {
+	tests := map[string]string{"2": "critical", "5": "notice", "255": "", "": ""}
+	for hs, want := range tests {
+		al := &Log{Transaction_: Transaction{HighestSeverity_: hs, Request_: &TransactionRequest{}}}
+		data, err := (&ocsfFormatter{}).Format(al)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wra application.WebResourcesActivity
+		if err := json.Unmarshal(data, &wra); err != nil {
+			t.Fatal(err)
+		}
+		if wra.Severity != want {
+			t.Errorf("highest severity %q: expected severity %q, got %q", hs, want, wra.Severity)
+		}
+	}
 }

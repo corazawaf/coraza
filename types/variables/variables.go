@@ -26,6 +26,12 @@ const (
 	ArgsCombinedSize = variables.ArgsCombinedSize
 	// FilesCombinedSize is the combined size of the uploaded files
 	FilesCombinedSize = variables.FilesCombinedSize
+	// AuthType is the scheme of the first Authorization request header
+	AuthType = variables.AuthType
+	// FullRequest is the request header lines and body, available from the request body phase
+	FullRequest = variables.FullRequest
+	// PathInfo is the decoded request path
+	PathInfo = variables.PathInfo
 	// FullRequestLength is the length of the full request
 	FullRequestLength = variables.FullRequestLength
 	// InboundDataError will be set to 1 when the request body size
@@ -49,18 +55,21 @@ const (
 	QueryString = variables.QueryString
 	// RemoteAddr is the remote address of the connection
 	RemoteAddr = variables.RemoteAddr
-	// RemoteHost is the remote host of the connection, not implemented
+	// RemoteHost is the client address of the connection (no hostname is resolved)
 	RemoteHost = variables.RemoteHost
 	// RemotePort is the remote port of the connection
 	RemotePort = variables.RemotePort
 	// ReqbodyError contains the status of the request body processor used
-	// for request body parsing, 0 means no error, 1 means error
+	// for request body parsing, 0 means no error, 1 means error. It is also 1
+	// when a request body argument was dropped because of SecArgumentsLimit.
 	ReqbodyError = variables.ReqbodyError
-	// ReqbodyErrorMsg contains the error message of the request body processor error
+	// ReqbodyErrorMsg contains the request body error reasons, each prefixed with
+	// the processor name when one is set and joined with "; " when there is more than one
 	ReqbodyErrorMsg = variables.ReqbodyErrorMsg
-	// ReqbodyProcessorError is the same as ReqbodyErrr ?
+	// ReqbodyProcessorError is 1 when the request body processor failed; unlike
+	// ReqbodyError, it is not set by an argument dropped because of SecArgumentsLimit
 	ReqbodyProcessorError = variables.ReqbodyProcessorError
-	// ReqbodyProcessorErrorMsg is the same as ReqbodyErrorMsg ?
+	// ReqbodyProcessorErrorMsg contains only the raw error string from the body processor
 	ReqbodyProcessorErrorMsg = variables.ReqbodyProcessorErrorMsg
 	// ReqbodyProcessor contains the name of the request body processor used, default
 	// ones are: URLENCODED, MULTIPART, and XML. They can be extended using plugins.
@@ -85,11 +94,11 @@ const (
 	RequestMethod = variables.RequestMethod
 	// RequestProtocol is the protocol used in the request
 	RequestProtocol = variables.RequestProtocol
-	// RequestURI holds the full request URL including the query string data without
-	// the domain name
+	// RequestURI holds the request path and query string, without scheme and host,
+	// percent-decoded once
 	RequestURI = variables.RequestURI
-	// RequestURIRaw is the same as RequestURI but with the domain name in case
-	// it was provided in the request line
+	// RequestURIRaw holds the request target exactly as received on the request line,
+	// with the scheme and host if the client sent them, not decoded
 	RequestURIRaw = variables.RequestURIRaw
 	// ResponseBody contains the full response body, it will only be available if
 	// responseBodyAccess is set to on and the response mime matches the configured
@@ -211,8 +220,14 @@ const (
 	// header, or repeats a parameter inside its Content-Disposition header
 	MultipartDuplicatePartHeader = variables.MultipartDuplicatePartHeader
 	// MultipartInvalidQuoting will be set to 1 when a multipart part's "filename*"
-	// Content-Disposition parameter was quoted, which RFC 5987 does not permit
+	// Content-Disposition parameter was quoted, which RFC 5987 does not permit, a
+	// quoted value was closed right after an escaped backslash, a single quote
+	// appeared outside a quoted value, or a quoted "name" parameter contained a
+	// backslash
 	MultipartInvalidQuoting = variables.MultipartInvalidQuoting
+	// MultipartFileLimitExceeded will be set to 1 when a multipart body has more file
+	// parts than SecUploadFileLimit allows
+	MultipartFileLimitExceeded = variables.MultipartFileLimitExceeded
 	// Time holds a formatted string representing the time (hour:minute:second).
 	Time = variables.Time
 	// TimeDay holds the current day of the month (1-31)

@@ -198,44 +198,92 @@ func TestSecAuditLogs(t *testing.T) {
 }
 
 func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
+	// wantMark is whether a match marks the transaction for the audit log (relevance);
+	// wantAuditMessages is whether the written record lists the rule. noauditlog only
+	// affects the first (seclang-spec ADR-0035). defaults is an optional phase 1
+	// SecDefaultAction; without it the built-in log,auditlog,pass applies.
 	tests := []struct {
 		name              string
+		defaults          string
 		actions           string
 		wantErrorLog      bool
+		wantMark          bool
 		wantAuditMessages bool
 	}{
 		{
 			name:              "log includes rule in both error and audit log",
 			actions:           "log,auditlog",
 			wantErrorLog:      true,
+			wantMark:          true,
 			wantAuditMessages: true,
 		},
 		{
 			name:              "nolog excludes rule from both logs",
 			actions:           "nolog",
 			wantErrorLog:      false,
+			wantMark:          false,
 			wantAuditMessages: false,
 		},
 		{
 			name:              "nolog,auditlog includes rule in audit log only",
 			actions:           "nolog,auditlog",
 			wantErrorLog:      false,
+			wantMark:          true,
 			wantAuditMessages: true,
 		},
 		{
-			name:              "log,noauditlog includes rule in error log only",
+			name:              "auditlog,nolog marks like nolog,auditlog",
+			actions:           "auditlog,nolog",
+			wantErrorLog:      false,
+			wantMark:          true,
+			wantAuditMessages: true,
+		},
+		{
+			name:              "log,noauditlog does not mark but is listed",
 			actions:           "log,noauditlog",
 			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			name:              "noauditlog,log does not mark either",
+			actions:           "noauditlog,log",
+			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			// The built-in default of every phase provides log, so the rule reaches the error log.
+			name:              "noauditlog without log on phase 1 logs and is listed",
+			actions:           "noauditlog",
+			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			// CRS "error log only" setup: the rule's own log keeps the inherited noauditlog.
+			name:              "log keeps an inherited noauditlog",
+			defaults:          "phase:1,log,noauditlog,pass",
+			actions:           "log",
+			wantErrorLog:      true,
+			wantMark:          false,
+			wantAuditMessages: true,
+		},
+		{
+			// CRS defaults: an inherited auditlog does not mark a rule that says nolog.
+			name:              "nolog is not marked by an inherited auditlog",
+			defaults:          "phase:1,log,auditlog,pass",
+			actions:           "nolog",
+			wantErrorLog:      false,
+			wantMark:          false,
 			wantAuditMessages: false,
 		},
 		{
-			// noauditlog without explicit log on a phase 1 rule: no built-in default provides log
-			// for phase 1 (only phase 2 has hardcoded defaults). Users should set SecDefaultAction
-			// for other phases in coraza.conf-recommended to get log behavior.
-			name:              "noauditlog without log on phase 1, no logging without SecDefaultAction",
-			actions:           "noauditlog",
+			name:              "inherited nolog,auditlog marks",
+			defaults:          "phase:1,nolog,auditlog,pass",
 			wantErrorLog:      false,
-			wantAuditMessages: false,
+			wantMark:          true,
+			wantAuditMessages: true,
 		},
 	}
 
@@ -248,14 +296,26 @@ func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
 			})
 
 			parser := NewParser(waf)
+			defaults := ""
+			if tt.defaults != "" {
+				defaults = `SecDefaultAction "` + tt.defaults + `"`
+			}
+			actions := "id:100,phase:1,pass,msg:'test rule'"
+			if tt.actions != "" {
+				actions += "," + tt.actions
+			}
 			err := parser.FromString(`
 				SecAuditEngine On
 				SecAuditLogParts ABCDEFGHIJKZ
 				SecRuleEngine On
-				SecAction "id:100,phase:1,pass,` + tt.actions + `,msg:'test rule'"
+				` + defaults + `
+				SecAction "` + actions + `"
 			`)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := waf.Rules.GetRules()[0].Audit; got != tt.wantMark {
+				t.Errorf("audit mark: got %v, want %v", got, tt.wantMark)
 			}
 
 			tx := waf.NewTransaction()
@@ -285,11 +345,10 @@ func TestAuditLogNoLogAuditLogInteraction(t *testing.T) {
 }
 
 // TestPhase5NoAuditLogRuleLogging validates that a phase 5 SecAction rule with noauditlog
-// (but without explicit nolog) appears in the error log when SecDefaultAction provides log
+// (but without explicit nolog) appears in the error log and in the audit record when SecDefaultAction provides log
 // for phase 5. This matches the behavior expected from CRS rules like 980170 (Anomaly Scores)
 // which use noauditlog to avoid audit log spam while still needing to appear in the error log.
-// In ModSecurity, the default actionset merge provides log to all rules. In Coraza, users
-// should set SecDefaultAction for phases 3-5 (as in coraza.conf-recommended) to get this behavior.
+// As in ModSecurity, the default actionset merge provides log to all rules, in every phase.
 func TestPhase5NoAuditLogRuleLogging(t *testing.T) {
 	waf := corazawaf.NewWAF()
 	var errorLogMessages []string
@@ -343,12 +402,16 @@ func TestPhase5NoAuditLogRuleLogging(t *testing.T) {
 		t.Errorf("rule 980170-like phase 5 rule with noauditlog should appear in error log; error log messages: %v", errorLogMessages)
 	}
 
-	// Rule 980170 should NOT appear in audit log messages (noauditlog prevents it)
-	al := tx.AuditLog()
-	for _, msg := range al.Messages() {
+	// noauditlog only keeps 980170 from making the transaction relevant: a record written
+	// for another reason still lists it, as in ModSecurity v2 (seclang-spec ADR-0035).
+	listed := false
+	for _, msg := range tx.AuditLog().Messages() {
 		if msg.Data() != nil && msg.Data().ID() == 980170 {
-			t.Error("rule 980170-like should NOT appear in audit log messages due to noauditlog")
+			listed = true
 		}
+	}
+	if !listed {
+		t.Error("rule 980170-like with log,noauditlog should be listed in the audit record")
 	}
 
 	if err := tx.Close(); err != nil {
@@ -1377,5 +1440,52 @@ func TestRuleEvaluationDoesNotLogBuiltinTAction(t *testing.T) {
 	}
 	if strings.Contains(logs, `action="t"`) {
 		t.Errorf("expected debug logs NOT to contain action=\"t\", got:\n%s", logs)
+	}
+}
+
+func TestChainWithoutID(t *testing.T) {
+	waf := corazawaf.NewWAF()
+	err := NewParser(waf).FromString(`
+SecRequestBodyAccess On
+
+# The actions of the last link run once per match of the chain.
+SecRule REQUEST_METHOD "@streq POST" "phase:2,pass,nolog,chain"
+    SecRule REQUEST_FILENAME "@streq /" "chain"
+        SecRule REQUEST_METHOD "@streq POST" "setvar:tx.count=+1"
+
+# A link is evaluated together with its starter, whatever the phase of its variable.
+SecRule ARGS_POST:a "@streq attack" "phase:2,pass,nolog,chain"
+    SecRule REQUEST_METHOD "@streq POST" "setvar:tx.link=1"
+
+# The last link sees MATCHED_VAR as the link before it left it, so the chain matches.
+SecRule REQUEST_METHOD "@streq POST" "phase:2,deny,status:403,nolog,chain"
+    SecRule ARGS_POST:b "@rx ^[A-Za-z0-9+/]+=*$" "chain"
+        SecRule MATCHED_VAR "@contains <script" "t:none,t:base64Decode"
+`)
+	if err != nil {
+		t.Skipf("rules without an id are refused: %v", err)
+	}
+
+	tx := waf.NewTransaction()
+	defer tx.Close()
+	tx.ProcessURI("/", "POST", "HTTP/1.1")
+	tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
+	tx.ProcessRequestHeaders()
+	if _, _, err := tx.WriteRequestBody([]byte("a=attack&b=PHNjcmlwdD4%3D")); err != nil {
+		t.Fatal(err)
+	}
+	it, err := tx.ProcessRequestBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := tx.Variables().TX().Get("count"); len(got) != 1 || got[0] != "1" {
+		t.Errorf("actions of the last link: want tx.count 1, got %v", got)
+	}
+	if got := tx.Variables().TX().Get("link"); len(got) != 1 || got[0] != "1" {
+		t.Errorf("link with a variable of an earlier phase: want tx.link 1, got %v", got)
+	}
+	if it == nil || it.Status != 403 {
+		t.Errorf("link on MATCHED_VAR: want a 403 interruption, got %v", it)
 	}
 }

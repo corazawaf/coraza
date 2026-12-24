@@ -61,7 +61,7 @@ func TestValidateSchemaJSONBasic(t *testing.T) {
 	validJSON := `{"name": "John", "age": 30}`
 
 	// Validate directly
-	valid := validateOp.isValidJSON(validJSON)
+	valid := validateOp.isValidJSON(nil, validJSON)
 	if !valid {
 		// Print schema and input for debugging
 		t.Logf("Input: %s", validJSON)
@@ -85,7 +85,7 @@ func TestValidateSchemaJSONBasic(t *testing.T) {
 
 	// Missing required field should return true (violation detected)
 	missingFieldJSON := `{"name": "John"}` // Missing age field
-	valid = validateOp.isValidJSON(missingFieldJSON)
+	valid = validateOp.isValidJSON(nil, missingFieldJSON)
 	if valid {
 		t.Fatalf("JSON validation passed but should have failed due to missing required field")
 	}
@@ -323,7 +323,7 @@ func TestValidateSchemaJSONNilSchema(t *testing.T) {
 
 	// Valid JSON syntax but nil schema should just do basic JSON validation
 	validJSON := `{"name": "John"}`
-	result := validateOp.isValidJSON(validJSON)
+	result := validateOp.isValidJSON(nil, validJSON)
 	if !result {
 		t.Errorf("Expected valid JSON to return true even with nil schema, got false")
 	}
@@ -442,6 +442,7 @@ func (m *mockTransaction) MultipartFilenameLanguage() collection.Map       { ret
 func (m *mockTransaction) MultipartStrictError() collection.Single         { return nil }
 func (m *mockTransaction) MultipartDuplicatePartHeader() collection.Single { return nil }
 func (m *mockTransaction) MultipartInvalidQuoting() collection.Single      { return nil }
+func (m *mockTransaction) MultipartFileLimitExceeded() collection.Single   { return nil }
 func (m *mockTransaction) ArgumentsLimitReached() collection.Single        { return nil }
 func (m *mockTransaction) HighestSeverity() collection.Single              { return nil }
 func (m *mockTransaction) StatusLine() collection.Single                   { return nil }

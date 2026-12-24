@@ -3,13 +3,20 @@
 
 package transformations
 
-import (
-	"strings"
-)
+import "github.com/corazawaf/coraza/v3/internal/strings"
 
 func lowerCase(data string) (string, bool, error) {
-	// TODO: Explicit implementation of ToLower would allow optimizing away the byte by byte comparison for returning the changed boolean
-	// See https://github.com/corazawaf/coraza/pull/778#discussion_r1186963422
-	transformedData := strings.ToLower(data)
-	return transformedData, data != transformedData, nil
+	// Only ASCII letters change; every other byte is kept as it is.
+	for i := 0; i < len(data); i++ {
+		if data[i] >= 'A' && data[i] <= 'Z' {
+			res := []byte(data)
+			for j := i; j < len(res); j++ {
+				if b := res[j]; b >= 'A' && b <= 'Z' {
+					res[j] = b + 32
+				}
+			}
+			return strings.WrapUnsafe(res), true, nil
+		}
+	}
+	return data, false, nil
 }

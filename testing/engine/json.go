@@ -54,6 +54,29 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "invalid json response sets RES_BODY_ERROR",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/index.php",
+							Method: "GET",
+						},
+						Output: profile.ExpectedOutput{
+							Headers: map[string]string{
+								"Content-Type": "application/json",
+							},
+							Data: `{"test": 123`,
+							TriggeredRules: []int{
+								1000,
+								1112,
+							},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRequestBodyAccess On
@@ -74,6 +97,7 @@ SecRule ARGS:json.test "@eq 456" "id:1102, phase:2, log, block"
 
 SecRule ARGS:json.test3 "@eq 3" "id: 1010, phase:2, log, block"
 SecRule RESPONSE_ARGS:json.test4 "@eq 3" "id: 1011, phase:4, log, block"
+SecRule RES_BODY_ERROR "!@eq 0" "id:1112, phase:4, log, block"
 `,
 })
 

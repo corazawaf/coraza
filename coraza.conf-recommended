@@ -7,6 +7,10 @@
 #
 SecRuleEngine DetectionOnly
 
+# Rules in every phase are logged and audited by default (log,auditlog,pass),
+# as in ModSecurity. Use nolog, or SecDefaultAction "phase:N,nolog,noauditlog,pass",
+# to silence a rule or a phase.
+
 # -- Performance optimizations -----------------------------------------------
 
 # Toggles literal pre-filtering for the @rx operator.
@@ -25,47 +29,72 @@ SecRxPreFilter Off
 #
 SecRequestBodyAccess On
 
+# The content-type patterns below skip any leading non-letters (such as Unicode
+# spaces), as a backend trims them before choosing its parser.
+#
+# Deny several Content-Type headers.
+# Content-Type is a single-value header (RFC 9110, section 8.3). With several,
+# rules 200000 and 200001 below may select a body processor from a different
+# value than the one the backend parses. CRS covers this with rule 920620; this
+# rule protects deployments without CRS. Remove it only for a known client.
+#
+SecRule &REQUEST_HEADERS:Content-Type "@gt 1" \
+     "id:'200013',phase:1,t:none,deny,status:400,log,msg:'Multiple Content-Type request headers'"
+
 # Enable XML request body parser.
 # Initiate XML Processor in case of xml content-type
 #
-SecRule REQUEST_HEADERS:Content-Type "^(?:application(?:/soap\+|/)|text/)xml" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*(?:application(?:/soap\+|/)|text/)xml" \
      "id:'200000',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"
 
 # Enable JSON request body parser.
 # Initiate JSON Processor in case of JSON content-type; change accordingly
 # if the application does not use 'application/json'
 #
-SecRule REQUEST_HEADERS:Content-Type "^application/json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/json" \
      "id:'200001',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enable JSON request body parser for more subtypes.
 # Adapt this rule to engage the JSON Processor for "+json" subtypes
+# Any token character may precede the suffix; white space, ";" and "," end the type.
 #
-SecRule REQUEST_HEADERS:Content-Type "^application/[a-z0-9.-]+[+]json" \
+SecRule REQUEST_HEADERS:Content-Type "^[^a-z]*application/[^\s;,]*[+]json" \
      "id:'200006',phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"
 
 # Enforces strict validation for requests whose URI could not be parsed
-# (for example, because it contains raw control bytes). This mainly affects
+# (for example, because it contains raw control bytes, or a raw "#"). This mainly affects
 # non-net/http integrations, as net/http servers already reject such URIs
 # with a 400 response before Coraza ever sees them.
 # Even when URI_PARSE_ERROR is flagged, QUERY_STRING/ARGS_GET are still
 # populated on a best-effort basis and REQUEST_URI_RAW always
-# holds the untouched URI regardless.
+# holds the untouched URI regardless. The flag is also set for a "scheme:rest"
+# target (no slash after the colon, other than CONNECT).
 #
 SecRule URI_PARSE_ERROR "@eq 1" \
     "id:'200009',phase:1,t:none,log,deny,status:400,msg:'URI failed to parse.'"
 
-# Configures the maximum JSON recursion depth limit Coraza will accept.
+# Configures the maximum nesting depth Coraza will accept in a JSON or XML
+# request body.
 SecRequestBodyJsonDepthLimit 1024
 
 # Maximum number of arguments Coraza keeps from each source, counted
 # separately: the query string (ARGS_GET), the path (ARGS_PATH), and
-# urlencoded or JSON request bodies (ARGS_POST). JSON response bodies
-# (RESPONSE_ARGS) use the same limit.
-# Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set.
-# Rules 200004 and 200005 are enforcing this limit, rejecting requests that exceed it.
-# If legitimate requests send more values, raise this value rather than removing those rules.
+# urlencoded, multipart or JSON request bodies (ARGS_POST). JSON response bodies
+# (RESPONSE_ARGS) use the same limit, and so do XML request bodies (XML), whose
+# attribute values and text values share one count.
+# Arguments beyond it are dropped and ARGUMENTS_LIMIT_REACHED is set. A dropped
+# request-body argument also sets REQBODY_ERROR. Rules 200002, 200004 and
+# 200005 below reject a request whose query, path or body arguments were
+# dropped; rule 200012 does the same for parsed responses. If legitimate
+# requests send more values, raise this value rather than removing those rules.
 SecArgumentsLimit 1000
+
+# Maximum number of file parts of a multipart request body that Coraza stores.
+# Past it, file parts are listed but not written to disk, and
+# MULTIPART_FILE_LIMIT_EXCEEDED is set, which also sets MULTIPART_STRICT_ERROR,
+# so rule 200003 rejects the request.
+# If legitimate uploads send more files, raise this value; 0 disables it.
+SecUploadFileLimit 100
 
 # Maximum request body size (bytes) Coraza will accept for buffering. When
 # supporting file uploads, this value has to be as large as the largest
@@ -90,48 +119,119 @@ SecRequestBodyInMemoryLimit 131072
 #
 SecRequestBodyLimitAction Reject
 
-# Verifies that the request body was correctly processed.
-# As a rule of thumb, when failing to process a request body
-# the request should be rejected (when deployed in blocking mode)
-# or a high-severity alert logged (when deployed in detection-only mode).
-#
-# It also fires for valid JSON whose flattened form exceeds its memory budget.
-#
-SecRule REQBODY_ERROR "!@eq 0" \
-    "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
-
-# Enforces strict validation by default for what is accepted in the
-# multipart/form-data request body. If the rule below proves to be
-# too strict consider changing it to detection-only.
-# Do NOT remove it, as it will catch many evasion attempts.
-#
-# MULTIPART_DUPLICATE_PART_HEADER and MULTIPART_INVALID_QUOTING are the two
-# contributors to MULTIPART_STRICT_ERROR that Coraza reports separately, so
-# the rule logs both to say why validation failed.
-# MULTIPART_DUPLICATE_PART_HEADER is set when a part repeats a header (two
-# Content-Disposition headers), or repeats a parameter inside its
-# Content-Disposition (two "filename" parameters). Backends disagree about
-# which copy wins, so the duplicate itself is the signal.
-# MULTIPART_INVALID_QUOTING is set when a part's "filename*" parameter was
-# wrapped in a quoted-string, which RFC 5987 does not permit.
-#
-SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
-    "id:'200003',phase:2,t:none,log,deny,status:400, \
-    msg:'Multipart request body failed strict validation.', \
-    logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
-    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}'"
-
 # Rejects requests when the argument limit has been reached and arguments
-# were silently dropped. Without this rule, an attacker can flood a request
-# with filler parameters to push a malicious payload past the limit,
-# causing it to be invisible to all ARGS-targeted rules.
+# were dropped. Filler parameters could otherwise push a malicious payload
+# past the limit, out of sight of all ARGS- and XML-targeted rules. These rules come
+# before 200002: a request-body overflow also sets REQBODY_ERROR, and placing
+# 200005 first keeps it reported as an argument overflow. Rule 200002 still
+# catches it in configurations that do not load 200005.
 #
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200004',phase:1,t:none,log,deny,status:400, \
     msg:'Argument limit reached; request rejected (GET/PATH args)'"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
     "id:'200005',phase:2,t:none,log,deny,status:400, \
-    msg:'Argument limit reached; request rejected (POST args)'"
+    msg:'Argument limit reached; request rejected (request body)'"
+
+# Verifies that the request body was correctly processed.
+# As a rule of thumb, when failing to process a request body
+# the request should be rejected (when deployed in blocking mode)
+# or a high-severity alert logged (when deployed in detection-only mode).
+#
+# It also fires for valid JSON whose flattened form exceeds its memory budget,
+# and for a request body with more arguments than SecArgumentsLimit, which
+# rule 200005 above reports first.
+#
+SecRule REQBODY_ERROR "!@eq 0" \
+    "id:'200002', phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2"
+
+# Body processors do not decode the charset declared in the Content-Type, but
+# some backends do, so a form in another charset (for example EBCDIC) reaches
+# them as bytes the rules never saw. Rule 200010 denies a Content-Type that
+# declares a charset outside the list below; edit the list to suit your
+# application. Rule 200011 denies a charset declared twice, as backends
+# disagree about which declaration wins.
+#
+SecRule REQUEST_HEADERS:Content-Type "@rx charset" \
+    "id:'200010',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is not allowed.',logdata:'%{MATCHED_VAR}',severity:2,chain"
+    SecRule REQUEST_HEADERS:Content-Type "!@rx charset\s*=\s*\"?(?:utf-8|utf8|us-ascii|iso-8859-1|iso-8859-15|windows-1252)\"?\s*(?:;|$)" \
+        "t:none,t:lowercase"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset.*charset" \
+    "id:'200011',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Request body charset is declared more than once.',logdata:'%{MATCHED_VAR}',severity:2"
+
+# Enforces strict validation by default for what is accepted in the
+# multipart/form-data request body. If the rule below proves to be
+# too strict consider changing it to detection-only.
+# Do NOT remove it, as it will catch many evasion attempts.
+#
+# MULTIPART_DUPLICATE_PART_HEADER, MULTIPART_INVALID_QUOTING and
+# MULTIPART_FILE_LIMIT_EXCEEDED are the three contributors to
+# MULTIPART_STRICT_ERROR that Coraza reports separately, so the rule logs
+# them to say why validation failed.
+# MULTIPART_DUPLICATE_PART_HEADER is set when a part repeats a header (two
+# Content-Disposition headers), or repeats a parameter inside its
+# Content-Disposition (two "filename" parameters). Backends disagree about
+# which copy wins, so the duplicate itself is the signal.
+# MULTIPART_INVALID_QUOTING is set when a part's "filename*" parameter was
+# wrapped in a quoted-string, which RFC 5987 does not permit, or when a quoted
+# parameter value is closed right after an escaped backslash (x="\\"), which
+# parsers read differently.
+#
+# MULTIPART_STRICT_ERROR is also set by any text other than white space
+# before the first delimiter line (the preamble) or after the closing one
+# (the epilogue). RFC 2046 allows both and Go's mime/multipart skips them,
+# but other parsers may read them as parts, so this rule denies such bodies
+# even though they are valid. If clients send a preamble or an epilogue,
+# run this rule in detection-only mode instead of removing it.
+#
+# MULTIPART_FILE_LIMIT_EXCEEDED is set when the body has more file parts than
+# SecUploadFileLimit allows.
+#
+# A part that names a file only through "filename*", with no non-empty plain
+# "filename", also sets MULTIPART_STRICT_ERROR: PHP and python-multipart read
+# it as a form field and Go as a file upload. Coraza reads it as a field, so
+# FILES rules do not see it: in front of a backend that stores it as a file,
+# this rule is what stops it. Browsers always send a plain "filename".
+#
+SecRule MULTIPART_STRICT_ERROR "!@eq 0" \
+    "id:'200003',phase:2,t:none,log,deny,status:400, \
+    msg:'Multipart request body failed strict validation.', \
+    logdata:'MULTIPART_DUPLICATE_PART_HEADER=%{MULTIPART_DUPLICATE_PART_HEADER}, \
+    MULTIPART_INVALID_QUOTING=%{MULTIPART_INVALID_QUOTING}, \
+    MULTIPART_FILE_LIMIT_EXCEEDED=%{MULTIPART_FILE_LIMIT_EXCEEDED}'"
+
+# Rejects a multipart "filename*" whose declared charset is not one the
+# engine reads as-is. A name in another charset (e.g. ibm037, utf-16be) is
+# unreadable to FILES rules but may be decoded by the backend.
+#
+SecRule MULTIPART_FILENAME_CHARSET "!@rx ^(?:utf-8|iso-8859-1|us-ascii)$" \
+    "id:'200007',phase:2,t:none,t:lowercase,log,deny,status:400, \
+    msg:'Multipart filename* declares a charset outside the allowlist.', \
+    logdata:'%{MATCHED_VAR_NAME}=%{MATCHED_VAR}'"
+
+# Rejects a multipart part whose quoted "name" value contains a "filename" or
+# "filename*" parameter, such as name="a; filename=shell.php; ". A quoted name
+# may legally contain ';', so Coraza reads one field named
+# "a; filename=shell.php; ", but parsers that split the header on ';' without
+# honouring quotes (formidable, multiparty) see an upload named "shell.php"
+# that FILES rules never inspected. The quote and backslash are written as
+# \x22 and \x5c so the same rule text loads in ModSecurity v2 and v3, which
+# use the same id. The pattern is not anchored on the header name: that keeps
+# it cheap under PCRE match limits in ModSecurity, and a quoted "name" holding
+# "filename=" is rejected in any part header.
+#
+SecRule MULTIPART_PART_HEADERS "@rx (?i)\bname\s*=\s*\x22(?:[^\x22\x5c]|\x5c.)*?\x5c?\bfilename\*?\s*=" \
+    "id:'200016',phase:2,t:none,log,deny,status:400, \
+    msg:'Multipart: filename parameter inside a quoted part name'"
+
+# Rejects parsed (JSON) responses whose values past the limit were dropped from
+# RESPONSE_ARGS. The chain keeps it off transactions whose response was not parsed.
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" \
+    "id:'200012',phase:4,t:none,log,deny,status:500, \
+    msg:'Argument limit reached; response rejected (RESPONSE_ARGS)',chain"
+    SecRule &RESPONSE_ARGS "@gt 0" "t:none"
 
 
 # -- Response body handling --------------------------------------------------
@@ -220,8 +320,9 @@ SecDataDir /tmp/
 
 # Configure the audit logging engine, which logs transaction details.
 # Possible values: On, Off, RelevantOnly
-# RelevantOnly logs the transactions marked by a matched rule with auditlog,
-# or relevant transaction based on response status (see SecAuditLogRelevantStatus).
+# RelevantOnly logs the transactions marked by a matched rule (every rule marks it unless
+# it carries noauditlog, or nolog without auditlog), or relevant transactions based on
+# response status (see SecAuditLogRelevantStatus).
 #
 SecAuditEngine RelevantOnly
 

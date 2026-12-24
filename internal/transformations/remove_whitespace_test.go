@@ -22,6 +22,22 @@ func TestRemoveWhiteSpace(t *testing.T) {
 			input: "t e s t",
 			want:  "test",
 		},
+		{
+			input: "a\xa0b",
+			want:  "ab",
+		},
+		{
+			input: "\xe4\xbd\xa0 \xc3\xa0",
+			want:  "\xe4\xbd\xa0\xc3\xa0",
+		},
+		{
+			input: "a\xffb",
+			want:  "a\xffb",
+		},
+		{
+			input: "a\xff b",
+			want:  "a\xffb",
+		},
 	}
 
 	for _, tc := range tests {
