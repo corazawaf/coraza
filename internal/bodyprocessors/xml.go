@@ -338,7 +338,6 @@ func decodeXML(reader io.Reader, maxDepth, limit int, cutByLimit bool) ([]string
 	}
 	dec := xml.NewDecoder(reader)
 	dec.Strict = false
-	dec.AutoClose = xml.HTMLAutoClose
 	dec.Entity = xml.HTMLEntity
 	var subsetErr error
 	// Token does not check the document shape: track the root and text outside it.
