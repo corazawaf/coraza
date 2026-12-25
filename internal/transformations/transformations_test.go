@@ -64,9 +64,9 @@ func TestTransformations(t *testing.T) {
 					t.Errorf("Transformation %s:\nInput: %s\nExpected: %v\nGot: %v\nExpected String: %s\nGot String: %s",
 						data.Name, data.Input, []byte(data.Output), []byte(out), data.Output, out)
 				}
-				// Only check the changed return value for normalisePath and normalisePathWin
-				// where the ret field reliably indicates whether the path was modified
-				if data.Name == "normalisePath" || data.Name == "normalisePathWin" {
+				// Only check the changed return value for transformations whose
+				// ret field reliably indicates whether the input was modified.
+				if data.Name == "normalisePath" || data.Name == "normalisePathWin" || data.Name == "urlDecode" {
 					expectedChanged := data.Ret != 0
 					if changed != expectedChanged {
 						t.Errorf("Transformation %s:\nInput: %s\nExpected changed: %v\nGot changed: %v",
