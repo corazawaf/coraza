@@ -6,6 +6,7 @@
 package auditlog
 
 import (
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -109,6 +110,15 @@ func TestSerialWriterWrites(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "id:100") {
 		t.Errorf("failed to parse log rule id: \n%q on file %q", string(data), tmp)
+	}
+
+	// A failed destination must reach ProcessLogging just like a formatter error.
+	reader, sink := io.Pipe()
+	reader.Close()
+	defer sink.Close()
+	writer.logger.SetOutput(sink)
+	if err := writer.Write(al); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("serial write: got %v, want %v", err, io.ErrClosedPipe)
 	}
 
 	if err := writer.Close(); err != nil {

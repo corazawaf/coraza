@@ -229,9 +229,7 @@ func (cl concurrentWriter) Write(al plugintypes.AuditLog) error {
 
 	cl.mux.Lock()
 	defer cl.mux.Unlock()
-	cl.log.Println(sb.String())
-
-	return nil
+	return cl.log.Output(2, sb.String())
 }
 
 var _ plugintypes.AuditLogWriter = (*concurrentWriter)(nil)

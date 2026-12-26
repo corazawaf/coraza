@@ -59,8 +59,8 @@ func (sl *serialWriter) Write(al plugintypes.AuditLog) error {
 		return nil
 	}
 
-	sl.logger.Println(string(bts))
-	return nil
+	// Preserve the record separator even when the formatter ends with a newline.
+	return sl.logger.Output(2, string(bts)+"\n")
 }
 
 var _ plugintypes.AuditLogWriter = (*serialWriter)(nil)
