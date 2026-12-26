@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/corazawaf/coraza/v3/debuglog"
@@ -667,10 +668,11 @@ func TestExecuteTransformationsMultiMatchReturnsMultipleErrors(t *testing.T) {
 
 func TestTransformArgSimple(t *testing.T) {
 	transformationCache := map[transformationKey]transformationValue{}
+	val := "/test" + strings.Repeat("x", minCachedTransformationLen)
 	md := &corazarules.MatchData{
 		Variable_: variables.RequestURI,
 		Key_:      "REQUEST_URI",
-		Value_:    "/test",
+		Value_:    val,
 		Message_:  "TestMessage",
 		Data_:     "TestData",
 	}
@@ -681,8 +683,8 @@ func TestTransformArgSimple(t *testing.T) {
 	if errs != nil {
 		t.Fatalf("Unexpected errors executing transformations: %v", errs)
 	}
-	if arg != "/testAB" {
-		t.Errorf("Expected \"/testAB\", got \"%s\"", arg)
+	if arg != val+"AB" {
+		t.Errorf("Expected %q, got %q", val+"AB", arg)
 	}
 	// Prefix caching stores an entry for each transformation step
 	if len(transformationCache) != 2 {
@@ -693,8 +695,8 @@ func TestTransformArgSimple(t *testing.T) {
 	if errs != nil {
 		t.Fatalf("Unexpected errors executing transformations: %v", errs)
 	}
-	if arg != "/testAB" {
-		t.Errorf("Expected \"/testAB\", got \"%s\"", arg)
+	if arg != val+"AB" {
+		t.Errorf("Expected %q, got %q", val+"AB", arg)
 	}
 	if len(transformationCache) != 2 {
 		t.Errorf("Expected 2 transformations in cache, got %d", len(transformationCache))
@@ -703,10 +705,11 @@ func TestTransformArgSimple(t *testing.T) {
 
 func TestTransformArgPrefixSharing(t *testing.T) {
 	transformationCache := map[transformationKey]transformationValue{}
+	val := "/test" + strings.Repeat("x", minCachedTransformationLen)
 	md := &corazarules.MatchData{
 		Variable_: variables.RequestURI,
 		Key_:      "REQUEST_URI",
-		Value_:    "/test",
+		Value_:    val,
 	}
 
 	// Rule 1 has chain: AppendA
@@ -723,8 +726,8 @@ func TestTransformArgPrefixSharing(t *testing.T) {
 	if errs != nil {
 		t.Fatalf("Unexpected errors: %v", errs)
 	}
-	if arg1 != "/testA" {
-		t.Errorf("Expected \"/testA\", got %q", arg1)
+	if arg1 != val+"A" {
+		t.Errorf("Expected %q, got %q", val+"A", arg1)
 	}
 	if len(transformationCache) != 1 {
 		t.Errorf("Expected 1 cache entry after rule1, got %d", len(transformationCache))
@@ -735,8 +738,8 @@ func TestTransformArgPrefixSharing(t *testing.T) {
 	if errs != nil {
 		t.Fatalf("Unexpected errors: %v", errs)
 	}
-	if arg2 != "/testAB" {
-		t.Errorf("Expected \"/testAB\", got %q", arg2)
+	if arg2 != val+"AB" {
+		t.Errorf("Expected %q, got %q", val+"AB", arg2)
 	}
 	// Should now have 2 entries: AppendA (shared) and AppendA+AppendB
 	if len(transformationCache) != 2 {
@@ -746,10 +749,11 @@ func TestTransformArgPrefixSharing(t *testing.T) {
 
 func TestClearTransformationsResetsID(t *testing.T) {
 	transformationCache := map[transformationKey]transformationValue{}
+	val := "test" + strings.Repeat("x", minCachedTransformationLen)
 	md := &corazarules.MatchData{
 		Variable_: variables.RequestURI,
 		Key_:      "REQUEST_URI",
-		Value_:    "test",
+		Value_:    val,
 	}
 
 	// Rule A: t:AppendA, t:none, t:AppendB — effective chain is only AppendB
@@ -766,16 +770,19 @@ func TestClearTransformationsResetsID(t *testing.T) {
 	argA, _ := ruleA.transformArg(md, transformationCache)
 	argB, _ := ruleB.transformArg(md, transformationCache)
 
-	if argA != "testB" {
-		t.Errorf("Rule A (t:none resets): expected \"testB\", got %q", argA)
+	if argA != val+"B" {
+		t.Errorf("Rule A (t:none resets): expected %q, got %q", val+"B", argA)
 	}
-	if argB != "testAB" {
-		t.Errorf("Rule B (t:AppendA,t:AppendB): expected \"testAB\", got %q", argB)
+	if argB != val+"AB" {
+		t.Errorf("Rule B (t:AppendA,t:AppendB): expected %q, got %q", val+"AB", argB)
 	}
 	// They must produce different results — if ClearTransformations didn't reset the ID,
 	// they'd collide in the cache and one would get the wrong result.
 	if argA == argB {
 		t.Error("Rule A and Rule B produced the same result — ClearTransformations likely didn't reset transformationsID")
+	}
+	if len(transformationCache) != 3 {
+		t.Errorf("Expected 3 cache entries (B, A, A+B), got %d", len(transformationCache))
 	}
 }
 
@@ -796,7 +803,7 @@ func TestTransformArgPrefixSharingKeepsErrors(t *testing.T) {
 	md := &corazarules.MatchData{
 		Variable_: variables.RequestURI,
 		Key_:      "REQUEST_URI",
-		Value_:    "/test",
+		Value_:    "/test" + strings.Repeat("x", minCachedTransformationLen),
 	}
 
 	// ruleA and ruleB share a three-step prefix and differ in the last step.
@@ -840,6 +847,7 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 		variable variables.RuleVariable
 		key      string
 		count    bool
+		valueLen int
 		// wantRuns is how many times the transformation runs in the phase
 		wantRuns int
 		// wantEntries is the cache size by the last rule of the phase
@@ -852,6 +860,13 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 			variable:    variables.ArgsGet,
 			wantRuns:    nArgs,
 			wantEntries: nArgs,
+		},
+		{
+			name:        "short collection values below threshold run for every rule and are not cached",
+			variable:    variables.ArgsGet,
+			valueLen:    minCachedTransformationLen - 1,
+			wantRuns:    nRules * nArgs,
+			wantEntries: 0,
 		},
 		{
 			name:        "TX runs for every rule and is not cached",
@@ -916,11 +931,17 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			valueLen := tt.valueLen
+			if valueLen == 0 {
+				valueLen = minCachedTransformationLen
+			}
 			tx := waf.NewTransaction()
 			for i := range nArgs {
-				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), fmt.Sprintf("value-%d", i))
+				prefix := fmt.Sprintf("value-%d-", i)
+				val := prefix + strings.Repeat("x", max(0, valueLen-len(prefix)))
+				tx.AddGetRequestArgument(fmt.Sprintf("arg%d", i), val[:valueLen])
 			}
-			tx.variables.tx.Set("probe", []string{"value"})
+			tx.variables.tx.Set("probe", []string{strings.Repeat("v", valueLen)})
 			tx.ProcessRequestHeaders()
 
 			if runs != tt.wantRuns {
@@ -947,7 +968,15 @@ func TestTransformationCacheAcrossRules(t *testing.T) {
 // request, whatever order ARGS_GET returns its values in. It is not a profile because
 // a regression only shows on some map iteration orders, so it needs many runs.
 func TestTransformationCacheRepeatedKeys(t *testing.T) {
-	ident := func(v string) (string, bool, error) { return v, false, nil }
+	benign := strings.Repeat("b", minCachedTransformationLen)
+	target := strings.Repeat("0", minCachedTransformationLen)
+	// Map target to "0" so dummyEqOperator matches it while both inputs stay cached.
+	markTarget := func(v string) (string, bool, error) {
+		if v == target {
+			return "0", true, nil
+		}
+		return v, false, nil
+	}
 	waf := NewWAF()
 	waf.RuleEngine = types.RuleEngineOn
 	for _, id := range []int{1, 2} {
@@ -956,7 +985,7 @@ func TestTransformationCacheRepeatedKeys(t *testing.T) {
 		if err := r.AddVariable(variables.ArgsGet, "", false); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.AddTransformation("ident", ident); err != nil {
+		if err := r.AddTransformation("markTarget", markTarget); err != nil {
 			t.Fatal(err)
 		}
 		r.SetOperator(&dummyEqOperator{}, "@eq", "0") // matches only "0"
@@ -966,10 +995,10 @@ func TestTransformationCacheRepeatedKeys(t *testing.T) {
 	}
 	for i := range 2000 {
 		tx := waf.NewTransaction()
-		tx.AddGetRequestArgument("q", "benign")
-		tx.AddGetRequestArgument("q", "0")
+		tx.AddGetRequestArgument("q", benign)
+		tx.AddGetRequestArgument("q", target)
 		for _, k := range []string{"a", "b", "c", "d", "e", "f"} {
-			tx.AddGetRequestArgument(k, "x")
+			tx.AddGetRequestArgument(k, strings.Repeat("x", minCachedTransformationLen))
 		}
 		tx.ProcessRequestHeaders()
 		matched := false

@@ -21,11 +21,29 @@ replacing all multiple spaces (including tab, newline, etc.) into one space
 transform all characters to lowercase
 */
 func cmdLine(data string) (string, bool, error) {
+	inSpace := false
 	for i := 0; i < len(data); i++ {
-		if needsTransform(data[i]) {
-			transformed, changed := doCMDLine(data, i)
-			return transformed, changed, nil
+		c := data[i]
+		switch {
+		case c == ' ':
+			if !inSpace {
+				inSpace = true
+				continue
+			}
+		case c == '/' || c == '(':
+			if !inSpace {
+				continue
+			}
+		case !needsTransform(c):
+			inSpace = false
+			continue
 		}
+		pos := i
+		if inSpace {
+			pos = i - 1
+		}
+		transformed, changed := doCMDLine(data, pos)
+		return transformed, changed, nil
 	}
 	return data, false, nil
 }
@@ -81,15 +99,14 @@ func doCMDLine(input string, pos int) (string, bool) {
 	return strings.WrapUnsafe(ret), changed
 }
 
-// needsTransform only reports that a candidate character is present,
-// not that the value actually changes (e.g. a '/' or '(' not preceded
-// by a space is a no-op). doCMDLine has to return the changed flag.
+// needsTransform reports whether byte c always causes a cmdLine change.
+// Space, '/' and '(' are context-dependent and handled directly in cmdLine.
 func needsTransform(c byte) bool {
 	if c >= 'A' && c <= 'Z' {
 		return true
 	}
 	switch c {
-	case '"', '\'', '\\', '^', ' ', ',', ';', '\t', '\r', '\n', '/', '(':
+	case '"', '\'', '\\', '^', ',', ';', '\t', '\r', '\n':
 		return true
 	default:
 		return false

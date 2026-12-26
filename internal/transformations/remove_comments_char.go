@@ -6,17 +6,20 @@ package transformations
 import stringsutil "github.com/corazawaf/coraza/v3/internal/strings"
 
 func removeCommentsChar(value string) (string, bool, error) {
+	pos := firstCommentToken(value, true)
+	if pos < 0 {
+		return value, false, nil
+	}
+
 	inputLen := len(value)
-	res := make([]byte, 0, inputLen)
-	changed := false
-	for i := 0; i < inputLen; {
+	res := make([]byte, pos, inputLen)
+	copy(res, value[:pos])
+	for i := pos; i < inputLen; {
 		switch {
 		case value[i] == '/' && (i+1 < inputLen) && value[i+1] == '*':
 			i += 2
-			changed = true
 		case value[i] == '*' && (i+1 < inputLen) && value[i+1] == '/':
 			i += 2
-			changed = true
 		case value[i] == '<' &&
 			(i+1 < inputLen) &&
 			value[i+1] == '!' &&
@@ -25,22 +28,18 @@ func removeCommentsChar(value string) (string, bool, error) {
 			(i+3 < inputLen) &&
 			value[i+3] == '-':
 			i += 4
-			changed = true
 		case value[i] == '-' &&
 			(i+1 < inputLen) && value[i+1] == '-' &&
 			(i+2 < inputLen) && value[i+2] == '>':
 			i += 3
-			changed = true
 		case value[i] == '-' && (i+1 < inputLen) && value[i+1] == '-':
 			i += 2
-			changed = true
 		case value[i] == '#':
 			i += 1
-			changed = true
 		default:
 			res = append(res, value[i])
 			i += 1
 		}
 	}
-	return stringsutil.WrapUnsafe(res), changed, nil
+	return stringsutil.WrapUnsafe(res), true, nil
 }

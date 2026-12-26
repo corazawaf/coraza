@@ -512,6 +512,53 @@ func BenchmarkCRSTransformationCache(b *testing.B) {
 			}
 		}
 	})
+
+	var jsonRecords, shortFormParams []string
+	for i := range 96 {
+		jsonRecords = append(jsonRecords, fmt.Sprintf(
+			`{"id":"%04d","name":"Item %04d","mail":"u%d@ex.io","uri":"/v1/items/%04d","state":"ok","zone":"eu-1","qty":"%d"}`,
+			i, i, i, i, i+1,
+		))
+	}
+	for i := range 900 {
+		shortFormParams = append(shortFormParams, fmt.Sprintf("k%d=val%d", i, i))
+	}
+	for _, tc := range []struct {
+		name, uri, contentType string
+		body                   []byte
+	}{
+		{"JSON_10KB_manyValues", "/api/items", "application/json", []byte("[" + strings.Join(jsonRecords, ",") + "]")},
+		{"Form_900_shortValues", "/api/form", "application/x-www-form-urlencoded", []byte(strings.Join(shortFormParams, "&"))},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				tx := waf.NewTransaction()
+				tx.ProcessConnection("127.0.0.1", 8080, "127.0.0.1", 8080)
+				tx.ProcessURI(tc.uri, "POST", "HTTP/1.1")
+				tx.AddRequestHeader("Host", "localhost")
+				tx.AddRequestHeader("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/75.0.3770.100 Safari/537.36")
+				tx.AddRequestHeader("Accept", "application/json")
+				tx.AddRequestHeader("Content-Type", tc.contentType)
+				tx.ProcessRequestHeaders()
+				if _, _, err := tx.WriteRequestBody(tc.body); err != nil {
+					b.Error(err)
+				}
+				if _, err := tx.ProcessRequestBody(); err != nil {
+					b.Error(err)
+				}
+				tx.AddResponseHeader("Content-Type", "application/json")
+				tx.ProcessResponseHeaders(200, "OK")
+				if _, err := tx.ProcessResponseBody(); err != nil {
+					b.Error(err)
+				}
+				tx.ProcessLogging()
+				if err := tx.Close(); err != nil {
+					b.Error(err)
+				}
+			}
+		})
+	}
 }
 
 func TestFTW(t *testing.T) {

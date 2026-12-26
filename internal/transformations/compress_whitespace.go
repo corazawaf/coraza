@@ -10,11 +10,25 @@ import (
 )
 
 func compressWhitespace(value string) (string, bool, error) {
+	inSpace := false
 	for i, r := range value {
+		if r == ' ' {
+			if inSpace {
+				transformedValue, changed := doCompressWhitespace(value, i-1)
+				return transformedValue, changed, nil
+			}
+			inSpace = true
+			continue
+		}
 		if isLatinSpace(r) || value[i] == rawNBSP {
-			transformedValue, changed := doCompressWhitespace(value, i)
+			pos := i
+			if inSpace {
+				pos = i - 1
+			}
+			transformedValue, changed := doCompressWhitespace(value, pos)
 			return transformedValue, changed, nil
 		}
+		inSpace = false
 	}
 	return value, false, nil
 }
