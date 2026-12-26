@@ -19,6 +19,18 @@ func TestCompressWhiteSpace(t *testing.T) {
 			want:  "Single space",
 		},
 		{
+			input: "trailing ",
+			want:  "trailing ",
+		},
+		{
+			input: "a \tb",
+			want:  "a b",
+		},
+		{
+			input: "a \xa0b",
+			want:  "a b",
+		},
+		{
 			input: "Multiple    spaces",
 			want:  "Multiple spaces",
 		},

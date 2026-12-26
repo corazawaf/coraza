@@ -19,6 +19,12 @@ func TestRemoveComments(t *testing.T) {
 			changed: false,
 		},
 		{
+			name:    "partial comment delimiters",
+			input:   "a/b*/c-d<!-e",
+			want:    "a/b*/c-d<!-e",
+			changed: false,
+		},
+		{
 			name:    "c-style comment",
 			input:   "hello /* comment */ world",
 			want:    "hello  world",
@@ -151,6 +157,39 @@ func TestRemoveComments(t *testing.T) {
 			}
 			if have != tc.want {
 				t.Errorf("value: want %q, have %q", tc.want, have)
+			}
+		})
+	}
+}
+
+func TestRemoveCommentsChar(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		changed bool
+	}{
+		{"empty", "", "", false},
+		{"plain", "hello world", "hello world", false},
+		{"partial delimiters", "a/b*c-d<!-e", "a/b*c-d<!-e", false},
+		{"trailing slash", "abc/", "abc/", false},
+		{"trailing asterisk", "abc*", "abc*", false},
+		{"trailing dash", "abc-", "abc-", false},
+		{"trailing partial html", "abc<!-", "abc<!-", false},
+		{"block close only", "hello */ world", "hello  world", true},
+		{"double dash at end", "hello --", "hello ", true},
+		{"partial before match", "a/b*c-d<!-e#f", "a/b*c-d<!-ef", true},
+		{"all comment tokens", "a/*b*/c<!--d-->e--f#g", "abcdefg", true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			have, changed, err := removeCommentsChar(tc.input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed != tc.changed || have != tc.want {
+				t.Errorf("removeCommentsChar(%q) = (%q, %t), want (%q, %t)", tc.input, have, changed, tc.want, tc.changed)
 			}
 		})
 	}

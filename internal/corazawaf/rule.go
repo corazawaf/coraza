@@ -497,6 +497,13 @@ func transformationCacheable(rv ruleVariableParams) bool {
 // Entries past it are not stored; rules that need them recompute.
 const maxTransformationCacheBytes = 4 << 20
 
+// minCachedTransformationLen is the shortest value length sent through the
+// per-phase transformation cache. Shorter values are transformed directly so
+// bodies with many small fields do not grow the cache past
+// maxRetainedTransformationCacheEntries and force the map to be rebuilt on
+// every phase.
+const minCachedTransformationLen = 64
+
 // transformArg runs the rule's transformations on arg through the per-phase cache.
 // Callers skip it for variables that are not transformationCacheable.
 func (r *Rule) transformArg(arg types.MatchData, cache map[transformationKey]transformationValue) (string, []error) {
@@ -511,6 +518,9 @@ func (r *Rule) transformArgBudget(arg types.MatchData, cache map[transformationK
 	argValue := arg.Value()
 	if len(r.transformations) == 0 {
 		return argValue, nil
+	}
+	if len(argValue) < minCachedTransformationLen {
+		return r.executeTransformations(argValue)
 	}
 
 	// NOTE: See comment on transformationKey struct to understand this hacky code

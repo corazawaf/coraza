@@ -144,5 +144,6 @@ Superseding does not delete the old record. Set its status and let the history s
 | [0082](0082-server-name-normalised-in-setservername.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | P | `SetServerName` normalises `SERVER_NAME` |
 | [0083](0083-report-failed-audit-log-write-to-error-callback.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | F | Report a failed audit log write through the error callback |
 | [0084](0084-xml-values-count-against-secargumentslimit.md) | [#1933](https://github.com/corazawaf/coraza/pull/1933) | 2026-12-21 | v3.9.0 | ⚡ | Count XML request body values against `SecArgumentsLimit` |
+| [0085](0085-skip-transformation-cache-for-short-values.md) | No PR yet | 2026-12-26 (expected) | unreleased | ⚡ | Transform short values without the transformation cache |
 
 Categories: **F**eature · **P**arity · **⚡** Perf · **R**efactor
