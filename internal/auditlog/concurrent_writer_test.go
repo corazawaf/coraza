@@ -8,6 +8,7 @@ package auditlog
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -70,6 +71,34 @@ func TestConcurrentWriter(t *testing.T) {
 
 		if err := writer.Write(nil); err != nil {
 			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("index write error", func(t *testing.T) {
+		config := NewConfig()
+		config.Dir = t.TempDir()
+		config.Target = filepath.Join(config.Dir, "index.log")
+		config.Formatter = &jsonFormatter{}
+		writer := &concurrentWriter{}
+		if err := writer.Init(config); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := writer.Close(); err != nil {
+				t.Errorf("closing concurrent writer: %v", err)
+			}
+		})
+
+		// Only the index write fails. The record file is still writable.
+		reader, sink := io.Pipe()
+		reader.Close()
+		defer sink.Close()
+		writer.log.SetOutput(sink)
+		al := &Log{Transaction_: Transaction{ID_: "test123"}}
+		if err := writer.Write(al); !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("index write: got %v, want %v", err, io.ErrClosedPipe)
+		} else if !strings.Contains(err.Error(), "appending concurrent audit index entry") {
+			t.Errorf("missing write context: %v", err)
 		}
 	})
 
