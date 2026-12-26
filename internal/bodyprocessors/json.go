@@ -31,7 +31,10 @@ func (js *jsonBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.Tran
 	ss := s.String()
 	// Process with recursion limit
 	col := v.ArgsPost()
-	data, truncated, err := readJSON(ss, bpo.RequestBodyRecursionLimit, bpo.ArgumentLimit)
+	// Only a body cut by SecRequestBodyLimit under ProcessPartial
+	// (INBOUND_DATA_ERROR=1) may end before the JSON document does.
+	cutByLimit := v.InboundDataError() != nil && v.InboundDataError().Get() == "1"
+	data, truncated, err := readJSONCut(ss, bpo.RequestBodyRecursionLimit, bpo.ArgumentLimit, cutByLimit)
 	// The collection is populated before checking the error to still perform a best effort inspection of the payload.
 	//
 	// Add, not SetIndex: col is case-insensitive by default (and RESPONSE_ARGS
@@ -73,7 +76,10 @@ func (js *jsonBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Tra
 	ss := s.String()
 	// Process with recursion limit
 	col := v.ResponseArgs()
-	data, truncated, err := readJSON(ss, bpo.ResponseBodyRecursionLimit, bpo.ArgumentLimit)
+	// Only a body cut by SecResponseBodyLimit under ProcessPartial
+	// (OUTBOUND_DATA_ERROR=1) may end before the JSON document does.
+	cutByLimit := v.OutboundDataError() != nil && v.OutboundDataError().Get() == "1"
+	data, truncated, err := readJSONCut(ss, bpo.ResponseBodyRecursionLimit, bpo.ArgumentLimit, cutByLimit)
 	// The collection is populated before checking the error to still perform a best effort inspection of the payload.
 	// See the comment in ProcessRequest: Add rather than SetIndex avoids a
 	// case-insensitive collision silently overwriting one value (GHSA-5gj4-9gm7-2fx2).
@@ -138,6 +144,10 @@ var errFlattenBudget = errors.New("flattened json exceeds its byte budget")
 // either cap; outgrowing the byte budget is an error, since raising
 // SecArgumentsLimit does not help with it.
 func readJSON(s string, maxRecursion int, argumentLimit int) (res map[string][]string, truncated bool, err error) {
+	return readJSONCut(s, maxRecursion, argumentLimit, false)
+}
+
+func readJSONCut(s string, maxRecursion int, argumentLimit int, cutByLimit bool) (res map[string][]string, truncated bool, err error) {
 	res = make(map[string][]string)
 	key := []byte("json")
 
@@ -183,10 +193,187 @@ func readJSON(s string, maxRecursion int, argumentLimit int) (res map[string][]s
 	if jsonNestingExceedsLimit(s, maxRecursion) {
 		return res, truncated, errors.New("max recursion reached while reading json object")
 	}
-	if !gjson.Valid(s) {
+	if (cutByLimit && !validJSONPrefix(s)) || (!cutByLimit && !gjson.Valid(s)) {
 		return res, truncated, errors.New("invalid JSON")
 	}
 	return res, truncated, nil
+}
+
+// validJSONPrefix reports whether s is valid JSON or a valid prefix of one
+// cut short at EOF under ProcessPartial.
+func validJSONPrefix(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	const (
+		stateValue = iota
+		stateObjectKey
+		stateObjectColon
+		stateAfterValue
+	)
+	var stackBuf [64]byte
+	stack := stackBuf[:0]
+	state := stateValue
+	allowClose := false
+	for i := 0; ; {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i == len(s) {
+			return true
+		}
+		c := s[i]
+		if allowClose && c == stack[len(stack)-1] {
+			stack = stack[:len(stack)-1]
+			i++
+			state, allowClose = stateAfterValue, false
+			continue
+		}
+		allowClose = false
+		var ok bool
+		switch state {
+		case stateValue:
+			switch c {
+			case '{':
+				stack = append(stack, '}')
+				i++
+				state, allowClose = stateObjectKey, true
+				continue
+			case '[':
+				stack = append(stack, ']')
+				i++
+				allowClose = true
+				continue
+			case '"':
+				i, ok = scanJSONStringPrefix(s, i+1)
+			case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+				i, ok = scanJSONNumberPrefix(s, i)
+			case 't':
+				i, ok = scanJSONLiteralPrefix(s, i, "true")
+			case 'f':
+				i, ok = scanJSONLiteralPrefix(s, i, "false")
+			case 'n':
+				i, ok = scanJSONLiteralPrefix(s, i, "null")
+			default:
+				return false
+			}
+			if !ok {
+				return false
+			}
+			state = stateAfterValue
+		case stateObjectKey:
+			if c != '"' {
+				return false
+			}
+			if i, ok = scanJSONStringPrefix(s, i+1); !ok {
+				return false
+			}
+			state = stateObjectColon
+		case stateObjectColon:
+			if c != ':' {
+				return false
+			}
+			i++
+			state = stateValue
+		case stateAfterValue:
+			if len(stack) == 0 {
+				return false
+			}
+			top := stack[len(stack)-1]
+			switch c {
+			case top:
+				stack = stack[:len(stack)-1]
+				i++
+			case ',':
+				i++
+				state = stateValue
+				if top == '}' {
+					state = stateObjectKey
+				}
+			default:
+				return false
+			}
+		}
+	}
+}
+
+func scanJSONStringPrefix(s string, i int) (int, bool) {
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '"':
+			return i + 1, true
+		case '\\':
+			i++
+			if i == len(s) {
+				return i, true
+			}
+			switch s[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				for range 4 {
+					i++
+					if i == len(s) {
+						return i, true
+					}
+					if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+						return i, false
+					}
+				}
+			default:
+				return i, false
+			}
+		default:
+			if s[i] < ' ' {
+				return i, false
+			}
+		}
+	}
+	return i, true
+}
+
+func scanJSONNumberPrefix(s string, i int) (int, bool) {
+	digits := func() bool {
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		return i > start || i == len(s)
+	}
+	if s[i] == '-' {
+		i++
+		if i == len(s) {
+			return i, true
+		}
+	}
+	if s[i] == '0' {
+		i++
+	} else if !digits() {
+		return i, false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		if !digits() {
+			return i, false
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		if !digits() {
+			return i, false
+		}
+	}
+	return i, true
+}
+
+func scanJSONLiteralPrefix(s string, i int, lit string) (int, bool) {
+	n := min(len(s)-i, len(lit))
+	if s[i:i+n] != lit[:n] {
+		return i, false
+	}
+	return i + n, true
 }
 
 // jsonNestingExceedsLimit reports whether s, read as raw JSON text, ever

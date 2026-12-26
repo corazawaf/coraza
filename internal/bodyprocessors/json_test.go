@@ -475,6 +475,52 @@ func TestJSONNestingExceedsLimit(t *testing.T) {
 	}
 }
 
+func TestValidJSONPrefix(t *testing.T) {
+	t.Run("every_prefix_of_valid_document", func(t *testing.T) {
+		doc := " \t\r\n" + `{"s":"a\"b\\c\/d\b\f\n\r\t\u0041é🔥","nums":[0,-0,123,-45.67,1e5,1E-5,0.5e+2],"lits":[true,false,null],"empty":[{},[]]}` + "\r\n "
+		for k := 1; k <= len(doc); k++ {
+			if !validJSONPrefix(doc[:k]) {
+				t.Errorf("validJSONPrefix failed at cut %d (%q)", k, doc[:k])
+			}
+		}
+	})
+
+	tests := []struct {
+		name string
+		json string
+		want bool
+	}{
+		{name: "scalar_with_trailing_ws", json: "123 \t\r\n", want: true},
+		{name: "deep_nesting_spills_stack", json: strings.Repeat("[", 100), want: true},
+		{name: "empty", json: ``, want: false},
+		{name: "trailing_after_object", json: `{"a":1} trailing`, want: false},
+		{name: "trailing_after_scalar", json: `true false`, want: false},
+		{name: "unquoted_key", json: `{"a":1, bad:"x"`, want: false},
+		{name: "invalid_key_escape", json: `{"\q`, want: false},
+		{name: "missing_colon", json: `{"a" 1`, want: false},
+		{name: "missing_value", json: `{"a":}`, want: false},
+		{name: "trailing_comma", json: `[1,]`, want: false},
+		{name: "leading_comma", json: `{,`, want: false},
+		{name: "mismatched_bracket", json: `{"a":1]`, want: false},
+		{name: "invalid_escape", json: `{"a":"\q`, want: false},
+		{name: "invalid_unicode_escape", json: `{"a":"\u12g`, want: false},
+		{name: "unescaped_control_char", json: "{\"a\":\"line1\nline2", want: false},
+		{name: "leading_zero", json: `{"a":01`, want: false},
+		{name: "space_after_minus", json: `{"a":- `, want: false},
+		{name: "dot_without_fraction", json: `{"a":1.e5`, want: false},
+		{name: "double_exponent_sign", json: `{"a":1e++2`, want: false},
+		{name: "invalid_literal", json: `{"a":trux`, want: false},
+		{name: "non_rfc_whitespace", json: "\v{\"a\":1}", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validJSONPrefix(tt.json); got != tt.want {
+				t.Errorf("validJSONPrefix(%q) = %v, want %v", tt.json, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestReadJSONArgumentLimitTruncationEnforcesRecursionLimit is a regression
 // test for GHSA-6gcq-wc29-5xf2: when argumentLimit truncates the walk before
 // it ever reaches a deeply nested tail, readItems's own recursion guard

@@ -132,7 +132,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 								1010,
 								1000,
 								1011,
-								1111,
+								1110,
 								1200,
 								1201,
 							},
@@ -140,6 +140,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 								103,
 								1102,
 								1103,
+								1111,
 								1202,
 								1203,
 							},
@@ -152,18 +153,73 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "json cut by the client below the limit is rejected",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{
+					URI: "/index.php", Method: "POST",
+					Headers: map[string]string{"content-type": "application/json"},
+					Data:    `{"test":123`,
+				},
+				Output: profile.ExpectedOutput{
+					TriggeredRules:    []int{100, 101, 1100, 1111, 1200},
+					NonTriggeredRules: []int{1110},
+					Interruption:      &profile.ExpectedInterruption{Status: 400, RuleID: 1111, Action: "deny"},
+				},
+			}}},
+		},
+		{
+			Title: "malformed json reaching the limit is still rejected",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{
+					URI: "/index.php", Method: "POST",
+					Headers: map[string]string{"content-type": "application/json"},
+					Data:    `{"test":123, bad:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
+				},
+				Output: profile.ExpectedOutput{
+					TriggeredRules: []int{100, 101, 1100, 1110, 1111, 1200},
+					Interruption:   &profile.ExpectedInterruption{Status: 400, RuleID: 1111, Action: "deny"},
+				},
+			}}},
+		},
+		{
+			Title: "json response cut mid-string by the limit is inspected without RES_BODY_ERROR",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{URI: "/index.php", Method: "GET"},
+				Output: profile.ExpectedOutput{
+					Headers:           map[string]string{"Content-Type": "application/json"},
+					Data:              `{"test4": 3, "long": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
+					TriggeredRules:    []int{1000, 1011, 1112},
+					NonTriggeredRules: []int{1113},
+				},
+			}}},
+		},
+		{
+			Title: "malformed json response reaching the limit still sets RES_BODY_ERROR",
+			Stages: []profile.Stage{{Stage: profile.SubStage{
+				Input: profile.StageInput{URI: "/index.php", Method: "GET"},
+				Output: profile.ExpectedOutput{
+					Headers:        map[string]string{"Content-Type": "application/json"},
+					Data:           `{"test4": 3} trailing garbage padding past the seventy byte response body limit`,
+					TriggeredRules: []int{1000, 1011, 1112, 1113},
+				},
+			}}},
+		},
 	},
 	Rules: `
+SecRuleEngine On
 SecRequestBodyAccess On
 SecResponseBodyAccess On
 SecResponseBodyMimeType application/json
 SecRequestBodyLimitAction ProcessPartial
 SecRequestBodyLimit 40
+SecResponseBodyLimitAction ProcessPartial
+SecResponseBodyLimit 70
 SecRule REQUEST_HEADERS:content-type "application/json" "id: 100, phase:1, pass, log, ctl:requestBodyProcessor=JSON"
 SecRule RESPONSE_HEADERS:content-type "application/json" "id:1000, phase:3, pass, log, ctl:responseBodyProcessor=JSON"
 SecRule REQBODY_PROCESSOR "JSON" "id: 101,phase:2,log,block"
 
-SecRule REQBODY_ERROR "!@eq 0" "id:1111, phase:2, log, block"
+SecRule INBOUND_DATA_ERROR "@eq 1" "id:1110, phase:2, log, pass"
 
 SecRule REQUEST_BODY "456" "id:103, phase:2, log"
 SecRule ARGS:json.test "@eq 123" "id:1100, phase:2, log, block"
@@ -182,7 +238,11 @@ SecRule ARGS_POST:json.test3.0 "@eq 22" "id:1201, phase:2, log, block"
 SecRule ARGS_POST:json.test3.1 "@eq 44" "id:1202, phase:2, log, block"
 SecRule ARGS_POST:json.test3.2 "@eq 55" "id:1203, phase:2, log, block"
 
+SecRule REQBODY_ERROR "!@eq 0" "id:1111, phase:2, log, deny, status:400"
+
 SecRule RESPONSE_ARGS:json.test4 "@eq 3" "id: 1011, phase:4, log, block"
+SecRule OUTBOUND_DATA_ERROR "@eq 1" "id:1112, phase:4, log, pass"
+SecRule RES_BODY_ERROR "!@eq 0" "id:1113, phase:4, log, pass"
 `,
 })
 
