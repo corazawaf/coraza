@@ -83,7 +83,11 @@ func TestConcurrentWriter(t *testing.T) {
 		if err := writer.Init(config); err != nil {
 			t.Fatal(err)
 		}
-		defer writer.Close()
+		t.Cleanup(func() {
+			if err := writer.Close(); err != nil {
+				t.Errorf("closing concurrent writer: %v", err)
+			}
+		})
 
 		// Only the index write fails. The record file is still writable.
 		reader, sink := io.Pipe()
@@ -93,6 +97,8 @@ func TestConcurrentWriter(t *testing.T) {
 		al := &Log{Transaction_: Transaction{ID_: "test123"}}
 		if err := writer.Write(al); !errors.Is(err, io.ErrClosedPipe) {
 			t.Errorf("index write: got %v, want %v", err, io.ErrClosedPipe)
+		} else if !strings.Contains(err.Error(), "appending concurrent audit index entry") {
+			t.Errorf("missing write context: %v", err)
 		}
 	})
 

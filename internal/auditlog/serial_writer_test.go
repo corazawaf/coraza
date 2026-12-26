@@ -119,6 +119,8 @@ func TestSerialWriterWrites(t *testing.T) {
 	writer.logger.SetOutput(sink)
 	if err := writer.Write(al); !errors.Is(err, io.ErrClosedPipe) {
 		t.Errorf("serial write: got %v, want %v", err, io.ErrClosedPipe)
+	} else if !strings.Contains(err.Error(), "appending serial audit record") {
+		t.Errorf("missing write context: %v", err)
 	}
 
 	if err := writer.Close(); err != nil {

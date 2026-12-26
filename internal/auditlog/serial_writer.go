@@ -4,6 +4,7 @@
 package auditlog
 
 import (
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -60,7 +61,10 @@ func (sl *serialWriter) Write(al plugintypes.AuditLog) error {
 	}
 
 	// Preserve the record separator even when the formatter ends with a newline.
-	return sl.logger.Output(2, string(bts)+"\n")
+	if err := sl.logger.Output(2, string(bts)+"\n"); err != nil {
+		return fmt.Errorf("appending serial audit record: %w", err)
+	}
+	return nil
 }
 
 var _ plugintypes.AuditLogWriter = (*serialWriter)(nil)
