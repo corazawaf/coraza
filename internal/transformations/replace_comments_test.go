@@ -31,6 +31,18 @@ func TestReplaceComments(t *testing.T) {
 			want:  "Not a comment",
 		},
 		{
+			input: "a/b",
+			want:  "a/b",
+		},
+		{
+			input: "a/*/b",
+			want:  "a ",
+		},
+		{
+			input: "a/*x*/bcdefg",
+			want:  "a bcdefg",
+		},
+		{
 			input: "",
 			want:  "",
 		},

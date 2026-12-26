@@ -158,8 +158,9 @@ func TestRuleGroupEvalEmptiesTransformationCache(t *testing.T) {
 			tx := waf.NewTransaction()
 			defer tx.Close()
 			before := tx.transformationCache
+			valuePrefix := strings.Repeat("V", minCachedTransformationLen)
 			for i := 0; i < n; i++ {
-				tx.AddGetRequestArgument("arg"+strconv.Itoa(i), "Value"+strconv.Itoa(i))
+				tx.AddGetRequestArgument("arg"+strconv.Itoa(i), valuePrefix+strconv.Itoa(i))
 			}
 			tx.ProcessRequestHeaders()
 

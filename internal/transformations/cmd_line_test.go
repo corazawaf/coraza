@@ -23,14 +23,20 @@ func TestCmdLine(t *testing.T) {
 	}{
 		{input: "", want: "", wantChanged: false},
 		{input: "test", want: "test", wantChanged: false},
-		// Contains a candidate character ('/') that triggers needsTransform but
-		// does not change the value: changed must be reported as false.
+		// Contains '/' without a preceding space: no transformation is needed
+		// and changed must be reported as false.
 		{input: "/etc/passwd", want: "/etc/passwd", wantChanged: false},
 		{input: "/?file=../../etc/passwd", want: "/?file=../../etc/passwd", wantChanged: false},
+		{input: "hello world", want: "hello world", wantChanged: false},
+		{input: "a/ b", want: "a/ b", wantChanged: false},
+		{input: "a(b)", want: "a(b)", wantChanged: false},
+		{input: "abc ", want: "abc ", wantChanged: false},
 		{input: "C^OMMAND", want: "command", wantChanged: true},
 		{input: `"command"`, want: "command", wantChanged: true},
 		{input: "a , b", want: "a b", wantChanged: true},
 		{input: "dir /s", want: "dir/s", wantChanged: true},
+		{input: "a (b)", want: "a(b)", wantChanged: true},
+		{input: `a " /b`, want: "a/b", wantChanged: true},
 		{input: "a  b", want: "a b", wantChanged: true},
 	}
 

@@ -3,34 +3,46 @@
 
 package transformations
 
+import (
+	"strings"
+
+	stringsutil "github.com/corazawaf/coraza/v3/internal/strings"
+)
+
 func replaceComments(data string) (string, bool, error) {
 	transformedData, changed := doReplaceComments(data)
 	return transformedData, changed, nil
 }
 
 func doReplaceComments(value string) (string, bool) {
-	var i, j int
-	incomment := false
-	changed := false
+	idx := strings.Index(value, "/*")
+	if idx < 0 {
+		return value, false
+	}
 
-	input := []byte(value)
-	inputLen := len(input)
+	inputLen := len(value)
+	buf := make([]byte, inputLen)
+	copy(buf, value[:idx])
+
+	i := idx + 2
+	j := idx
+	incomment := true
+
 	for i < inputLen {
 		if !incomment {
-			if (input[i] == '/') && (i+1 < inputLen) && (input[i+1] == '*') {
+			if value[i] == '/' && i+1 < inputLen && value[i+1] == '*' {
 				incomment = true
-				changed = true
 				i += 2
 			} else {
-				input[j] = input[i]
+				buf[j] = value[i]
 				i++
 				j++
 			}
 		} else {
-			if (input[i] == '*') && (i+1 < inputLen) && (input[i+1] == '/') {
+			if value[i] == '*' && i+1 < inputLen && value[i+1] == '/' {
 				incomment = false
 				i += 2
-				input[j] = ' '
+				buf[j] = ' '
 				j++
 			} else {
 				i++
@@ -39,9 +51,13 @@ func doReplaceComments(value string) (string, bool) {
 	}
 
 	if incomment {
-		input[j] = ' '
+		buf[j] = ' '
 		j++
 	}
 
-	return string(input[0:j]), changed
+	// Copy compacted output so a short result does not retain an input-sized buffer.
+	if j <= inputLen/2 {
+		return string(buf[:j]), true
+	}
+	return stringsutil.WrapUnsafe(buf[:j]), true
 }
