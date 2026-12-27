@@ -41,20 +41,23 @@ func TestValidateSchemaRemoteRefIsNotShared(t *testing.T) {
 			defer srv.Close()
 			schema := fmt.Sprintf(`{"type":"object","properties":{"role":{"$ref":%q}},"required":["role"]}`, srv.URL+"/role.json")
 			root := fstest.MapFS{"s.json": {Data: []byte(schema)}}
-			build := func(ownerID uint64) plugintypes.Operator {
+			build := func(ownerID uint64, allowErr bool) plugintypes.Operator {
 				op, err := NewValidateSchema(plugintypes.OperatorOptions{
 					Arguments: "s.json", Root: root, Memoizer: memoize.NewMemoizer(ownerID),
 				})
 				if err != nil {
+					if allowErr {
+						return nil
+					}
 					t.Fatal(err)
 				}
 				return op
 			}
 			defer memoize.Release(1)
 			defer memoize.Release(2)
-			build(1)
+			build(1, tc.firstCode >= 400)
 			body, code = tc.second, 200
-			op2 := build(2)
+			op2 := build(2, false)
 			// admin is violating (true) once the second document is fetched; the first
 			// operator keeps what it fetched, the second must see the new document.
 			if got := op2.Evaluate(nil, `{"role":"admin"}`); got != tc.wantSecond {
