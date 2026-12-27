@@ -156,8 +156,9 @@ func readJSON(s string, maxRecursion int, argumentLimit int) (res map[string][]s
 	byteBudget := max(len(s)*flattenBytesFactor, flattenBytesFloor)
 	// Entries are bounded by argumentLimit, so what repeating paths adds does
 	// not grow with the body; cap the extra in absolute terms.
-	if argumentLimit > 0 {
-		byteBudget = min(byteBudget, len(s)+2*argumentLimit*flattenBytesPerEntry)
+	// Dividing instead of multiplying keeps a huge argumentLimit from overflowing.
+	if argumentLimit > 0 && argumentLimit <= (byteBudget-len(s))/(2*flattenBytesPerEntry) {
+		byteBudget = len(s) + 2*argumentLimit*flattenBytesPerEntry
 	}
 
 	// The walk runs before the validity check on purpose: a body with a valid
