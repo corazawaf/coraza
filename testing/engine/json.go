@@ -295,7 +295,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 								"content-type": "application/json",
 							},
 							Data:              `{"a":1,"b":2,"c":3,"d":4,"e":5}`,
-							TriggeredRules:    []int{1000},
+							TriggeredRules:    []int{1000, 1101},
 							NonTriggeredRules: []int{200004, 200005, 200006},
 						},
 					},
@@ -316,7 +316,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 								"content-type": "application/json",
 							},
 							Data:           `{"lists":[0,1,2,3,4,5,6,7,8,9,10]}`,
-							TriggeredRules: []int{1000, 200006},
+							TriggeredRules: []int{1000, 200006, 1102},
 						},
 					},
 				},
@@ -338,6 +338,9 @@ SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:200006, phase:4, log, pass"
 
 # The last leaf of the nested body is still inspected
 SecRule ARGS_POST:json.lists.5 "@eq 5" "id:1100, phase:2, log, pass"
+# The values kept from a response body are inspected too
+SecRule RESPONSE_ARGS:json.e "@eq 5" "id:1101, phase:4, log, pass"
+SecRule RESPONSE_ARGS:json.lists.9 "@eq 9" "id:1102, phase:4, log, pass"
 `,
 })
 
