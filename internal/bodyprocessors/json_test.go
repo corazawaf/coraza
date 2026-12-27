@@ -5,6 +5,7 @@ package bodyprocessors
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -637,7 +638,7 @@ func TestReadJSONArrayLengthRespectsArgumentLimit(t *testing.T) {
 // body of long paths stays under the argument limit while retaining many times
 // its own size. Outgrowing the budget is an error, not a truncation.
 func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
-	const limit = 1000
+	const defaultLimit = 1000
 
 	var longPaths strings.Builder
 	for i := range 8 {
@@ -655,6 +656,8 @@ func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
+		// limit is the argument limit, defaultLimit when zero.
+		limit int
 	}{
 		{
 			name: "long paths rewritten per leaf",
@@ -678,10 +681,21 @@ func TestReadJSONBoundsFlattenedBytes(t *testing.T) {
 			name: "small body with a long key repeated per element",
 			body: `{"` + strings.Repeat("a", 1000) + `":[` + strings.Repeat("0,", 99) + `0]}`,
 		},
+		{
+			// The cap on the budget must not overflow into a negative one,
+			// which would turn the byte budget off.
+			name:  "argument limit whose byte budget wraps around to negative",
+			body:  `{"` + strings.Repeat("a", 1000) + `":[` + strings.Repeat("0,", 99) + `0]}`,
+			limit: math.MaxInt/(2*flattenBytesPerEntry) + 1,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			limit := tt.limit
+			if limit == 0 {
+				limit = defaultLimit
+			}
 			res, truncated, err := readJSON(tt.body, 10000, limit)
 			if err == nil || !strings.Contains(err.Error(), "flattened form exceeds") {
 				t.Fatalf("expected the byte budget error, got %v", err)
@@ -738,6 +752,8 @@ func TestReadJSONLeavesOrdinaryPayloadsIntact(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
+		// limit is the argument limit, 1000 when zero.
+		limit int
 		// want is the number of flattened arguments: every scalar, plus one
 		// entry for the length of each list.
 		want int
@@ -754,11 +770,28 @@ func TestReadJSONLeavesOrdinaryPayloadsIntact(t *testing.T) {
 			body: ids.String(),
 			want: 250 + 1,
 		},
+		{
+			// The byte budget must not overflow into a negative or tiny one.
+			name:  "largest possible argument limit",
+			body:  users.String(),
+			limit: math.MaxInt,
+			want:  200*4 + 1,
+		},
+		{
+			name:  "argument limit whose byte budget wraps around to zero",
+			body:  `{"a":1,"b":2}`,
+			limit: math.MaxInt/flattenBytesPerEntry + 1,
+			want:  2,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res, truncated, err := readJSON(tt.body, 10000, 1000)
+			limit := tt.limit
+			if limit == 0 {
+				limit = 1000
+			}
+			res, truncated, err := readJSON(tt.body, 10000, limit)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
