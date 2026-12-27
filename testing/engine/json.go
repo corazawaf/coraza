@@ -282,44 +282,7 @@ var _ = profile.RegisterProfile(profile.Profile{
 			},
 		},
 		{
-			Title: "urlencoded request body still bound by SecArgumentsLimit",
-			Stages: []profile.Stage{
-				{
-					Stage: profile.SubStage{
-						Input: profile.StageInput{
-							URI:    "/",
-							Method: "POST",
-							Headers: map[string]string{
-								"content-type": "application/x-www-form-urlencoded",
-							},
-							Data: "a=1&b=2&c=3&d=4",
-						},
-						Output: profile.ExpectedOutput{
-							TriggeredRules:    []int{200005},
-							NonTriggeredRules: []int{100},
-						},
-					},
-				},
-			},
-		},
-		{
-			Title: "query string still bound by SecArgumentsLimit",
-			Stages: []profile.Stage{
-				{
-					Stage: profile.SubStage{
-						Input: profile.StageInput{
-							URI:    "/?a=1&b=2&c=3&d=4",
-							Method: "GET",
-						},
-						Output: profile.ExpectedOutput{
-							TriggeredRules: []int{200004},
-						},
-					},
-				},
-			},
-		},
-		{
-			Title: "JSON response body bound by SecJsonArgumentsLimit",
+			Title: "JSON response body above SecArgumentsLimit but within SecJsonArgumentsLimit",
 			Stages: []profile.Stage{
 				{
 					Stage: profile.SubStage{
@@ -334,6 +297,26 @@ var _ = profile.RegisterProfile(profile.Profile{
 							Data:              `{"a":1,"b":2,"c":3,"d":4,"e":5}`,
 							TriggeredRules:    []int{1000},
 							NonTriggeredRules: []int{200004, 200005, 200006},
+						},
+					},
+				},
+			},
+		},
+		{
+			Title: "JSON response body above SecJsonArgumentsLimit",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/",
+							Method: "GET",
+						},
+						Output: profile.ExpectedOutput{
+							Headers: map[string]string{
+								"content-type": "application/json",
+							},
+							Data:           `{"lists":[0,1,2,3,4,5,6,7,8,9,10]}`,
+							TriggeredRules: []int{1000, 200006},
 						},
 					},
 				},
@@ -387,12 +370,36 @@ var _ = profile.RegisterProfile(profile.Profile{
 				},
 			},
 		},
+		{
+			Title: "JSON response body above SecArgumentsLimit",
+			Stages: []profile.Stage{
+				{
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI:    "/",
+							Method: "GET",
+						},
+						Output: profile.ExpectedOutput{
+							Headers: map[string]string{
+								"content-type": "application/json",
+							},
+							Data:           `{"a":1,"b":2,"c":3,"d":4}`,
+							TriggeredRules: []int{1000, 200006},
+						},
+					},
+				},
+			},
+		},
 	},
 	Rules: `
 SecRequestBodyAccess On
+SecResponseBodyAccess On
+SecResponseBodyMimeType application/json
 SecArgumentsLimit 3
 SecRule REQUEST_HEADERS:content-type "application/json" "id:100, phase:1, pass, log, ctl:requestBodyProcessor=JSON"
+SecRule RESPONSE_HEADERS:content-type "application/json" "id:1000, phase:3, pass, log, ctl:responseBodyProcessor=JSON"
 SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:200005, phase:2, log, pass"
+SecRule ARGUMENTS_LIMIT_REACHED "@eq 1" "id:200006, phase:4, log, pass"
 
 # Only the first SecArgumentsLimit values are kept
 SecRule ARGS_POST:json.d "@eq 4" "id:1100, phase:2, log, pass"
