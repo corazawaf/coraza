@@ -1009,6 +1009,36 @@ func TestValidateSchemaSecurityAndCompat(t *testing.T) {
 		}
 
 		if _, err := NewValidateSchema(plugintypes.OperatorOptions{
+			Arguments: "unknown-mt.json",
+			Root:      setupJSONSchema("unknown-mt.json", `{"type":"string","contentMediaType":"text/not-supported"}`),
+		}); err == nil {
+			t.Errorf("expected unsupported contentMediaType text/not-supported to fail compilation")
+		}
+
+		if _, err := NewValidateSchema(plugintypes.OperatorOptions{
+			Arguments: "xml-cs.json",
+			Root:      setupJSONSchema("xml-cs.json", `{"type":"string","contentMediaType":"application/xml","contentSchema":{"type":"object"}}`),
+		}); err == nil {
+			t.Errorf("expected application/xml with contentSchema to fail compilation")
+		}
+
+		for _, tc := range []struct {
+			name   string
+			schema string
+		}{
+			{"draft-06 contentEncoding", `{"$schema":"http://json-schema.org/draft-06/schema#","type":"string","contentEncoding":"base64"}`},
+			{"draft-04 contentMediaType", `{"$schema":"http://json-schema.org/draft-04/schema#","type":"string","contentMediaType":"application/json"}`},
+			{"custom dialect contentSchema", `{"$schema":"https://example.com/custom-schema","type":"string","contentMediaType":"application/json","contentSchema":{"type":"object","required":["a"]}}`},
+		} {
+			if _, err := NewValidateSchema(plugintypes.OperatorOptions{
+				Arguments: "unsupported.json",
+				Root:      setupJSONSchema("unsupported.json", tc.schema),
+			}); err == nil {
+				t.Errorf("expected %s to fail compilation", tc.name)
+			}
+		}
+
+		if _, err := NewValidateSchema(plugintypes.OperatorOptions{
 			Arguments: "enc.json",
 			Root:      setupJSONSchema("enc.json", `{"type":"string","contentEncoding":"hex"}`),
 		}); err == nil {

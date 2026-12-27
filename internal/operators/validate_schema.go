@@ -107,7 +107,7 @@ func newValidateSchema(options plugintypes.OperatorOptions, transport http.Round
 		if err != nil {
 			return nil, false, fmt.Errorf("validating schema as JSON: %w", err)
 		}
-		if err := validSchemaDoc(doc, 2020, true); err != nil {
+		if err := validSchemaDoc(doc, 2020, true, false); err != nil {
 			return nil, false, fmt.Errorf("validating schema constraints: %w", err)
 		}
 
@@ -243,7 +243,7 @@ func (l *schemaHTTPClient) Load(url string) (doc any, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("decoding remote JSON schema: %w", err)
 	}
-	if err := validSchemaDoc(doc, 2020, true); err != nil {
+	if err := validSchemaDoc(doc, 2020, true, false); err != nil {
 		return nil, fmt.Errorf("validating remote JSON schema: %w", err)
 	}
 	return doc, nil
@@ -536,10 +536,13 @@ func hasEffectiveResourceID(node map[string]any, draft int) bool {
 // validSchemaDoc validates only schema-valued nodes (never literal values under
 // const/enum/default/examples), rejecting:
 //   - length/count keywords outside Go int range (Int64() wraps 2^64 to 0 in v6.0.3)
-//   - unsupported application/yaml contentMediaType (removed with goccy/go-yaml)
+//   - contentMediaType values without a registered handler (only application/json and application/xml)
+//   - application/xml combined with contentSchema (no XML value decoder is registered)
 //   - unrecognized contentEncoding values (only base64 is decoded in v6.0.3)
+//   - contentEncoding / contentMediaType under draft-04/06 where v6.0.3 ignores AssertContent()
 //   - contentSchema declared under pre-2019 drafts where draft-04/06/07 ignores it
-func validSchemaDoc(v any, draft int, isRoot bool) error {
+//   - content assertions declared under non-builtin custom $schema dialects whose draft is unknown
+func validSchemaDoc(v any, draft int, isRoot bool, customDialect bool) error {
 	node, ok := v.(map[string]any)
 	if !ok {
 		return nil
@@ -548,26 +551,45 @@ func validSchemaDoc(v any, draft int, isRoot bool) error {
 		if parsedDraft, builtin := draftVersionFromURL(schemaURI); builtin {
 			if isRoot || hasEffectiveResourceID(node, parsedDraft) {
 				draft = parsedDraft
+				customDialect = false
 			}
+		} else if schemaURI != "" && (isRoot || hasEffectiveResourceID(node, 2020)) {
+			customDialect = true
 		}
 	}
-	if draft == 2020 {
+	if draft == 2020 && !customDialect {
 		for kw, hint := range olderDraftKeywords {
 			if _, found := node[kw]; found {
 				return fmt.Errorf("unsupported JSON Schema keyword %q (schemas are read as draft 2020-12): %s", kw, hint)
 			}
 		}
 	}
-	if draft < 2019 {
-		if _, hasContentSchema := node["contentSchema"]; hasContentSchema {
-			return fmt.Errorf("contentSchema is not supported under JSON Schema draft-%02d (upgrade $schema to draft 2019-09/2020-12 or omit $schema to use default draft 2020-12)", draft)
-		}
+	_, hasContentEncoding := node["contentEncoding"]
+	_, hasContentMediaType := node["contentMediaType"]
+	_, hasContentSchema := node["contentSchema"]
+	if customDialect && (hasContentEncoding || hasContentMediaType || hasContentSchema) {
+		return errors.New("content assertions (contentEncoding/contentMediaType/contentSchema) are not supported with custom $schema dialects")
+	}
+	if draft < 7 && (hasContentEncoding || hasContentMediaType) {
+		return fmt.Errorf("contentEncoding/contentMediaType are not supported under JSON Schema draft-%02d (upgrade $schema to draft-07 or later)", draft)
+	}
+	if draft < 2019 && hasContentSchema {
+		return fmt.Errorf("contentSchema is not supported under JSON Schema draft-%02d (upgrade $schema to draft 2019-09/2020-12 or omit $schema to use default draft 2020-12)", draft)
 	}
 	if ce, ok := node["contentEncoding"].(string); ok && ce != "base64" {
 		return fmt.Errorf("unsupported contentEncoding %q: only \"base64\" is supported", ce)
 	}
-	if mt, ok := node["contentMediaType"].(string); ok && strings.EqualFold(strings.TrimSpace(strings.Split(mt, ";")[0]), "application/yaml") {
-		return errors.New(`unsupported contentMediaType "application/yaml"`)
+	if mt, ok := node["contentMediaType"].(string); ok {
+		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(mt, ";")[0]))
+		switch mediaType {
+		case "application/json":
+		case "application/xml":
+			if hasContentSchema {
+				return errors.New(`contentSchema is not supported with contentMediaType "application/xml"`)
+			}
+		default:
+			return fmt.Errorf("unsupported contentMediaType %q: only \"application/json\" and \"application/xml\" are supported", mt)
+		}
 	}
 	hasContains := node["contains"] != nil
 	for _, kw := range intBoundKeywords {
@@ -588,19 +610,19 @@ func validSchemaDoc(v any, draft int, isRoot bool) error {
 		"additionalProperties", "unevaluatedProperties", "propertyNames",
 		"additionalItems", "unevaluatedItems", "contentSchema",
 	} {
-		if err := validSchemaDoc(node[kw], draft, false); err != nil {
+		if err := validSchemaDoc(node[kw], draft, false, customDialect); err != nil {
 			return err
 		}
 	}
 	// items may be either a single subschema (all drafts) or an array of subschemas (draft-04/07).
 	switch items := node["items"].(type) {
 	case map[string]any:
-		if err := validSchemaDoc(items, draft, false); err != nil {
+		if err := validSchemaDoc(items, draft, false, customDialect); err != nil {
 			return err
 		}
 	case []any:
 		for _, item := range items {
-			if err := validSchemaDoc(item, draft, false); err != nil {
+			if err := validSchemaDoc(item, draft, false, customDialect); err != nil {
 				return err
 			}
 		}
@@ -608,7 +630,7 @@ func validSchemaDoc(v any, draft int, isRoot bool) error {
 	for _, kw := range []string{"allOf", "anyOf", "oneOf", "prefixItems"} {
 		if arr, ok := node[kw].([]any); ok {
 			for _, item := range arr {
-				if err := validSchemaDoc(item, draft, false); err != nil {
+				if err := validSchemaDoc(item, draft, false, customDialect); err != nil {
 					return err
 				}
 			}
@@ -620,7 +642,7 @@ func validSchemaDoc(v any, draft int, isRoot bool) error {
 	} {
 		if m, ok := node[kw].(map[string]any); ok {
 			for _, sub := range m {
-				if err := validSchemaDoc(sub, draft, false); err != nil {
+				if err := validSchemaDoc(sub, draft, false, customDialect); err != nil {
 					return err
 				}
 			}
