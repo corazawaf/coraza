@@ -1023,18 +1023,23 @@ func TestValidateSchemaSecurityAndCompat(t *testing.T) {
 		}
 
 		for _, tc := range []struct {
-			name   string
-			schema string
+			name    string
+			schema  string
+			wantErr string
 		}{
-			{"draft-06 contentEncoding", `{"$schema":"http://json-schema.org/draft-06/schema#","type":"string","contentEncoding":"base64"}`},
-			{"draft-04 contentMediaType", `{"$schema":"http://json-schema.org/draft-04/schema#","type":"string","contentMediaType":"application/json"}`},
-			{"custom dialect contentSchema", `{"$schema":"https://example.com/custom-schema","type":"string","contentMediaType":"application/json","contentSchema":{"type":"object","required":["a"]}}`},
+			{"draft-06 contentEncoding", `{"$schema":"http://json-schema.org/draft-06/schema#","type":"string","contentEncoding":"base64"}`, "not supported under JSON Schema draft-06"},
+			{"draft-04 contentMediaType", `{"$schema":"http://json-schema.org/draft-04/schema#","type":"string","contentMediaType":"application/json"}`, "not supported under JSON Schema draft-04"},
+			{"custom dialect contentSchema", `{"$schema":"https://example.com/custom-schema","type":"string","contentMediaType":"application/json","contentSchema":{"type":"object","required":["a"]}}`, "not supported with custom $schema dialects"},
+			{"non-exact mediaType case", `{"type":"string","contentMediaType":"Application/JSON"}`, "unsupported contentMediaType"},
+			{"mediaType with parameters", `{"type":"string","contentMediaType":"application/json; charset=utf-8"}`, "unsupported contentMediaType"},
 		} {
 			if _, err := NewValidateSchema(plugintypes.OperatorOptions{
 				Arguments: "unsupported.json",
 				Root:      setupJSONSchema("unsupported.json", tc.schema),
 			}); err == nil {
 				t.Errorf("expected %s to fail compilation", tc.name)
+			} else if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("expected %s error containing %q, got: %v", tc.name, tc.wantErr, err)
 			}
 		}
 

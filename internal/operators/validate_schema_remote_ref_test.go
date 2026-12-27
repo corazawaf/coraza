@@ -41,14 +41,17 @@ func TestValidateSchemaRemoteRefIsNotShared(t *testing.T) {
 			defer srv.Close()
 			schema := fmt.Sprintf(`{"type":"object","properties":{"role":{"$ref":%q}},"required":["role"]}`, srv.URL+"/role.json")
 			root := fstest.MapFS{"s.json": {Data: []byte(schema)}}
-			build := func(ownerID uint64, allowErr bool) plugintypes.Operator {
+			build := func(ownerID uint64, expectErr bool) plugintypes.Operator {
 				op, err := NewValidateSchema(plugintypes.OperatorOptions{
 					Arguments: "s.json", Root: root, Memoizer: memoize.NewMemoizer(ownerID),
 				})
-				if err != nil {
-					if allowErr {
-						return nil
+				if expectErr {
+					if err == nil {
+						t.Fatal("expected initialization error on unreachable remote $ref")
 					}
+					return nil
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
 				return op

@@ -580,15 +580,14 @@ func validSchemaDoc(v any, draft int, isRoot bool, customDialect bool) error {
 		return fmt.Errorf("unsupported contentEncoding %q: only \"base64\" is supported", ce)
 	}
 	if mt, ok := node["contentMediaType"].(string); ok {
-		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(mt, ";")[0]))
-		switch mediaType {
+		switch mt {
 		case "application/json":
 		case "application/xml":
 			if hasContentSchema {
 				return errors.New(`contentSchema is not supported with contentMediaType "application/xml"`)
 			}
 		default:
-			return fmt.Errorf("unsupported contentMediaType %q: only \"application/json\" and \"application/xml\" are supported", mt)
+			return fmt.Errorf("unsupported contentMediaType %q: only exact \"application/json\" and \"application/xml\" are supported", mt)
 		}
 	}
 	hasContains := node["contains"] != nil
