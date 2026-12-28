@@ -197,6 +197,51 @@ func TestSecRuleUpdateActionByID(t *testing.T) {
 		t.Error(err)
 	}
 
+	// A list that would move a matched rule to another phase fails before any rule is changed.
+	// A phase action that names the phase the rules already have loads.
+	for _, tt := range []struct {
+		opts     string
+		failRule string // the rule named in the error, "" when the list loads
+	}{
+		{`1 "phase:1,msg:'new'"`, "rule 1"},
+		{`5 1 "phase:1,msg:'new'"`, "rule 1"},
+		{`1-5 "phase:2,msg:'new'"`, "rule 5"},
+		{`99 1 "phase:response,msg:'new'"`, "rule 1"},
+		{`1 2 "phase:2,msg:'new'"`, ""},
+		{`1-2 "phase:request,msg:'new'"`, ""},
+		{`3-4 "phase:1,msg:'new'"`, ""}, // no rule is in range 3-4
+	} {
+		t.Run(tt.opts, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			if err := NewParser(waf).FromString(`
+				SecRule ARGS:a "@rx x" "id:1,phase:2,pass"
+				SecRule ARGS:b "@rx x" "id:2,phase:2,pass"
+				SecRule REQUEST_HEADERS:c "@rx x" "id:5,phase:1,pass"
+			`); err != nil {
+				t.Fatal(err)
+			}
+			err := directiveSecRuleUpdateActionByID(&DirectiveOptions{WAF: waf, Opts: tt.opts})
+			if tt.failRule == "" {
+				if err != nil {
+					t.Errorf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "the phase of a rule cannot be updated ("+tt.failRule+" ") {
+				t.Errorf("want the phase error for %s, got %v", tt.failRule, err)
+			}
+			for _, r := range waf.Rules.GetRules() {
+				wantPhase := types.PhaseRequestBody
+				if r.ID_ == 5 {
+					wantPhase = types.PhaseRequestHeaders
+				}
+				if r.Msg != nil || r.Phase_ != wantPhase {
+					t.Errorf("rule %d was changed by a list that failed", r.ID_)
+				}
+			}
+		})
+	}
+
 }
 
 // Not a profile: the warning is logged at load, and a profile's LogContains reads only matched rules' error logs.
