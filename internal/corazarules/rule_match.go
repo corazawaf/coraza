@@ -89,7 +89,7 @@ type MatchedRule struct {
 	Message_ string
 	// Macro expanded logdata
 	Data_ string
-	// Full request uri unparsed
+	// Request URI: REQUEST_URI, the path and query percent-decoded once
 	URI_ string
 	// Transaction id
 	TransactionID_ string

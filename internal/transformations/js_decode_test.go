@@ -22,9 +22,11 @@ func TestCJSDecode(t *testing.T) {
 		{name: "fullwidth A normalizes", input: "\\uff21", want: "A"},
 		{name: "fullwidth ! low edge", input: "\\uff01", want: "!"},
 		{name: "fullwidth ~ high edge", input: "\\uff5e", want: "~"},
-		// \C simple escapes: the seven named control escapes, plus the default
+		// \C simple escapes: the six named control escapes, plus the default
 		// "escape removal" (\?, \', \" and any other char just drop the backslash).
-		{name: "escape bell", input: "\\a", want: "\a"},
+		// JavaScript has no \a escape: "\a" is the letter a, not BEL
+		// (GHSA-6h5w-jg32-29jh).
+		{name: "escape a is the letter a", input: "\\a", want: "a"},
 		{name: "escape backspace", input: "\\b", want: "\b"},
 		{name: "escape formfeed", input: "\\f", want: "\f"},
 		{name: "escape newline", input: "\\n", want: "\n"},
@@ -57,6 +59,8 @@ func TestCJSDecode(t *testing.T) {
 		// 7 hex digits exceeds the 6-digit maximum: malformed, falls
 		// through to the generic escape handling unchanged.
 		{name: "extended escape seven digits exceeds max falls through", input: "\\u{1234567}", want: "u{1234567}"},
+		// Leading zeros do not count toward the 6-digit limit (GHSA-jcgr-2q8v-ffw2).
+		{name: "extended escape seven digits with leading zeros", input: "\\u{0000061}", want: "a"},
 		// Hex digits are case-insensitive, including in a leading-zero
 		// form that still has to fold.
 		{name: "extended escape hex case insensitive", input: "\\u{0FF5e}", want: "~"},

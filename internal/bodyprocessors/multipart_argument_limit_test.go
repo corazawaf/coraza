@@ -13,10 +13,17 @@ import (
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
 )
 
-func multipartLimitBody(fields int, withFile bool) string {
+// multipartLimitBody builds fields parts named f0, f1, ... with values v0, v1, ...
+// With goField, each of them is a part that Coraza files as an upload and Go's
+// mime/multipart reads as a field (an empty filename* beside a plain filename).
+func multipartLimitBody(fields int, withFile, goField bool) string {
 	var b strings.Builder
+	params := ""
+	if goField {
+		params = "; filename=x.txt; filename*=utf-8''"
+	}
 	for i := 0; i < fields; i++ {
-		fmt.Fprintf(&b, "--B\r\nContent-Disposition: form-data; name=f%d\r\n\r\nv%d\r\n", i, i)
+		fmt.Fprintf(&b, "--B\r\nContent-Disposition: form-data; name=f%d%s\r\n\r\nv%d\r\n", i, params, i)
 	}
 	if withFile {
 		b.WriteString("--B\r\nContent-Disposition: form-data; name=up; filename=a.txt\r\nContent-Type: text/plain\r\n\r\ndata\r\n")
@@ -33,12 +40,15 @@ func TestMultipartFieldsStopAtArgumentLimit(t *testing.T) {
 		wantFields   int
 		wantFlag     bool
 		wantAllParts int
+		goField      bool
 	}{
-		{"over the limit", 50, 10, 10, true, 51},
-		{"exactly the limit", 10, 10, 10, false, 11},
-		{"under the limit", 5, 10, 5, false, 6},
-		{"limit zero is no limit", 50, 0, 50, false, 51},
-		{"negative limit is no limit", 50, -1, 50, false, 51},
+		{"over the limit", 50, 10, 10, true, 51, false},
+		{"exactly the limit", 10, 10, 10, false, 11, false},
+		{"under the limit", 5, 10, 5, false, 6, false},
+		{"limit zero is no limit", 50, 0, 50, false, 51, false},
+		{"negative limit is no limit", 50, -1, 50, false, 51, false},
+		{"Go-read fields over the limit", 50, 10, 10, true, 51, true},
+		{"Go-read fields under the limit", 5, 10, 5, false, 6, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bp, err := bodyprocessors.GetBodyProcessor("multipart")
@@ -46,7 +56,7 @@ func TestMultipartFieldsStopAtArgumentLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			v := corazawaf.NewTransactionVariables()
-			if err := bp.ProcessRequest(strings.NewReader(multipartLimitBody(tc.fields, true)), v,
+			if err := bp.ProcessRequest(strings.NewReader(multipartLimitBody(tc.fields, true, tc.goField)), v,
 				plugintypes.BodyProcessorOptions{
 					Mime:          "multipart/form-data; boundary=B",
 					ArgumentLimit: tc.limit,
@@ -64,8 +74,12 @@ func TestMultipartFieldsStopAtArgumentLimit(t *testing.T) {
 			if got := v.ArgumentsLimitReached().Get() == "1"; got != tc.wantFlag {
 				t.Errorf("ARGUMENTS_LIMIT_REACHED: got %v, want %v", got, tc.wantFlag)
 			}
-			if got := len(v.FilesNames().FindAll()); got != 1 {
-				t.Errorf("FILES_NAMES: got %d, want 1", got)
+			wantFiles := 1
+			if tc.goField {
+				wantFiles += tc.fields
+			}
+			if got := len(v.FilesNames().FindAll()); got != wantFiles {
+				t.Errorf("FILES_NAMES: got %d, want %d", got, wantFiles)
 			}
 			if got := len(v.MultipartName().FindAll()); got != tc.wantAllParts {
 				t.Errorf("MULTIPART_NAME: got %d, want %d", got, tc.wantAllParts)

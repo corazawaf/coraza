@@ -58,76 +58,10 @@ func newPM(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
 	return &pm{matcher: m.(ahocorasick.AhoCorasick), minLen: minPatternLen(dict)}, nil
 }
 
-// isPMSpace reports whether r separates @pm phrases: any ASCII white space.
-func isPMSpace(r rune) bool {
-	return r == ' ' || (r >= '\t' && r <= '\r')
-}
-
 // pmDict splits the argument into phrases, separated by runs of white space
-// so no phrase is ever empty. Between a pair of '|' the text is hex: each two
-// digits are one byte, literal spaces between bytes are skipped. A malformed
-// hex part (empty, an odd digit, a space inside a byte or a non-hex character)
-// leaves the whole argument undecoded.
+// outside |hex| parts, and decodes the hex parts (see decodeHexContent).
 func pmDict(data string) []string {
-	plain := strings.FieldsFunc(data, isPMSpace)
-	if !strings.Contains(data, "|") {
-		return plain
-	}
-	var out []string
-	var cur []byte
-	inHex, hi, start := false, -1, 0
-	for i := 0; i < len(data); i++ {
-		c := data[i]
-		switch {
-		case c == '|':
-			if inHex && (hi >= 0 || len(cur) == start) {
-				return plain
-			}
-			inHex = !inHex
-			start = len(cur)
-		case inHex && c == ' ':
-			if hi >= 0 {
-				return plain
-			}
-		case inHex:
-			v := hexVal(c)
-			if v < 0 {
-				return plain
-			}
-			if hi < 0 {
-				hi = v
-			} else {
-				cur = append(cur, byte(hi<<4|v))
-				hi = -1
-			}
-		case isPMSpace(rune(c)):
-			if len(cur) > 0 {
-				out = append(out, string(cur))
-				cur = cur[:0]
-			}
-		default:
-			cur = append(cur, c)
-		}
-	}
-	if inHex {
-		return plain
-	}
-	if len(cur) > 0 {
-		out = append(out, string(cur))
-	}
-	return out
-}
-
-func hexVal(c byte) int {
-	switch {
-	case c >= '0' && c <= '9':
-		return int(c - '0')
-	case c >= 'a' && c <= 'f':
-		return int(c-'a') + 10
-	case c >= 'A' && c <= 'F':
-		return int(c-'A') + 10
-	}
-	return -1
+	return decodeHexContent(data, true)
 }
 
 func (o *pm) Evaluate(tx plugintypes.TransactionState, value string) bool {

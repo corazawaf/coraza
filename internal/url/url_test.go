@@ -140,6 +140,27 @@ func TestQueryUnescape(t *testing.T) {
 	}
 }
 
+func TestPercentDecode(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "no escape", in: "/plain/path?x=1", want: "/plain/path?x=1"},
+		{name: "upper and lower case hex", in: "/a%2Fb%2fc%41", want: "/a/b/cA"},
+		{name: "plus is kept", in: "/f%41+b.php?q=a+b", want: "/fA+b.php?q=a+b"},
+		{name: "decoded once", in: "/%2526", want: "/%26"},
+		{name: "invalid, unicode and trailing escapes kept", in: "/%zz/%u0041/%4", want: "/%zz/%u0041/%4"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := PercentDecode(tt.in); got != tt.want {
+				t.Errorf("PercentDecode(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func BenchmarkQueryUnescape(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		for k := range queryUnescapePayloads {

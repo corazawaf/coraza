@@ -290,7 +290,8 @@ func TestAuditLogRequestMethodURIProtocol(t *testing.T) {
 	}
 	tx := waf.NewTransaction()
 
-	uri := "/some-url"
+	// The audit log records the target as sent (REQUEST_URI_RAW), not the decoded REQUEST_URI.
+	uri := "/some-url%2Fx?a=%41"
 	method := "POST"
 	proto := "HTTP/1.1"
 

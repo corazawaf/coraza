@@ -38,6 +38,9 @@ type Transaction interface {
 	// before providing it to this method.
 	// In order to be able to check SERVER_NAME variable since phase 1, it is expected
 	// to execute SetServerName before calling ProcessRequestHeaders.
+	// SERVER_NAME holds the value in ASCII lower case, without port or one
+	// trailing dot; an IP literal keeps its brackets ("[::1]:8080" gives
+	// "[::1]").
 	SetServerName(serverName string)
 
 	// AddRequestHeader Adds a request header

@@ -25,6 +25,7 @@ func TestRestPathMatchesFromTheStart(t *testing.T) {
 		"/other/some-random/url/123":                   false,
 		"/x?u=http://h/some-random/url/123":            false,
 		"//some-random/url/123":                        false,
+		"javascript:/some-random/url/123":              false,
 	} {
 		tx := corazawaf.NewWAF().NewTransaction()
 		if got := rp.Evaluate(tx, path); got != want {

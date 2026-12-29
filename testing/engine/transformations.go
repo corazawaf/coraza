@@ -199,6 +199,18 @@ var _ = profile.RegisterProfile(profile.Profile{
 						},
 					},
 				},
+				{
+					// a decoded value as long as the input is still evaluated under multiMatch:
+					// "&lt;script>&nGt;&nGt;&nGt;" decodes to "<script>≫⃒≫⃒≫⃒", 26 bytes each
+					Stage: profile.SubStage{
+						Input: profile.StageInput{
+							URI: "/?h=%26lt%3Bscript%3E%26nGt%3B%26nGt%3B%26nGt%3B",
+						},
+						Output: profile.ExpectedOutput{
+							TriggeredRules: []int{811},
+						},
+					},
+				},
 			},
 		},
 	},
@@ -236,6 +248,8 @@ SecRule ARGS:q "@rx ^eval\(" "id:780, phase:1, log, t:none, t:removeWhitespace"
 SecRule ARGS:q "@contains ../" "id:790, phase:1, log, t:none, t:utf8toUnicode, t:urlDecodeUni"
 
 SecRule ARGS:q "@streq 78a079" "id:800, phase:1, pass, log, t:none, t:utf8toUnicode, t:urlDecodeUni, t:hexEncode"
+
+SecRule ARGS:h "@contains <script>" "id:811, phase:1, pass, log, t:none, t:htmlEntityDecode, multiMatch"
 `,
 })
 

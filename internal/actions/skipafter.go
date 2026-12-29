@@ -15,6 +15,9 @@ import (
 // Action `skipAfter` is similar to `skip`, it skip one or more rules (or chained rules) on a successful match,
 // **and resuming rule execution with the first rule that follows the rule (or marker created by SecMarker) with the provided ID)).
 // The `skipAfter` action works only within the current processing phase and not necessarily the order in which the rules appear in the configuration file.
+// A rule removed when the configuration loads (`SecRuleRemoveById`, `SecRuleRemoveByTag`, `SecRuleRemoveByMsg`) is still a target:
+// execution resumes where the rule was. A target that was never loaded is not found, and the rest of the phase is skipped:
+// a marker that is not defined, or a rule dropped for a compilation error under `SecIgnoreRuleCompilationErrors On`.
 //
 // Example:
 // ```seclang

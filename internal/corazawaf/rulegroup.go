@@ -5,6 +5,7 @@ package corazawaf
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/corazawaf/coraza/v3/internal/corazatypes"
@@ -68,10 +69,11 @@ func (rg *RuleGroup) GetRules() []Rule {
 	return rg.rules
 }
 
-// FindByID return a Rule with the requested Id
+// FindByID return a Rule with the requested Id.
+// A SecMarker and the landing point of a removed rule are not rules and are never returned.
 func (rg *RuleGroup) FindByID(id int) *Rule {
 	for i, r := range rg.rules {
-		if r.ID_ == id {
+		if r.ID_ == id && r.SecMark_ == "" {
 			return &rg.rules[i]
 		}
 	}
@@ -98,51 +100,84 @@ func (rg *RuleGroup) DiscardPendingChain() {
 
 // DeleteByID removes a rule by its ID
 func (rg *RuleGroup) DeleteByID(id int) {
-	for i, r := range rg.rules {
-		if r.ID_ == id && r.SecMark_ == "" {
-			rg.rules = append(rg.rules[:i], rg.rules[i+1:]...)
-			return
+	removed := false
+	rg.remove(func(r *Rule) bool {
+		// Only the first one: ids are unique, except for rules without an id.
+		if removed || r.ID_ != id {
+			return false
 		}
-	}
+		removed = true
+		return true
+	})
 }
 
 // DeleteByRange removes rules by their ID in a range
 func (rg *RuleGroup) DeleteByRange(start, end int) {
-	var kept []Rule
-	for _, r := range rg.rules {
-		if r.SecMark_ != "" || r.ID_ < start || r.ID_ > end {
-			kept = append(kept, r)
-		}
-	}
-	rg.rules = kept
+	rg.remove(func(r *Rule) bool {
+		return r.ID_ >= start && r.ID_ <= end
+	})
 }
 
 // DeleteByMsg deletes rules with the given message.
 // Rules without a msg action are kept.
 func (rg *RuleGroup) DeleteByMsg(msg string) {
-	var kept []Rule
-	for _, r := range rg.rules {
-		if r.Msg == nil || r.Msg.String() != msg {
-			kept = append(kept, r)
-		}
-	}
-	rg.rules = kept
+	rg.remove(func(r *Rule) bool {
+		return r.Msg != nil && r.Msg.String() == msg
+	})
 }
 
 // DeleteByTag deletes rules with the given tag.
 func (rg *RuleGroup) DeleteByTag(tag string) {
-	var kept []Rule
-	for _, r := range rg.rules {
-		if !utils.InSlice(tag, r.Tags_) {
-			kept = append(kept, r)
+	rg.remove(func(r *Rule) bool {
+		return utils.InSlice(tag, r.Tags_)
+	})
+}
+
+// remove takes the rules selected by selected out of the group. A SecMarker is never
+// removed. A removed rule that has an id leaves a landing point, see landingPoint.
+func (rg *RuleGroup) remove(selected func(r *Rule) bool) {
+	kept := make([]Rule, 0, len(rg.rules))
+	for i := range rg.rules {
+		r := &rg.rules[i]
+		switch {
+		case r.SecMark_ != "" || !selected(r):
+			kept = append(kept, *r)
+		case r.ID_ != noID:
+			kept = append(kept, landingPoint(r))
 		}
 	}
 	rg.rules = kept
 }
 
-// Count returns the count of rules
+// removedRulePhase is the phase of a landing point. No phase is evaluated with it,
+// so the phase check in Eval passes over a landing point without evaluating it.
+const removedRulePhase types.RulePhase = -1
+
+// landingPoint returns the entry that takes the place of the removed rule r, so that
+// a skipAfter naming r's id still ends where r was. Without it the skip would never find
+// its target and would pass over every remaining rule of the phase. The entry is a
+// marker named after r's id: Eval already matches the skipAfter target against marker
+// names before any phase check, and neither a removal nor an update by id reaches a
+// marker. Its phase is never evaluated, so outside a skip Eval passes over it at the
+// phase check. A rule without an id cannot be a skipAfter target and needs none.
+func landingPoint(r *Rule) Rule {
+	lp := NewRule()
+	lp.SecMark_ = strconv.Itoa(r.ID_)
+	lp.Phase_ = removedRulePhase
+	lp.File_ = r.File_
+	lp.Line_ = r.Line_
+	return *lp
+}
+
+// Count returns the count of rules. The landing points left by removed rules are not rules.
 func (rg *RuleGroup) Count() int {
-	return len(rg.rules)
+	count := 0
+	for i := range rg.rules {
+		if rg.rules[i].Phase_ != removedRulePhase {
+			count++
+		}
+	}
+	return count
 }
 
 // Eval rules for the specified phase, between 1 and 5

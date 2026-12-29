@@ -17,8 +17,10 @@ import (
 
 // Description:
 // Performs case-insensitive pattern matching like @pm but loads keywords from file(s).
-// Each line in the file represents one keyword. Lines starting with # are treated as comments
-// and empty lines are ignored. Uses the Aho-Corasick algorithm for efficient matching.
+// Each line in the file represents one keyword. Like @pm, a line may use the |hex| notation,
+// e.g. "|3c|script"; a malformed hex part leaves the line as written. Each line is decoded
+// first, then trimmed; a line that is then empty is ignored, and one that then starts with #
+// is a comment, so "|23|include" adds no phrase. Uses the Aho-Corasick algorithm for efficient matching.
 // Also available as @pmf (shorthand alias).
 //
 // Arguments:
@@ -47,7 +49,9 @@ func newPMFromFile(options plugintypes.OperatorOptions) (plugintypes.Operator, e
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(nil, len(data)+1)
 	for sc.Scan() {
-		l := sc.Text()
+		// Decode first, then trim and skip comments, as ModSecurity v2 does:
+		// a line that decodes to white space alone adds no phrase.
+		l := decodeHexPhrase(sc.Text())
 		l = utils.TrimASCIISpace(l)
 		if len(l) == 0 {
 			continue

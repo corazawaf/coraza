@@ -112,7 +112,8 @@ type WAF struct {
 	UploadKeepFiles types.UploadKeepFilesStatus
 	// UploadFileMode instructs the waf to set the file mode for uploaded files
 	UploadFileMode fs.FileMode
-	// UploadFileLimit is the maximum size of the uploaded file to be stored
+	// UploadFileLimit is the maximum number (a count, not a size) of file parts of
+	// a multipart request body that are stored; zero means no limit
 	UploadFileLimit int
 	// UploadDir is the directory where the uploaded files will be stored
 	UploadDir string
@@ -296,6 +297,7 @@ func (w *WAF) newTransaction(opts Options) *Transaction {
 	tx.variables.multipartDataAfter.Set("0")
 	tx.variables.multipartDuplicatePartHeader.Set("0")
 	tx.variables.multipartInvalidQuoting.Set("0")
+	tx.variables.multipartFileLimitExceeded.Set("0")
 	tx.variables.outboundDataError.Set("0")
 	tx.variables.reqbodyError.Set("0")
 	tx.variables.reqbodyProcessorError.Set("0")
@@ -382,6 +384,7 @@ func NewWAF() *WAF {
 		AuditLogFormat:     "Native",
 		Logger:             logger,
 		ArgumentLimit:      1000,
+		UploadFileLimit:    100,
 		RxPreFilterEnabled: defaultRxPreFilterEnabled,
 	}
 

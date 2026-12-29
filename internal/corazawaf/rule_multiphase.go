@@ -83,6 +83,8 @@ func minPhase(v variables.RuleVariable) types.RulePhase {
 		return types.PhaseRequestBody
 	case variables.MultipartInvalidQuoting:
 		return types.PhaseRequestBody
+	case variables.MultipartFileLimitExceeded:
+		return types.PhaseRequestBody
 	case variables.OutboundDataError:
 		return types.PhaseResponseBody
 	case variables.QueryString:

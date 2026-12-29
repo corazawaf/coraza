@@ -44,7 +44,7 @@ func doJsDecode(input string, pos int) (string, bool) {
 
 			case extLen > 0:
 				/* \u{H...H} - ES2015+ extended Unicode code point escape
-				 * (1-6 hex digits). Handled the same way as \uHHHH below:
+				 * (1-6 digits after leading zeros). Handled like \uHHHH below:
 				 * lower byte of the value, with the same full-width-ASCII
 				 * fold -- checked against the fully resolved value, not a
 				 * fixed digit count, so a leading-zero encoding (e.g.
@@ -126,8 +126,6 @@ func doJsDecode(input string, pos int) (string, bool) {
 				/* \C */
 				cc := input[i+1]
 				switch input[i+1] {
-				case 'a':
-					cc = '\a'
 				case 'b':
 					cc = '\b'
 				case 'f':
@@ -140,8 +138,10 @@ func doJsDecode(input string, pos int) (string, bool) {
 					cc = '\t'
 				case 'v':
 					cc = '\v'
-					/* The remaining (\?,\\,\',\") are just a removal
-					 * of the escape char which is default.
+					/* Any other character (including \a, \?, \\, \' and
+					 * \") stands for itself: only the backslash is removed,
+					 * which is the default. JavaScript has no \a escape, so
+					 * \a is the letter a; ModSecurity maps it to BEL (0x07).
 					 */
 				}
 
@@ -172,16 +172,25 @@ func isodigit(x byte) bool {
 	return (x >= '0') && (x <= '7')
 }
 
-// jsExtendedUnicodeEscapeLen returns the number of hex digits (1-6) in a
-// \u{H...H} escape whose first hex digit is at pos, or 0 if the escape is
-// malformed (no digits, more than 6 digits, or missing the closing '}').
+// jsExtendedUnicodeEscapeLen returns the number of hex digits in a \u{H...H}
+// escape whose first hex digit is at pos, or 0 if the escape is malformed (no
+// digits, more than 6 digits after the leading zeros, or no closing '}').
+// ECMA-262 bounds the value of the escape, not its digit count, so leading
+// zeros are allowed in any number.
 func jsExtendedUnicodeEscapeLen(input string, pos int) int {
 	inputLen := len(input)
 	j := 0
-	for (j < 6) && (pos+j < inputLen) && utils.ValidHex(input[pos+j]) {
+	for (pos+j < inputLen) && utils.ValidHex(input[pos+j]) {
 		j++
 	}
 	if (j == 0) || (pos+j >= inputLen) || (input[pos+j] != '}') {
+		return 0
+	}
+	significant := j
+	for k := 0; k < j && input[pos+k] == '0'; k++ {
+		significant--
+	}
+	if significant > 6 {
 		return 0
 	}
 	return j

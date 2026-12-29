@@ -32,6 +32,9 @@ func TestMultipartLooseParamSpacing(t *testing.T) {
 		{"space before semicolon", `name="c" ; filename="a.txt"`, true},
 		{"separators inside quoted value", `name="c"; filename=" a;b = c.txt "`, false},
 		{"field with trailing semicolon", `name="c";`, false},
+		{"space after equals of a field name", `name= "c"`, true},
+		{"tab after equals of an unquoted field name", "name=\tc", true},
+		{"non-breaking space after equals of a field name", "name=\u00a0\"c\"", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

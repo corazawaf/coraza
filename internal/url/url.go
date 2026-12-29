@@ -95,14 +95,30 @@ func doParseQuery(query string, separator byte, urlUnescape bool, limit int) (m 
 	return m, false
 }
 
+// PercentDecode replaces every '%' followed by two hexadecimal digits with the byte
+// they encode (RFC 3986, section 2.1), in one pass. Everything else is kept as is:
+// '+', a '%' not followed by two hexadecimal digits and "%u" sequences. This is the
+// decoding of the URI variables (REQUEST_URI, REQUEST_FILENAME); it is not form
+// decoding, where '+' is a space.
+func PercentDecode(input string) string {
+	if strings.IndexByte(input, '%') == -1 {
+		return input
+	}
+	return unescape(input, false)
+}
+
 // queryUnescape is a non-strict version of net/url.QueryUnescape.
 func queryUnescape(input string) string {
+	return unescape(input, true)
+}
+
+func unescape(input string, plusIsSpace bool) string {
 	ilen := len(input)
 	res := strings.Builder{}
 	res.Grow(ilen)
 	for i := 0; i < ilen; i++ {
 		ci := input[i]
-		if ci == '+' {
+		if plusIsSpace && ci == '+' {
 			res.WriteByte(' ')
 			continue
 		}
@@ -160,4 +176,85 @@ func PHPName(name string) string {
 		return phpNameReplacer.Replace(name)
 	}
 	return phpNameReplacer.Replace(name[:index]) + name[index:]
+}
+
+// StripRawFragment drops a raw "#" and what follows it from the path of a request
+// target, keeping the whole query, and reports whether it found one. A "#" in the
+// query is left alone.
+func StripRawFragment(uri string) (string, bool) {
+	in := strings.IndexByte(uri, '#')
+	if in == -1 {
+		return uri, false
+	}
+	posRawQuery := strings.IndexByte(uri, '?')
+	switch {
+	case posRawQuery == -1:
+		return uri[:in], true
+	case in < posRawQuery:
+		return uri[:in] + uri[posRawQuery:], true
+	}
+	return uri, true
+}
+
+// OriginFormTarget returns a target that starts with a URI scheme without the scheme
+// and authority: "scheme://authority/path?query" and "scheme:/path?query" give
+// "/path?query", "scheme:" and "scheme:?query" give "/" and "/?query", and a
+// "scheme:rest" gives "rest", the path url.ParseRequestURI holds in Opaque. Any other
+// target (origin form, "*") is returned unchanged. The authority ends at "/" or "?"
+// (RFC 3986). It works on the text, so a target that url.ParseRequestURI rejects is
+// cut the same way.
+func OriginFormTarget(uri string) string {
+	scheme, rest, ok := strings.Cut(uri, ":")
+	if !ok || !isURIScheme(scheme) {
+		return uri
+	}
+	authority, ok := strings.CutPrefix(rest, "//")
+	if !ok {
+		// No authority: the path and query follow the scheme ("http:/admin"), and
+		// servers such as Go's net/http route the request by that path.
+		if rest == "" || rest[0] == '?' {
+			return "/" + rest
+		}
+		return rest
+	}
+	i := strings.IndexAny(authority, "/?")
+	if i < 0 {
+		return "/"
+	}
+	if authority[i] == '?' {
+		// No path before the query: origin form has at least "/" (RFC 9112, 3.2.1).
+		return "/" + authority[i:]
+	}
+	return authority[i:]
+}
+
+// ConnectTarget returns the target of a CONNECT request as Go's net/http reads it, and
+// whether it is a bare authority ("host:port"), which has no path or query and is
+// returned unchanged. A target that starts with "/" is returned unchanged; any other
+// target is read as "http://" + target, and the request is routed by its path.
+func ConnectTarget(uri string) (string, bool) {
+	switch {
+	case strings.HasPrefix(uri, "/"):
+		return uri, false
+	case strings.ContainsAny(uri, "/?"):
+		return "http://" + uri, false
+	}
+	return uri, true
+}
+
+// isURIScheme reports whether s is a URI scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func isURIScheme(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return true
 }

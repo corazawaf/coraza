@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
@@ -25,6 +26,9 @@ const syslogWriteTimeout = 1 * time.Second
 
 // syslogMinSplitSize is the smallest piece an oversized record is cut into.
 const syslogMinSplitSize = 1024
+
+// syslogPieceIDBytes bounds the transaction id at the start of each piece.
+const syslogPieceIDBytes = 128
 
 var errSyslogTimeout = errors.New("syslog write timed out")
 
@@ -138,7 +142,7 @@ func (s *syslogWriter) send(txID, payload string, write func(string) error, time
 		for sent < total {
 			start := sent * size
 			end := min(start+size, len(payload))
-			piece := fmt.Sprintf("[coraza audit log tx_id=%q part %d/%d] %s", txID, sent+1, total, payload[start:end])
+			piece := fmt.Sprintf("[coraza audit log tx_id=%q part %d/%d] %s", pieceID(txID), sent+1, total, payload[start:end])
 			perr := s.boundedWrite(write, piece, timeout)
 			if perr != nil {
 				if errors.Is(perr, syscall.EMSGSIZE) && sent == 0 {
@@ -153,6 +157,22 @@ func (s *syslogWriter) send(txID, payload string, write func(string) error, time
 		}
 	}
 	return err
+}
+
+// pieceID returns the transaction id as the prefix of a piece names it. The
+// client may choose the id: written whole, a long one makes every piece too
+// large for the transport, however small the piece, and the record is lost.
+// A long id is cut on a UTF-8 boundary and followed by a hash of the whole id;
+// the record itself still carries the id in full.
+func pieceID(id string) string {
+	if len(id) <= syslogPieceIDBytes {
+		return id
+	}
+	n := syslogPieceIDBytes - 1 - fileNameHashLen
+	for n > 0 && !utf8.RuneStart(id[n]) {
+		n--
+	}
+	return id[:n] + "-" + idHash(id)
 }
 
 // boundedWrite writes msg through write, waiting for the slot and the result

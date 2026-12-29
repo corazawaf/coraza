@@ -6,6 +6,9 @@
 package auditlog
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,12 +16,122 @@ import (
 	"log"
 	"os"
 	"path"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 )
+
+const (
+	// maxFileNameBytes is the longest file name, in bytes, that common
+	// filesystems accept (NAME_MAX on ext4, XFS and others). A name up to this
+	// length is tried as it is, so the names in use so far do not change.
+	maxFileNameBytes = 255
+	// shortFileNameBytes is the length of a shortened file name. It leaves room
+	// below maxFileNameBytes for the suffix that tells two records apart, and for
+	// tools that append one of their own (e.g. ".gz").
+	shortFileNameBytes = 200
+	// fileNameHashLen is the number of hex characters of the id's SHA-256 kept
+	// in a shortened file name (128 bits).
+	fileNameHashLen = 32
+	// sameNameAttempts is how many random suffixes are tried for a record whose
+	// file name is taken.
+	sameNameAttempts = 3
+)
+
+// The forms of an audit file name, in the order they are tried.
+const (
+	// nameWithID is prefix+id, the name used whenever the filesystem takes it.
+	nameWithID = iota
+	// nameWithShortID keeps the start of the id, cut on a UTF-8 boundary, and
+	// adds a hash of the whole id. It is for an id too long for a file name.
+	nameWithShortID
+	// nameWithHash has only the hash of the id. It is for a filesystem that
+	// refuses the other two: a lower name limit, or bytes it does not accept.
+	nameWithHash
+	nameForms
+)
+
+// auditFileName returns the file name of the given form for the record of id,
+// or "" when that form does not apply to it.
+func auditFileName(prefix, id string, form int) string {
+	switch form {
+	case nameWithID:
+		if len(prefix)+len(id) > maxFileNameBytes || !idInFileName(id) {
+			return ""
+		}
+		return prefix + id
+	case nameWithShortID:
+		if !idInFileName(id) {
+			return ""
+		}
+		if len(prefix)+len(id) <= shortFileNameBytes {
+			// Nothing to shorten.
+			return ""
+		}
+		n := max(shortFileNameBytes-len(prefix)-1-fileNameHashLen, 0)
+		for n > 0 && !utf8.RuneStart(id[n]) {
+			n--
+		}
+		return prefix + id[:n] + "-" + idHash(id)
+	default:
+		return prefix + idHash(id)
+	}
+}
+
+// idInFileName reports whether id may be part of a file name. On Windows a ':'
+// in a name addresses an alternate data stream of the file named before it:
+// the write succeeds, but the record is not a file of the storage directory.
+// Any other name Windows refuses fails to open, and the next form is tried.
+func idInFileName(id string) bool {
+	return runtime.GOOS != "windows" || !strings.Contains(id, ":")
+}
+
+// idHash returns the part of a file name that stands for the whole id.
+func idHash(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:])[:fileNameHashLen]
+}
+
+// createAuditFile creates the file for the record of id in dir. An id, which the
+// client may choose, must not make the record unwritable or replace another one:
+// when the filesystem refuses a name the next form is tried, and a file is never
+// reused (see createNew).
+func (cl concurrentWriter) createAuditFile(dir, prefix, id string) (*os.File, error) {
+	var (
+		f   *os.File
+		err error
+	)
+	for form := range nameForms {
+		name := auditFileName(prefix, id, form)
+		if name == "" {
+			continue
+		}
+		if f, err = cl.createNew(path.Join(dir, name)); err == nil {
+			return f, nil
+		}
+	}
+	return nil, err
+}
+
+// createNew creates the file name, which must not exist. A name that is taken
+// belongs to another record: one with the same id in the same second, or with
+// an id that is the shortened name of this one. The record then gets a random
+// suffix instead of replacing the other.
+func (cl concurrentWriter) createNew(name string) (*os.File, error) {
+	const flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	f, err := os.OpenFile(name, flags, cl.logFileMode)
+	for range sameNameAttempts {
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
+		f, err = os.OpenFile(name+"-"+rand.Text(), flags, cl.logFileMode)
+	}
+	return f, err
+}
 
 // indexEscaper keeps each index entry on one line and its quoted field intact.
 var indexEscaper = strings.NewReplacer(`\`, `\\`, "\r", `\r`, "\n", `\n`, `"`, `\"`)
@@ -78,15 +191,22 @@ func (cl concurrentWriter) Write(al plugintypes.AuditLog) error {
 	if strings.ContainsFunc(id, func(r rune) bool { return r == '/' || r == '\\' || r < 0x20 || r == 0x7f }) {
 		return errors.New("transaction id cannot be used in an audit log file name")
 	}
-	filename := ymdhm + t.Format("05") + "-" + id
 
 	logdir := path.Join(cl.logDir, ymd, ymdhm)
 	if err := os.MkdirAll(logdir, cl.logDirMode); err != nil {
 		return err
 	}
 
-	filepath := path.Join(logdir, filename)
-	if err = os.WriteFile(filepath, formattedAL, cl.logFileMode); err != nil {
+	f, err := cl.createAuditFile(logdir, ymdhm+t.Format("05")+"-", id)
+	if err != nil {
+		return err
+	}
+	filepath := f.Name()
+	_, err = f.Write(formattedAL)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
 

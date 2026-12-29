@@ -11,6 +11,8 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -337,6 +339,8 @@ func (tx *Transaction) Collection(idx variables.RuleVariable) collection.Collect
 		return tx.variables.multipartDuplicatePartHeader
 	case variables.MultipartInvalidQuoting:
 		return tx.variables.multipartInvalidQuoting
+	case variables.MultipartFileLimitExceeded:
+		return tx.variables.multipartFileLimitExceeded
 	case variables.Time:
 		return tx.variables.time
 	case variables.TimeDay:
@@ -411,23 +415,23 @@ func (tx *Transaction) RequestBodyReader() (io.Reader, error) {
 	return tx.requestBodyBuffer.Reader()
 }
 
-// setFullRequest builds FULL_REQUEST once, from the request body phase on:
-// the request line and "\n", header lines "name: value\n" with names as
-// received, then "\n\n", then the buffered body.
+// setFullRequest builds FULL_REQUEST once, from the request body phase on,
+// in the ModSecurity v2 layout: the request line and "\n\n", header lines
+// "name: value\n" with names as received, then "\n", then the buffered body.
 func (tx *Transaction) setFullRequest() {
 	if tx.lastPhase < types.PhaseRequestBody || tx.variables.fullRequest.Get() != "" {
 		return
 	}
 	var sb strings.Builder
 	sb.WriteString(tx.variables.requestLine.Get())
-	sb.WriteByte('\n')
+	sb.WriteString("\n\n")
 	for _, h := range tx.variables.requestHeaders.FindAll() {
 		sb.WriteString(h.Key())
 		sb.WriteString(": ")
 		sb.WriteString(h.Value())
 		sb.WriteByte('\n')
 	}
-	sb.WriteString("\n\n")
+	sb.WriteByte('\n')
 	if tx.RequestBodyAccess {
 		if reader, err := tx.requestBodyBuffer.Reader(); err == nil {
 			_, _ = io.Copy(&sb, reader)
@@ -973,42 +977,6 @@ func (tx *Transaction) AddResponseArgument(key string, value string) {
 	tx.variables.responseArgs.Add(key, value)
 }
 
-// originFormTarget returns an absolute-form target ("scheme://authority/path?query")
-// in origin form ("/path?query"), and any other target unchanged. It works on the
-// text, so a target that url.ParseRequestURI rejects is cut the same way.
-func originFormTarget(uri string) string {
-	scheme, rest, ok := strings.Cut(uri, "://")
-	if !ok || !isURIScheme(scheme) {
-		return uri
-	}
-	i := strings.IndexAny(rest, "/?")
-	if i < 0 {
-		return "/"
-	}
-	if rest[i] != '/' {
-		// No path before the query: origin form has at least "/" (RFC 9112, 3.2.1).
-		return "/" + rest[i:]
-	}
-	return rest[i:]
-}
-
-// isURIScheme reports whether s is a URI scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
-func isURIScheme(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
-		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // ProcessURI Performs the analysis on the URI and all the query string variables.
 // This method should be called at very beginning of a request process, it is
 // expected to be executed prior to the virtual host resolution, when the
@@ -1030,18 +998,38 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 
 	// A raw "#" is not valid in a request-target and servers read it differently.
 	// Drop it from the path only, keep the whole query, and flag the URI.
-	if in := strings.Index(uri, "#"); in != -1 {
+	if stripped, found := urlutil.StripRawFragment(uri); found {
 		tx.variables.uriParseError.Set("1")
-		if posRawQuery := strings.Index(uri, "?"); posRawQuery == -1 {
-			uri = uri[:in]
-		} else if in < posRawQuery {
-			uri = uri[:in] + uri[posRawQuery:]
-		}
+		uri = stripped
 	}
+	// REQUEST_URI is the path and query, percent-decoded once like REQUEST_FILENAME
+	// (see ADR-0075). Scheme and host are removed from the target as sent, before
+	// decoding, so an encoded "//" is never read as the start of a host. The target
+	// as sent stays in REQUEST_URI_RAW and REQUEST_LINE.
+	authorityForm := false
+	if method == "CONNECT" {
+		// Read as Go's net/http reads it; a bare "host:port" has no path and stays as sent.
+		uri, authorityForm = urlutil.ConnectTarget(uri)
+	}
+	target := uri
+	if !authorityForm {
+		target = urlutil.OriginFormTarget(uri)
+	}
+	tx.variables.requestURI.Set(urlutil.PercentDecode(target))
 	path := ""
-	parsedURL, err := url.ParseRequestURI(uri)
 	query := ""
-	if err != nil {
+	var parsedURL *url.URL
+	if !authorityForm {
+		parsedURL, err = url.ParseRequestURI(uri)
+	}
+	switch {
+	case authorityForm:
+		// "host:port" has no path or query; flag it when Go's net/http would reject it
+		// or it names no host ("", ":", "@").
+		if u, err := url.ParseRequestURI("http://" + uri); err != nil || u.Hostname() == "" {
+			tx.variables.uriParseError.Set("1")
+		}
+	case err != nil:
 		// url.ParseRequestURI rejects raw control bytes (NUL, bare CR/LF, tab, etc.)
 		// that some non-net/http integrations (coraza-spoa, coraza-proxy-wasm) forward
 		// as-is. Falling back to a plain split on "?" still recovers QUERY_STRING and
@@ -1049,33 +1037,24 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 		// GHSA-x26q-wvhg-fh4m. REQUEST_URI_RAW (set above, before the parse) always
 		// has the untouched URI regardless of this fallback.
 		tx.variables.uriParseError.Set("1")
-		// As below, an absolute-form target loses its scheme and host here.
-		target := originFormTarget(uri)
-		tx.variables.requestURI.Set(target)
-		if before, after, ok := strings.Cut(target, "?"); ok {
-			path = before
+		// The split on "?" is done on the target as sent, before decoding.
+		before, after, ok := strings.Cut(target, "?")
+		path = urlutil.PercentDecode(before)
+		if ok {
 			query = after
 			tx.ExtractGetArguments(query)
-		} else {
-			path = target
 		}
-	} else {
+	default:
 		tx.ExtractGetArguments(parsedURL.RawQuery)
-		// REQUEST_URI is the path and query as received; an absolute-form target keeps
-		// its scheme and host only in REQUEST_URI_RAW and REQUEST_LINE. The text is not
-		// re-encoded: String() would escape the path when one byte needs it.
-		tx.variables.requestURI.Set(originFormTarget(uri))
+		// Go decodes the path the same way: %XX only, '+' kept.
 		path = parsedURL.Path
 		query = parsedURL.RawQuery
 		switch {
-		case parsedURL.Opaque != "" && method != "CONNECT":
+		case parsedURL.Opaque != "":
 			// "scheme:rest" parses without error but leaves Path empty. Flag it and
-			// expose the decoded rest; CONNECT (host:port) has no path.
+			// expose the decoded rest.
 			tx.variables.uriParseError.Set("1")
-			path = parsedURL.Opaque
-			if unescaped, err := url.PathUnescape(path); err == nil {
-				path = unescaped
-			}
+			path = urlutil.PercentDecode(parsedURL.Opaque)
 		case parsedURL.Opaque == "" && path == "":
 			// An empty path in absolute form means "/" (RFC 9110, section 4.2.3).
 			path = "/"
@@ -1097,11 +1076,57 @@ func (tx *Transaction) ProcessURI(uri string, method string, httpVersion string)
 //
 // The API consumer is in charge of retrieving the value (e.g. from the host header).
 // It is expected to be executed before calling ProcessRequestHeaders.
+// SERVER_NAME holds the value normalised by normalizeServerName.
 func (tx *Transaction) SetServerName(serverName string) {
 	if tx.lastPhase >= types.PhaseRequestHeaders {
 		tx.debugLogger.Warn().Msg("SetServerName has been called after ProcessRequestHeaders")
 	}
-	tx.variables.serverName.Set(serverName)
+	tx.variables.serverName.Set(normalizeServerName(serverName))
+}
+
+// normalizeServerName reduces a host value, such as a Host header, to the host
+// name SERVER_NAME holds (seclang-spec S006 decision 3): ASCII lower case,
+// without port or one trailing dot. An IPv6 literal keeps its brackets and loses
+// only a port after ']': "[::1]:8080" gives "[::1]". An IPv4 address in brackets
+// with a port loses both: "[192.0.2.1]:80" gives "192.0.2.1".
+//
+// The port is removed with net.SplitHostPort, as net/http's ServeMux does when
+// it routes by host: "[admin.example.com]:80" is routed to admin.example.com,
+// so that is its SERVER_NAME. A value net.SplitHostPort cannot split ("::1",
+// "a:b:c", "[admin.example.com]") is routed as that literal text, so it keeps
+// everything but the trailing dot and never turns into another host's name.
+//
+// The trailing dot is dropped because "admin.example.com." is the absolute form
+// of the same host name (RFC 1034 section 3.1). Only ASCII letters are lowered,
+// as host names are ASCII (RFC 1123, IDNA A-labels) and Unicode case mapping
+// would turn other names into ASCII ones ("\u212a" lowers to "k").
+// Normalising an already normal value returns it unchanged.
+func normalizeServerName(host string) string {
+	if strings.IndexByte(host, ':') >= 0 {
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			if host[0] == '[' {
+				// Only an IPv6 address is written in brackets (RFC 3986 IP-literal);
+				// ServeMux routes "[192.0.2.1]:80" to 192.0.2.1.
+				if a, err := netip.ParseAddr(h); err == nil && a.Is6() {
+					h = "[" + h + "]"
+				}
+			}
+			host = h
+		}
+	}
+	host = strings.TrimSuffix(host, ".")
+	for i := 0; i < len(host); i++ {
+		if c := host[i]; 'A' <= c && c <= 'Z' {
+			b := []byte(host)
+			for j := i; j < len(b); j++ {
+				if 'A' <= b[j] && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return host
 }
 
 // ProcessRequestHeaders performs the analysis on the request headers.
@@ -1350,9 +1375,9 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		return nil, nil
 	}
 
-	// The request line and "\n", header lines ("name: value\n"), the blank
-	// separator and the buffered body, as setFullRequest builds them.
-	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n")+len("\n\n")) + tx.requestBodyBuffer.length
+	// The request line and "\n\n", header lines ("name: value\n"), the "\n"
+	// before the body and the buffered body, as setFullRequest builds them.
+	fullRequestLength := int64(len(tx.variables.requestLine.Get())+len("\n\n")+len("\n")) + tx.requestBodyBuffer.length
 	for _, h := range tx.variables.requestHeaders.FindAll() {
 		fullRequestLength += int64(len(h.Key()) + len(": ") + len(h.Value()) + len("\n"))
 	}
@@ -1418,6 +1443,7 @@ func (tx *Transaction) ProcessRequestBody() (*types.Interruption, error) {
 		StoragePath:               tx.WAF.UploadDir,
 		RequestBodyRecursionLimit: tx.WAF.RequestBodyJsonDepthLimit,
 		ArgumentLimit:             tx.WAF.ArgumentLimit,
+		UploadFileLimit:           tx.WAF.UploadFileLimit,
 	})
 	if tx.variables.argumentsLimitReached.Get() == "1" {
 		// A dropped body argument is also a request body error.
@@ -1746,7 +1772,31 @@ func (tx *Transaction) ProcessLogging() {
 		tx.debugLogger.Error().
 			Err(err).
 			Msg("Failed to write audit log")
+		tx.reportAuditLogFailure(err)
 	}
+}
+
+// reportAuditLogFailure tells the error callback that the audit record of this
+// transaction was not written. The debug logger discards everything unless one
+// is configured, and a transaction missing from the audit log must not go
+// unnoticed. The entry is not a rule match: its rule has no id, and it is not
+// added to the matched rules of the transaction (see ADR-0083).
+func (tx *Transaction) reportAuditLogFailure(err error) {
+	if tx.WAF.ErrorLogCb == nil {
+		return
+	}
+	msg := "Failed to write audit log: " + err.Error()
+	tx.WAF.ErrorLogCb(&corazarules.MatchedRule{
+		Message_:         msg,
+		URI_:             tx.variables.requestURI.Get(),
+		TransactionID_:   tx.id,
+		ServerIPAddress_: tx.variables.serverAddr.Get(),
+		ClientIPAddress_: tx.variables.remoteAddr.Get(),
+		Rule_:            &corazarules.RuleMetadata{Severity_: types.RuleSeverityError},
+		Log_:             true,
+		MatchedDatas_:    []types.MatchData{&corazarules.MatchData{Message_: msg}},
+		Context_:         tx.context,
+	})
 }
 
 // IsRuleEngineOff will return true if RuleEngine is set to Off
@@ -1843,7 +1893,7 @@ func (tx *Transaction) AuditLog() *auditlog.Log {
 		ServerID_:      tx.variables.serverName.Get(), // TODO check
 		Request_: &auditlog.TransactionRequest{
 			Method_:      tx.variables.requestMethod.Get(),
-			URI_:         tx.variables.requestURI.Get(),
+			URI_:         tx.variables.requestURIRaw.Get(),
 			Protocol_:    tx.variables.requestProtocol.Get(),
 			HTTPVersion_: tx.variables.requestProtocol.Get(),
 			// Body arguments are only recorded together with the body (parts C or I).
@@ -1989,24 +2039,25 @@ const (
 // for use in audit log parts (Part J).
 func (tx *Transaction) auditLogCollectFiles() []plugintypes.AuditLogTransactionRequestFiles {
 	var files []plugintypes.AuditLogTransactionRequestFiles
-	names := tx.variables.files.Get("")
+	entries := tx.variables.files.FindAll()
 	// Each name is cut so that all names together stay near maxAuditLogFileNamesLength.
 	limit := maxAuditLogFileNameLength
-	if n := len(names); n > 0 {
+	if n := len(entries); n > 0 {
 		limit = max(minAuditLogFileNameLength, min(limit, maxAuditLogFileNamesLength/n))
 	}
-	// seen counts earlier uses of a filename: the n-th use takes the n-th size.
-	seen := map[string]int{}
-	for _, file := range names {
+	// The multipart processor adds to FILES and FILES_SIZES in step, under the
+	// same field name, so the i-th file takes the i-th size.
+	sizes := tx.variables.filesSizes.FindAll()
+	for i, entry := range entries {
+		file := entry.Value()
 		var size int64
-		n := seen[strings.ToLower(file)]
-		seen[strings.ToLower(file)]++
-		if fs := tx.variables.filesSizes.Get(file); n < len(fs) {
-			parsed, err := strconv.ParseInt(fs[n], 10, 64)
+		if i < len(sizes) {
+			raw := sizes[i].Value()
+			parsed, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil {
 				tx.DebugLogger().Debug().
 					Str("file", file).
-					Str("raw_size", fs[n]).
+					Str("raw_size", raw).
 					Err(err).
 					Msg("Failed to parse file size for audit log")
 			} else {
@@ -2053,8 +2104,9 @@ func (tx *Transaction) Close() error {
 			// TODO(jcchavezs): filesTmpNames should probably be a new kind of collection that
 			// is aware of the files and then attempt to delete them when the collection
 			// is resetted or an item is removed.
-			for _, file := range tx.variables.filesTmpNames.Get("") {
-				if err := os.Remove(file); err != nil {
+			// FILES_TMPNAMES is keyed by form field name: remove every value.
+			for _, md := range tx.variables.filesTmpNames.FindAll() {
+				if err := os.Remove(md.Value()); err != nil {
 					errs = append(errs, fmt.Errorf("removing temporary file: %v", err))
 				}
 			}
@@ -2239,6 +2291,7 @@ type TransactionVariables struct {
 	multipartStrictError         *collections.Single
 	multipartDuplicatePartHeader *collections.Single
 	multipartInvalidQuoting      *collections.Single
+	multipartFileLimitExceeded   *collections.Single
 	outboundDataError            *collections.Single
 	queryString                  *collections.Single
 	remoteAddr                   *collections.Single
@@ -2383,6 +2436,7 @@ func NewTransactionVariables() *TransactionVariables {
 	v.multipartStrictError = collections.NewSingle(variables.MultipartStrictError)
 	v.multipartDuplicatePartHeader = collections.NewSingle(variables.MultipartDuplicatePartHeader)
 	v.multipartInvalidQuoting = collections.NewSingle(variables.MultipartInvalidQuoting)
+	v.multipartFileLimitExceeded = collections.NewSingle(variables.MultipartFileLimitExceeded)
 	v.time = collections.NewSingle(variables.Time)
 	v.timeDay = collections.NewSingle(variables.TimeDay)
 	v.timeEpoch = collections.NewSingle(variables.TimeEpoch)
@@ -2754,6 +2808,10 @@ func (v *TransactionVariables) MultipartInvalidQuoting() collection.Single {
 	return v.multipartInvalidQuoting
 }
 
+func (v *TransactionVariables) MultipartFileLimitExceeded() collection.Single {
+	return v.multipartFileLimitExceeded
+}
+
 // All iterates over the variables. We return both variable and its collection, i.e. key/value, to follow
 // general range iteration in Go which always has a key and value (key is int index for slices). Notably,
 // this is consistent with discussions for custom iterable types in a future language version
@@ -2853,6 +2911,9 @@ func (v *TransactionVariables) All(f func(v variables.RuleVariable, col collecti
 		return
 	}
 	if !f(variables.MultipartInvalidQuoting, v.multipartInvalidQuoting) {
+		return
+	}
+	if !f(variables.MultipartFileLimitExceeded, v.multipartFileLimitExceeded) {
 		return
 	}
 	if !f(variables.MultipartStrictError, v.multipartStrictError) {

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	"github.com/corazawaf/coraza/v3/internal/collections"
 )
 
 type xmlBodyProcessor struct {
@@ -25,7 +26,7 @@ var errNotXMLDocument = errors.New("body is not an XML document")
 func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.TransactionVariables, options plugintypes.BodyProcessorOptions) error {
 	// Only a body cut by SecRequestBodyLimit under ProcessPartial
 	// (INBOUND_DATA_ERROR=1) may end before the document does.
-	values, contents, err := readXMLCut(reader, options.RequestBodyRecursionLimit, v.InboundDataError().Get() == "1")
+	values, contents, truncated, err := readXMLCut(reader, options.RequestBodyRecursionLimit, options.ArgumentLimit, v.InboundDataError().Get() == "1")
 	if err != nil && !errors.Is(err, errNotXMLDocument) {
 		return err
 	}
@@ -33,6 +34,11 @@ func (*xmlBodyProcessor) ProcessRequest(reader io.Reader, v plugintypes.Transact
 	col := v.RequestXML()
 	col.Set("//@*", values)
 	col.Set("/*", contents)
+	if truncated {
+		// The values past the limit were dropped, as arguments of the other body
+		// processors are; the transaction turns this into REQBODY_ERROR too.
+		v.ArgumentsLimitReached().(*collections.Single).Set("1")
+	}
 	return err
 }
 
@@ -43,31 +49,46 @@ func (*xmlBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Transac
 // readXML returns the attribute values as encoding/xml reads them and, when a value holds
 // tab, CR or LF, the values as XML 1.0 3.3.3 reads them (white space becomes one space).
 func readXML(reader io.Reader) ([]string, []string, error) {
-	return readXMLCut(reader, 0, true)
+	attrs, content, _, err := readXMLCut(reader, 0, 0, true)
+	return attrs, content, err
 }
 
 // readXMLCut fails once more than maxDepth elements are open at once (a maxDepth
 // of zero or less means no limit). An early end of input is accepted only when
 // cutByLimit is set, as the decoder drops the token it was reading at that point.
-func readXMLCut(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []string, error) {
+//
+// It keeps at most limit values, attribute values and text values counted
+// together (a limit of zero or less means no limit), and reports through
+// truncated that the body holds more. The values are what every rule on the XML
+// collection reads one by one, and the body size does not bound their number: a
+// body of small elements under SecRequestBodyLimit holds millions of them. The
+// rest of the body is not read once the limit is passed, so an error after that
+// point is not reported.
+func readXMLCut(reader io.Reader, maxDepth, limit int, cutByLimit bool) (attrs, content []string, truncated bool, err error) {
 	var raw bytes.Buffer
-	attrs, content, err := decodeXML(io.TeeReader(reader, &raw), maxDepth, cutByLimit)
+	attrs, content, truncated, err = decodeXML(io.TeeReader(reader, &raw), maxDepth, limit, cutByLimit)
+	if truncated {
+		return attrs, content, true, err
+	}
 	if err == nil {
 		err = checkXMLRefs(raw.Bytes(), cutByLimit)
 	}
 	if err != nil || !slices.ContainsFunc(attrs, func(v string) bool { return strings.ContainsAny(v, "\t\r\n") }) {
-		return attrs, content, err
+		return attrs, content, false, err
 	}
-	normalized, _, err := decodeXML(&normalizeSpaceReader{r: &raw}, maxDepth, cutByLimit)
+	normalized, _, _, err := decodeXML(&normalizeSpaceReader{r: &raw}, maxDepth, 0, cutByLimit)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	for i, v := range normalized {
 		if i >= len(attrs) || v != attrs[i] {
+			if limit > 0 && len(attrs)+len(content) >= limit {
+				return attrs, content, true, nil
+			}
 			attrs = append(attrs, v)
 		}
 	}
-	return attrs, content, nil
+	return attrs, content, false, nil
 }
 
 // normalizeSpaceReader turns each tab, CR, LF and CRLF into one space.
@@ -98,10 +119,209 @@ func (n *normalizeSpaceReader) Read(p []byte) (int, error) {
 	}
 }
 
-func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []string, error) {
+// startTagGuard hands the decoder its input one byte at a time and ends the
+// input inside a start tag that holds more attributes than the caller can still
+// keep. The decoder builds the whole attribute list of a tag before it returns
+// the tag, so a limit applied to the returned list comes too late: one tag of
+// millions of attributes is allocated in full first (12.5 MiB of " a" peaked
+// above 1 GiB of heap).
+//
+// It follows the decoder's own reading of a start tag in non-strict mode
+// (attributes without a value, values without quotes), and only inside a token
+// that the decoder is about to read as a start tag, so text, comments, CDATA
+// sections, processing instructions and directives are never counted.
+type startTagGuard struct {
+	r        io.Reader
+	buf      [4096]byte
+	pos, end int   // unread bytes are buf[pos:end]
+	err      error // what r returned with the last bytes read
+	read     int64 // bytes handed to the decoder
+	last     byte  // the last of them
+	state    int
+	quote    byte
+	attrs    int  // attributes begun in the current start tag
+	room     int  // values the caller can still keep
+	cut      bool // the input was ended inside a start tag
+}
+
+const (
+	tagNone      = iota // not in a start tag
+	tagFirst            // the next byte is the first of a token
+	tagSecond           // after '<'
+	tagName             // in the element name
+	tagBetween          // where an attribute, '/' or '>' may follow
+	tagAttrName         // in an attribute name
+	tagAfterName        // after an attribute name: '=' or the next attribute
+	tagAfterEq          // after '=': a quoted or an unquoted value
+	tagQuoted           // in a quoted value
+	tagUnquoted         // in an unquoted value
+)
+
+// begin tells the guard that the decoder reads a new token from offset, and how
+// many values the caller can still keep. The decoder may already hold the first
+// byte of the token: it reads one byte ahead to find the end of text.
+func (g *startTagGuard) begin(offset int64, room int) {
+	g.room, g.attrs = room, 0
+	switch {
+	case g.read == offset:
+		g.state = tagFirst
+	case g.read == offset+1 && g.last == '<':
+		g.state = tagSecond
+	default:
+		g.state = tagNone
+	}
+}
+
+func (g *startTagGuard) ReadByte() (byte, error) {
+	if g.pos == g.end {
+		if err := g.fill(); err != nil {
+			return 0, err
+		}
+	}
+	b := g.buf[g.pos]
+	g.pos++
+	if g.state != tagNone && g.overflows(b) {
+		// b begins one attribute more than the caller needs to see that the
+		// limit is passed. The decoder is between two attributes here, so '>'
+		// in place of b closes the tag with the attributes read so far, and
+		// the input ends there.
+		g.cut = true
+		g.pos, g.end, g.err = 0, 0, io.EOF
+		b = '>'
+	}
+	g.read++
+	g.last = b
+	return b, nil
+}
+
+// fill reads the next bytes of the input into the empty buffer.
+func (g *startTagGuard) fill() error {
+	for range 100 {
+		if g.err != nil {
+			return g.err
+		}
+		g.pos = 0
+		g.end, g.err = g.r.Read(g.buf[:])
+		if g.end > 0 {
+			return nil
+		}
+	}
+	return io.ErrNoProgress
+}
+
+// Read is here for xml.NewDecoder, which takes an io.Reader and then reads
+// through ReadByte.
+func (g *startTagGuard) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	b, err := g.ReadByte()
+	if err != nil {
+		return 0, err
+	}
+	p[0] = b
+	return 1, nil
+}
+
+// overflows follows b through the start tag and reports whether b begins an
+// attribute past room+1, the first count that shows the caller the limit is passed.
+func (g *startTagGuard) overflows(b byte) bool {
+	for {
+		switch g.state {
+		case tagFirst:
+			g.state = tagNone
+			if b == '<' {
+				g.state = tagSecond
+			}
+			return false
+		case tagSecond:
+			if b == '/' || b == '?' || b == '!' {
+				g.state = tagNone
+				return false
+			}
+			g.state = tagName
+		case tagName:
+			if isXMLNameByte(b) {
+				return false
+			}
+			g.state = tagBetween
+		case tagBetween:
+			switch {
+			case b == '>':
+				g.state = tagNone
+			case isXMLNameByte(b):
+				if g.attrs > g.room {
+					return true
+				}
+				g.attrs++
+				g.state = tagAttrName
+			}
+			return false
+		case tagAttrName:
+			if isXMLNameByte(b) {
+				return false
+			}
+			g.state = tagAfterName
+		case tagAfterName:
+			if isXMLSpace(b) {
+				return false
+			}
+			if b == '=' {
+				g.state = tagAfterEq
+				return false
+			}
+			g.state = tagBetween
+		case tagAfterEq:
+			if isXMLSpace(b) {
+				return false
+			}
+			if b == '"' || b == '\'' {
+				g.quote = b
+				g.state = tagQuoted
+				return false
+			}
+			g.state = tagUnquoted
+		case tagQuoted:
+			if b == g.quote {
+				g.state = tagBetween
+			}
+			return false
+		case tagUnquoted:
+			// The bytes the decoder takes into an unquoted value.
+			if b != '.' && b < utf8.RuneSelf && isXMLNameByte(b) {
+				return false
+			}
+			g.state = tagBetween
+		default:
+			return false
+		}
+	}
+}
+
+// isXMLNameByte reports whether the decoder takes b into a name.
+func isXMLNameByte(b byte) bool {
+	return ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9') ||
+		b == '_' || b == ':' || b == '.' || b == '-' || b >= utf8.RuneSelf
+}
+
+// isXMLSpace reports whether the decoder skips b as white space inside a tag.
+func isXMLSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func decodeXML(reader io.Reader, maxDepth, limit int, cutByLimit bool) ([]string, []string, bool, error) {
 	depth := 0
 	var attrs []string
 	var content []string
+	// room reports whether one more value can be kept, and records that the
+	// body holds more values than limit when it cannot.
+	truncated := false
+	room := func() bool {
+		if limit > 0 && len(attrs)+len(content) >= limit {
+			truncated = true
+		}
+		return !truncated
+	}
 	// Text directly inside each open element, given joined too when markup cut a word.
 	type ownText struct {
 		sb      strings.Builder
@@ -111,6 +331,11 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 		hasPrev bool
 	}
 	var open []*ownText
+	var guard *startTagGuard
+	if limit > 0 {
+		guard = &startTagGuard{r: reader}
+		reader = guard
+	}
 	dec := xml.NewDecoder(reader)
 	dec.Strict = false
 	dec.AutoClose = xml.HTMLAutoClose
@@ -130,16 +355,27 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 		lead := j[:len(j)-len(strings.TrimLeftFunc(j, unicode.IsSpace))]
 		if j != "" && strings.TrimSpace(j) != "" &&
 			(tokens > 1 || strings.ContainsAny(lead, "\r\n")) &&
-			(len(content) == 0 || content[len(content)-1] != j) {
+			(len(content) == 0 || content[len(content)-1] != j) && room() {
 			content = append(content, j)
 		}
 		text.Reset()
 		tokens = 0
 	}
 	for {
+		if truncated {
+			return attrs, content, true, subsetErr
+		}
+		if guard != nil {
+			guard.begin(dec.InputOffset(), limit-len(attrs)-len(content))
+		}
 		token, err := dec.Token()
+		if token == nil && guard != nil && guard.cut {
+			// The guard ended the input: whatever the decoder makes of that
+			// end, the body holds more values than the limit.
+			return attrs, content, true, subsetErr
+		}
 		if err != nil && err != io.EOF && (!cutByLimit || !isUnexpectedEOFXMLSyntaxError(err)) {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		if token == nil {
 			break
@@ -148,7 +384,7 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 		case xml.ProcInst:
 			if tok.Target == "xml" {
 				if err := checkXMLDecl(string(tok.Inst)); err != nil {
-					return nil, nil, err
+					return nil, nil, false, err
 				}
 			}
 		case xml.StartElement:
@@ -157,16 +393,19 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 			open = append(open, &ownText{})
 			depth++
 			if maxDepth > 0 && depth > maxDepth {
-				return nil, nil, errors.New("max recursion reached while reading xml object")
+				return nil, nil, false, errors.New("max recursion reached while reading xml object")
 			}
 			for _, attr := range tok.Attr {
+				if !room() {
+					break
+				}
 				attrs = append(attrs, attr.Value)
 			}
 		case xml.EndElement:
 			flushText()
 			if n := len(open); n > 0 {
 				if o := open[n-1]; o.pieces > 1 && o.tight {
-					if s := strings.TrimSpace(o.sb.String()); content[len(content)-1] != s {
+					if s := strings.TrimSpace(o.sb.String()); content[len(content)-1] != s && room() {
 						content = append(content, s)
 					}
 				}
@@ -178,7 +417,9 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 			tokens++
 			c := strings.TrimSpace(string(tok))
 			if c != "" {
-				content = append(content, c)
+				if room() {
+					content = append(content, c)
+				}
 				if depth <= 0 && c != "\ufeff" {
 					textOutside = true
 				}
@@ -207,13 +448,13 @@ func decodeXML(reader io.Reader, maxDepth int, cutByLimit bool) ([]string, []str
 		}
 	}
 	flushText()
-	if subsetErr != nil {
-		return attrs, content, subsetErr
+	if truncated || subsetErr != nil {
+		return attrs, content, truncated, subsetErr
 	}
 	if !sawRoot || textOutside {
-		return attrs, content, errNotXMLDocument
+		return attrs, content, false, errNotXMLDocument
 	}
-	return attrs, content, nil
+	return attrs, content, false, nil
 }
 
 // checkXMLDecl refuses a declaration naming an encoding other than UTF-8,

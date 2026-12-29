@@ -31,6 +31,10 @@ type BodyProcessorOptions struct {
 	// then also sets RequestBodyError and adds "SecArgumentsLimit exceeded" to
 	// RequestBodyErrorMsg.
 	ArgumentLimit int
+	// UploadFileLimit is the maximum number of file parts of a multipart request
+	// body that are stored. Past it, file parts are still parsed and listed but
+	// not stored, and MultipartFileLimitExceeded is set. Zero means no limit.
+	UploadFileLimit int
 }
 
 // BodyProcessor interface is used to create

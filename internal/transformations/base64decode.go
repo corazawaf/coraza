@@ -5,7 +5,6 @@ package transformations
 
 import (
 	"strings"
-	"unicode"
 )
 
 var base64DecMap = []byte{
@@ -24,20 +23,25 @@ var base64DecMap = []byte{
 	49, 50, 51, 127, 127, 127, 127, 127,
 }
 
-// base64decode decodes a Base64-encoded string.
-// Padding is optional.
-// Partial decoding is returned up to the first invalid character (if any).
-// New line characters (\r and \n) are ignored.
-// Note: a custom base64 decoder is used in order to return partial decoding when an error arises. It
-// would be possible to use the standard library only relying on undocumented behaviors of the decoder.
-// For more context, see https://github.com/corazawaf/coraza/pull/940
+// base64decode decodes a Base64-encoded string over the standard alphabet
+// (RFC 4648 section 4). Padding is optional. Every byte outside the alphabet,
+// '=', whitespace and NUL included, is skipped and decoding goes on as one
+// stream, as Node's Buffer.from, Perl's decode_base64 and Python's b64decode
+// do, so a stray byte cannot hide or cut short the value a rule inspects.
+//
+// The base64url digits '-' and '_' are outside the standard alphabet and are
+// skipped too. That is the one difference from base64DecodeExt, which reads
+// them as 62 and 63.
 func base64decode(data string) (string, bool, error) {
 	res := doBase64decode(data, false)
 	return res, true, nil
 }
 
-// The 'ext' flag indicates whether the function should conduct a lenient decoding, primarily utilized in the 'base64decodeext' transformation.
-func doBase64decode(src string, ext bool) string {
+// doBase64decode decodes the whole of src and skips every byte outside the
+// alphabet. The 'url' flag also reads the base64url digits '-' and '_'
+// (RFC 4648 section 5) as 62 and 63; without it they are bytes outside the
+// alphabet.
+func doBase64decode(src string, url bool) string {
 	slen := len(src)
 	if slen == 0 {
 		return src
@@ -50,26 +54,20 @@ func doBase64decode(src string, ext bool) string {
 	for i := range slen {
 		currChar := src[i]
 
-		// Skip whitespaces and '.' if ext is set
-		if ext && (unicode.IsSpace(rune(currChar)) || currChar == '.') {
+		// A '=' is skipped wherever it is and decoding keeps going as one
+		// stream, so a '=' in front of or inside the value cannot hide what
+		// comes after it. Trailing padding is unaffected: the leftover
+		// characters are flushed after the loop.
+		if currChar == '=' {
 			continue
 		}
 
-		// new line characters are ignored.
-		if currChar == '\r' || currChar == '\n' {
-			continue
-		}
-		// Padding always ends decoding.
-		if currChar == '=' || currChar == ' ' {
-			break
-		}
-
-		// The base64url alphabet (RFC 4648 §5) substitutes '-' and '_' for
-		// '+' and '/'. Accepting both here lets t:base64DecodeExt decode
-		// base64url tokens (e.g. JWT segments) instead of dropping those
-		// characters and misaligning everything after them, which would
-		// otherwise let an attacker hide a match target past that point.
-		if ext {
+		// base64DecodeExt reads the base64url digits (RFC 4648 §5) '-' and
+		// '_' as '+' and '/', and still accepts '+' and '/', so base64url
+		// data such as JWT segments decodes. base64Decode reads the standard
+		// alphabet only, so '-' and '_' are skipped below like any other
+		// byte outside it, as PHP, Python and Perl do.
+		if url {
 			switch currChar {
 			case '-':
 				currChar = '+'
@@ -83,19 +81,12 @@ func doBase64decode(src string, ext bool) string {
 			decodedChar = base64DecMap[currChar]
 		}
 		if decodedChar == 127 {
-			// Invalid character, including any byte > 127. The strict
-			// decoder stops here and returns whatever was decoded so far
-			// (see base64decode's doc comment). The forgiving decoder
-			// skips it and keeps going instead, matching ModSecurity's
-			// own decode_forgiven_engine and how real-world consumers
-			// (PHP's base64_decode, Node's Buffer.from(..., 'base64'))
-			// treat out-of-alphabet bytes -- otherwise a single stray byte
-			// anywhere in the input, not just at a specific position,
-			// could make the entire decoded value disappear.
-			if ext {
-				continue
-			}
-			break
+			// A byte outside the alphabet, including whitespace, NUL
+			// and any byte > 127, is skipped and decoding goes on, as
+			// real-world consumers (PHP's base64_decode, Node's
+			// Buffer.from(..., 'base64')) do. Stopping here would let one
+			// stray byte hide or cut short the decoded value.
+			continue
 		}
 
 		x = (x << 6) | int(decodedChar&0x3F)

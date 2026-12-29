@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
+	urlutil "github.com/corazawaf/coraza/v3/internal/url"
 	"github.com/corazawaf/coraza/v3/types/variables"
 )
 
@@ -32,7 +33,16 @@ var rePathTokenRe = regexp.MustCompile(`\{([^\}]+)\}`)
 // Placeholders are converted to named capture groups and stored as ARGS_PATH variables.
 //
 // Returns:
-// true if the URI starts with the path template (after an optional scheme://host), false otherwise. Matched placeholders are available in ARGS_PATH.
+// true if the value starts with the path template, false otherwise. REQUEST_URI and REQUEST_FILENAME
+// hold the target without its scheme and host already; REQUEST_URI_RAW is cut the same way before
+// it is matched; any other value may start with scheme://host. Matched placeholders are available
+// in ARGS_PATH.
+//
+// On REQUEST_URI and REQUEST_FILENAME, which are percent-decoded, an encoded '/' or '?' stays
+// inside a placeholder as a router keeps it, but only when the rule applies no transformation
+// that changes the value, or only t:lowercase. With another such transformation (for example
+// t:normalizePath) the decoded value is matched and an encoded '/' or '?' ends the placeholder.
+// Apply @restpath to REQUEST_URI_RAW instead when the rule needs those transformations.
 //
 // Example:
 // ```seclang
@@ -46,14 +56,19 @@ var rePathTokenRe = regexp.MustCompile(`\{([^\}]+)\}`)
 // A placeholder ends at "?" in REQUEST_URI, where it starts the query string, but not in
 // REQUEST_FILENAME, which holds the decoded path only.
 type restpath struct {
+	// re matches any value, optionally after scheme://host.
 	re *regexp.Regexp
-	// pathRe is used for REQUEST_FILENAME: a "?" there is part of the path.
+	// targetRe matches a target already in origin form (REQUEST_URI, REQUEST_URI_RAW once
+	// cut): no scheme is skipped, so "evil:/admin" left over from "x:evil:/admin" does not
+	// match "/admin".
+	targetRe *regexp.Regexp
+	// pathRe is targetRe for REQUEST_FILENAME: a "?" there is part of the path.
 	pathRe *regexp.Regexp
 }
 
 var _ plugintypes.Operator = (*restpath)(nil)
 
-func compileRESTPath(options plugintypes.OperatorOptions, class string) (*regexp.Regexp, error) {
+func compileRESTPath(options plugintypes.OperatorOptions, class string, schemeAndHost bool) (*regexp.Regexp, error) {
 	args := options.Arguments
 	if strings.Contains(args, "%") {
 		args = canonicalPath(args)
@@ -69,9 +84,13 @@ func compileRESTPath(options plugintypes.OperatorOptions, class string) (*regexp
 	sb.WriteString(regexp.QuoteMeta(args[last:]))
 	data := sb.String()
 
-	// The template starts at the first character of the value, optionally after scheme://host
-	// (absolute-form request line). The end stays open.
-	data = "^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)?(?:" + data + ")"
+	// The template starts at the first character of the value. The end stays open.
+	if schemeAndHost {
+		// Optionally after scheme://host, as in an absolute-form request line.
+		data = "^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)?(?:" + data + ")"
+	} else {
+		data = "^(?:" + data + ")"
+	}
 
 	re, err := memoizeDo(options.Memoizer, "regexp:"+data, func() (any, error) { return regexp.Compile(data) })
 	if err != nil {
@@ -81,15 +100,19 @@ func compileRESTPath(options plugintypes.OperatorOptions, class string) (*regexp
 }
 
 func newRESTPath(options plugintypes.OperatorOptions) (plugintypes.Operator, error) {
-	re, err := compileRESTPath(options, "[^?/]")
+	re, err := compileRESTPath(options, "[^?/]", true)
 	if err != nil {
 		return nil, err
 	}
-	pathRe, err := compileRESTPath(options, "[^/]")
+	targetRe, err := compileRESTPath(options, "[^?/]", false)
 	if err != nil {
 		return nil, err
 	}
-	return &restpath{re: re, pathRe: pathRe}, nil
+	pathRe, err := compileRESTPath(options, "[^/]", false)
+	if err != nil {
+		return nil, err
+	}
+	return &restpath{re: re, targetRe: targetRe, pathRe: pathRe}, nil
 }
 
 func (o *restpath) Evaluate(tx plugintypes.TransactionState, value string) bool {
@@ -98,17 +121,38 @@ func (o *restpath) Evaluate(tx plugintypes.TransactionState, value string) bool 
 
 // EvaluateVariable is used by the rule engine, which knows the variable the value came from.
 func (o *restpath) EvaluateVariable(tx plugintypes.TransactionState, variable variables.RuleVariable, value string) bool {
-	if variable == variables.RequestFilename {
-		// REQUEST_FILENAME holds the decoded path, where an encoded '/' would end a placeholder
-		// that a router keeps whole. When the value is that path untransformed, the segments
-		// are taken from the raw path instead, which still has the '/' encoded.
-		if raw, _, _ := strings.Cut(tx.Variables().RequestURI().Get(), "?"); strings.Contains(raw, "%") {
-			if c := canonicalPath(raw); restoreSeparators(c) == value {
-				return o.evaluate(tx, o.re, c, true)
-			}
+	switch variable {
+	case variables.RequestURIRaw:
+		// The target as sent: cut it the way ProcessURI cuts REQUEST_URI.
+		return o.evaluate(tx, o.targetRe, canonicalPath(urlutil.OriginFormTarget(value)), true)
+	case variables.RequestURI, variables.RequestFilename:
+		// REQUEST_URI and REQUEST_FILENAME hold the decoded target, where an encoded '/' or
+		// '?' would end a placeholder that a router keeps whole. When the value is that
+		// target untransformed, the segments are taken from the target as sent instead
+		// (REQUEST_URI_RAW, cut the way ProcessURI cuts it), which still has them encoded.
+		raw, _ := urlutil.StripRawFragment(tx.Variables().RequestURIRaw().Get())
+		authorityForm := false
+		if tx.Variables().RequestMethod().Get() == "CONNECT" {
+			raw, authorityForm = urlutil.ConnectTarget(raw)
+		}
+		if !authorityForm {
+			raw = urlutil.OriginFormTarget(raw)
+		}
+		if variable == variables.RequestFilename {
+			raw, _, _ = strings.Cut(raw, "?")
+		}
+		switch decoded := urlutil.PercentDecode(raw); value {
+		case decoded:
+			return o.evaluate(tx, o.targetRe, canonicalPath(raw), true)
+		case lowerASCII(decoded, false):
+			// t:lowercase, the usual transformation: the target is lowercased the same way.
+			return o.evaluate(tx, o.targetRe, lowerASCII(canonicalPath(raw), true), true)
 		}
 		// Not decoded again: the value is decoded already.
-		return o.evaluate(tx, o.pathRe, value, false)
+		if variable == variables.RequestFilename {
+			return o.evaluate(tx, o.pathRe, value, false)
+		}
+		return o.evaluate(tx, o.targetRe, value, false)
 	}
 	return o.evaluate(tx, o.re, canonicalPath(value), true)
 }
@@ -194,6 +238,21 @@ func unhexByte(c byte) (byte, bool) {
 		return c - 'A' + 10, true
 	}
 	return 0, false
+}
+
+// lowerASCII lowercases ASCII letters as t:lowercase does. With keepEscapes, the two characters
+// after a '%' are kept, so the escapes canonicalPath kept still read as escapes.
+func lowerASCII(s string, keepEscapes bool) string {
+	b := []byte(s)
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; {
+		case c == '%' && keepEscapes:
+			i += 2
+		case 'A' <= c && c <= 'Z':
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // restoreSeparators decodes the three escapes canonicalPath kept.

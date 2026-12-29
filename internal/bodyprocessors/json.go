@@ -112,9 +112,13 @@ func (js *jsonBodyProcessor) ProcessResponse(reader io.Reader, v plugintypes.Tra
 // API payloads -- while stopping the amplification well before it matters.
 const flattenBytesFactor = 8
 
-// flattenBytesFloor keeps small bodies unaffected, where a few long keys can
-// legitimately outweigh the input.
-const flattenBytesFloor = 4096
+// flattenBytesFloor keeps small bodies unaffected, where the keys legitimately
+// outweigh the input: a list of short values repeats its key for every
+// element, so {"selected_product_ids":[1,...,150]} is 518 bytes and flattens
+// to 4.6 KB, nine times its size. 64 KiB holds SecArgumentsLimit's default of
+// 1000 entries at 64 bytes each, and bounds what a body under 8 KiB can retain
+// in absolute terms.
+const flattenBytesFloor = 64 << 10
 
 // flattenBytesPerEntry is the path length allowed per entry when capping, in
 // absolute terms, how far the flattened form may outgrow the body.
@@ -341,6 +345,8 @@ func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit
 		isObject  bool
 		arrayLen  int
 		truncated bool
+		// hasMember is set once the container holds any member.
+		hasMember bool
 	}
 	s := json.Raw
 	n := len(s)
@@ -368,6 +374,14 @@ func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit
 				return err
 			}
 			f.truncated = t
+		}
+		// An object member whose value is {} or [] has no leaf below it, so
+		// its name would reach no variable. Record its own path with an
+		// empty value so that rules on argument names see it.
+		if !f.hasMember && len(stack) > 0 && stack[len(stack)-1].isObject {
+			if err := leaf(""); err != nil {
+				return err
+			}
 		}
 		if len(stack) == 0 {
 			truncated = f.truncated
@@ -445,6 +459,7 @@ func readItems(json gjson.Result, objKey []byte, maxRecursion int, argumentLimit
 		if limitHit() {
 			return true, nil
 		}
+		f.hasMember = true
 		objKey = append(objKey, '.')
 		if f.isObject {
 			objKey = append(objKey, key...)
