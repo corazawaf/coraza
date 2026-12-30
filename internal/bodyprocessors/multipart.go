@@ -77,6 +77,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 	filesTmpNamesCol := v.FilesTmpNames()
 	fileSizesCol := v.FilesSizes()
 	postCol := v.ArgsPost()
+	postRawCol := v.ArgsPostRaw()
 	filesCombinedSizeCol := v.FilesCombinedSize()
 	filesNamesCol := v.FilesNames()
 	headersNames := v.MultipartPartHeaders()
@@ -93,6 +94,7 @@ func (mbp *multipartBodyProcessor) ProcessRequest(reader io.Reader, v plugintype
 			return
 		}
 		addField(postCol, name, value, quotedPrintable)
+		postRawCol.Add(name, value)
 		argsStored++
 	}
 	tempWriter := bufio.NewWriterSize(nil, 4096)
