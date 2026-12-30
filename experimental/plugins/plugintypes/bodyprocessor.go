@@ -35,6 +35,10 @@ type BodyProcessorOptions struct {
 	// body that are stored. Past it, file parts are still parsed and listed but
 	// not stored, and MultipartFileLimitExceeded is set. Zero means no limit.
 	UploadFileLimit int
+	// SaveUploadedFiles controls whether multipart file parts are written to
+	// temporary files on disk (populating FILES_TMPNAMES). When false, file
+	// parts are streamed without creating temporary files.
+	SaveUploadedFiles bool
 }
 
 // BodyProcessor interface is used to create

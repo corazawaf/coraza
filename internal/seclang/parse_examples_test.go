@@ -56,11 +56,11 @@ func TestDocExamplesParse(t *testing.T) {
 			p := NewParser(corazawaf.NewWAF())
 			err := p.FromString(b)
 
-			// SecUploadKeepFiles is syntactically fine either way, but its
-			// handler refuses to enable file keeping when the build has no
+			// SecUploadKeepFiles and SecTmpSaveUploadedFiles are syntactically fine either way,
+			// but their handlers refuse to enable writing/keeping files when the build has no
 			// filesystem access. Assert whichever outcome this build owes us,
 			// rather than skipping the example in both.
-			if strings.HasPrefix(b, "SecUploadKeepFiles") && !environment.HasAccessToFS {
+			if (strings.HasPrefix(b, "SecUploadKeepFiles") || strings.HasPrefix(b, "SecTmpSaveUploadedFiles")) && !environment.HasAccessToFS {
 				if err == nil {
 					t.Errorf("expected %q to be refused without filesystem access", strings.TrimSpace(b))
 				}
