@@ -28,11 +28,95 @@ func TestEscapeSeqDecode(t *testing.T) {
 		},
 		{
 			input: "\\a\\b\\f\\n\\r\\t\\v\\u0000\\?\\'\\\"\\0\\12\\123\\x00\\xff",
-			want:  "\a\b\f\n\r\t\vu0000?'\"\x00\nS\x00\xff",
+			want:  "\a\b\f\n\r\t\v\x00?'\"\x00\nS\x00\xff",
 		},
 		{
 			input: "\\z",
 			want:  "z",
+		},
+		{
+			input: `\u0000`,
+			want:  "\x00",
+		},
+		{
+			input: `\u0041\u006a\u006B`,
+			want:  "Ajk",
+		},
+		{
+			input: `\u003cscript\u003e`,
+			want:  "<script>",
+		},
+		{
+			input: `\u00e9`,
+			want:  "é",
+		},
+		{
+			input: `\u3042`,
+			want:  "あ",
+		},
+		{
+			input: `\u00415`,
+			want:  "A5",
+		},
+		{
+			input: `\U00000041`,
+			want:  "A",
+		},
+		{
+			input: `\U000000e9`,
+			want:  "é",
+		},
+		{
+			input: `\U0001F600`,
+			want:  "😀",
+		},
+		{
+			input: `\U00000041B`,
+			want:  "AB",
+		},
+		{
+			input: `\\u0041`,
+			want:  `\u0041`,
+		},
+		{
+			input: `\\U0001F600`,
+			want:  `\U0001F600`,
+		},
+		{
+			input: `\u123`,
+			want:  "u123",
+		},
+		{
+			input: `\u12zz`,
+			want:  "u12zz",
+		},
+		{
+			input: `\U1234567`,
+			want:  "U1234567",
+		},
+		{
+			input: `\U1234567z`,
+			want:  "U1234567z",
+		},
+		{
+			input: `\ud800`,
+			want:  "ud800",
+		},
+		{
+			input: `\udfff`,
+			want:  "udfff",
+		},
+		{
+			input: `\U0000D800`,
+			want:  "U0000D800",
+		},
+		{
+			input: `\U00110000`,
+			want:  "U00110000",
+		},
+		{
+			input: `\Uffffffff`,
+			want:  "Uffffffff",
 		},
 	}
 
