@@ -147,16 +147,68 @@ func HasRegex(s string) (bool, string) {
 // ToLower folds the case of a collection key. A key that is not valid UTF-8
 // only gets its ASCII letters folded, so different undecodable bytes stay apart.
 func ToLower(s string) string {
-	if utf8.ValidString(s) {
-		return strings.ToLower(s)
-	}
-	b := []byte(s)
-	for i, c := range b {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			if utf8.ValidString(s[i:]) {
+				return strings.ToLower(s)
+			}
+			return toLowerASCII(s, i+1)
+		}
 		if 'A' <= c && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
+			return toLowerFromUpper(s, i)
 		}
 	}
-	return string(b)
+	return s
+}
+
+func toLowerFromUpper(s string, firstUpper int) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	sb.WriteString(s[:firstUpper])
+	sb.WriteByte(s[firstUpper] + 'a' - 'A')
+	for i := firstUpper + 1; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			if utf8.ValidString(s[i:]) {
+				return strings.ToLower(s)
+			}
+			sb.WriteByte(c)
+			for j := i + 1; j < len(s); j++ {
+				cj := s[j]
+				if 'A' <= cj && cj <= 'Z' {
+					cj += 'a' - 'A'
+				}
+				sb.WriteByte(cj)
+			}
+			return sb.String()
+		}
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		sb.WriteByte(c)
+	}
+	return sb.String()
+}
+
+func toLowerASCII(s string, start int) string {
+	for i := start; i < len(s); i++ {
+		if 'A' <= s[i] && s[i] <= 'Z' {
+			var sb strings.Builder
+			sb.Grow(len(s))
+			sb.WriteString(s[:i])
+			sb.WriteByte(s[i] + 'a' - 'A')
+			for j := i + 1; j < len(s); j++ {
+				c := s[j]
+				if 'A' <= c && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				sb.WriteByte(c)
+			}
+			return sb.String()
+		}
+	}
+	return s
 }
 
 // TrimASCIISpace trims ASCII white space (space, \t, \n, \v, \f, \r) from both
