@@ -1764,9 +1764,21 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 	if err != nil {
 		return err
 	}
+	newPhase := types.PhaseUnknown
 	for _, a := range listed {
-		if a.Key == "id" {
+		switch a.Key {
+		case "id":
 			return errors.New("SecRuleUpdateActionById: the id of a rule cannot be updated")
+		case "phase":
+			if newPhase, err = types.ParseRulePhase(a.Value); err != nil {
+				return err
+			}
+		}
+	}
+	// Nor can its phase. A phase action that names the phase the rule already has is allowed.
+	if newPhase != types.PhaseUnknown {
+		if err := checkUpdateKeepsPhase(idsOrRanges, newPhase, options.WAF); err != nil {
+			return err
 		}
 	}
 	// A rule matched by several ids or ranges of the list is updated once.
@@ -1854,6 +1866,36 @@ func directiveSecRuleUpdateActionByID(options *DirectiveOptions) error {
 					return err
 				}
 				options.WAF.Logger.Warn().Str("rule_range", idOrRange).Msg("SecRuleUpdateActionById: rule not found, skipping")
+			}
+		}
+	}
+	return nil
+}
+
+// checkUpdateKeepsPhase fails when an id or range of the list matches a rule that is not in
+// the given phase. An id or range that is not valid is left to the update, which reports it.
+func checkUpdateKeepsPhase(idsOrRanges []string, phase types.RulePhase, waf *corazawaf.WAF) error {
+	rules := waf.Rules.GetRules()
+	for _, idOrRange := range idsOrRanges {
+		first, last, isRange := strings.Cut(idOrRange, "-")
+		if !isRange {
+			last = first
+		}
+		start, startErr := strconv.Atoi(first)
+		end, endErr := strconv.Atoi(last)
+		if startErr != nil || endErr != nil {
+			continue
+		}
+		for i := range rules {
+			r := &rules[i]
+			if r.SecMark_ != "" || r.ID_ < start || r.ID_ > end {
+				continue
+			}
+			if r.Phase_ != phase {
+				return fmt.Errorf("SecRuleUpdateActionById: the phase of a rule cannot be updated (rule %d is in phase %d)", r.ID_, r.Phase_)
+			}
+			if start == end {
+				break // the update changes only the first rule with this id
 			}
 		}
 	}
