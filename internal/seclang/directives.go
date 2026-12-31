@@ -1887,8 +1887,15 @@ func checkUpdateKeepsPhase(idsOrRanges []string, phase types.RulePhase, waf *cor
 			continue
 		}
 		for i := range rules {
-			if r := &rules[i]; r.SecMark_ == "" && r.ID_ >= start && r.ID_ <= end && r.Phase_ != phase {
+			r := &rules[i]
+			if r.SecMark_ != "" || r.ID_ < start || r.ID_ > end {
+				continue
+			}
+			if r.Phase_ != phase {
 				return fmt.Errorf("SecRuleUpdateActionById: the phase of a rule cannot be updated (rule %d is in phase %d)", r.ID_, r.Phase_)
+			}
+			if start == end {
+				break // the update changes only the first rule with this id
 			}
 		}
 	}
