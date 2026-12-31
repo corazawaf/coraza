@@ -20,15 +20,17 @@ func TestSecRuleUpdateActionByIDPhaseOfRulesWithoutID(t *testing.T) {
 		`0-0 "phase:1,msg:'new'"`: false,
 		`0 "phase:2,msg:'new'"`:   true,
 	} {
-		waf := corazawaf.NewWAF()
-		if err := NewParser(waf).FromString(`
-			SecRule REQUEST_HEADERS:a "@rx x" "phase:1,pass"
-			SecRule ARGS:b "@rx x" "phase:2,pass"
-		`); err != nil {
-			t.Fatal(err)
-		}
-		if err := directiveSecRuleUpdateActionByID(&DirectiveOptions{WAF: waf, Opts: opts}); (err != nil) != wantErr {
-			t.Errorf("%s: want error %t, got %v", opts, wantErr, err)
-		}
+		t.Run(opts, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			if err := NewParser(waf).FromString(`
+				SecRule REQUEST_HEADERS:a "@rx x" "phase:1,pass"
+				SecRule ARGS:b "@rx x" "phase:2,pass"
+			`); err != nil {
+				t.Fatal(err)
+			}
+			if err := directiveSecRuleUpdateActionByID(&DirectiveOptions{WAF: waf, Opts: opts}); (err != nil) != wantErr {
+				t.Errorf("want error %t, got %v", wantErr, err)
+			}
+		})
 	}
 }

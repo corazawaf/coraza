@@ -244,13 +244,15 @@ func TestSecRuleUpdateActionByID(t *testing.T) {
 
 	// An invalid phase fails, and so does an invalid id in a list that has a phase.
 	for _, opts := range []string{`1 "phase:9"`, `abc "phase:2"`, `1-abc "phase:2"`} {
-		waf := corazawaf.NewWAF()
-		if err := NewParser(waf).FromString(`SecRule ARGS:a "@rx x" "id:1,phase:2,pass"`); err != nil {
-			t.Fatal(err)
-		}
-		if err := directiveSecRuleUpdateActionByID(&DirectiveOptions{WAF: waf, Opts: opts}); err == nil {
-			t.Errorf("%s: expected error", opts)
-		}
+		t.Run(opts, func(t *testing.T) {
+			waf := corazawaf.NewWAF()
+			if err := NewParser(waf).FromString(`SecRule ARGS:a "@rx x" "id:1,phase:2,pass"`); err != nil {
+				t.Fatal(err)
+			}
+			if err := directiveSecRuleUpdateActionByID(&DirectiveOptions{WAF: waf, Opts: opts}); err == nil {
+				t.Error("expected error")
+			}
+		})
 	}
 }
 
