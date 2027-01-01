@@ -46,7 +46,7 @@ jobs:
         run: go mod download
 
       - name: Setup tinygo
-        uses: acifani/setup-tinygo@db56321a62b9a67922bb9ac8f9d085e218807bb3 # v2
+        uses: acifani/setup-tinygo@38000e61e8dc05c6bb81e674cb8cbc5e4bfc7d99 # v3
         with:
           tinygo-version: ${{ matrix.tinygo-version }}
 
