@@ -35,7 +35,7 @@ Other documents worth knowing:
 | `testing/` | Declarative engine test harness (`profile/`, `engine/`), CRS regression (`coreruleset/`), e2e and ModSecurity comparison suites |
 | `examples/` | Usage examples (e.g. `http-server`) |
 | `experimental/` | Experimental public API: `WAFWithRules`, `WAFCloser`, rule observer |
-| `experimental/plugins/` | Plugin registration: `RegisterOperator()`, `RegisterTransformation()`, `RegisterAction()`, `RegisterBodyProcessor()`, `RegisterAuditLogWriter()`, `RegisterAuditLogFormatter()` |
+| `experimental/plugins/` | Plugin registration: `RegisterOperator()`, `RegisterTransformation()`, `RegisterAction()`, `RegisterBodyProcessor()`, `RegisterAuditLogWriter()`, `RegisterAuditLogFormatter()`, `RegisterDirective()` |
 | `experimental/plugins/plugintypes/` | Plugin interfaces: `Operator`, `Transformation`, `Action`, `BodyProcessor`, `TransactionState`, `RuleMetadata` |
 | `experimental/plugins/macro/` | Macro expansion for rule messages and log data |
 | `internal/corazawaf/` | Core `WAF`, `Transaction`, `Rule` and `RuleGroup` implementation |
@@ -202,6 +202,13 @@ type Action interface {
 // Registration from an integrator package (plugins/actions.go)
 plugins.RegisterAction("myaction", func() plugintypes.Action { return &myAction{} })
 ```
+
+### Directives
+
+`plugins.RegisterDirective(name, handler)` registers a custom SecLang directive.
+`handler` receives `plugintypes.DirectiveOptions{Name, Arguments}` and returns an
+error. It may only carry configuration for the plugin's own operators/actions,
+not add or modify rules; built-in names and `Include` are rejected.
 
 ### Body processors and audit log
 

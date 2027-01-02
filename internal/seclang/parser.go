@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/internal/corazawaf"
 	"github.com/corazawaf/coraza/v3/internal/environment"
 	"github.com/corazawaf/coraza/v3/internal/io"
@@ -269,8 +270,12 @@ func (p *Parser) evaluateLine(l string) error {
 	}
 
 	d, ok := directivesMap[directive]
+	var customHandler plugintypes.Directive
 	if !ok || d == nil {
-		return p.logAndReturnErr(fmt.Sprintf("unknown directive %q", directive))
+		customHandler, ok = lookupCustomDirective(directive)
+		if !ok {
+			return p.logAndReturnErr(fmt.Sprintf("unknown directive %q", directive))
+		}
 	}
 
 	p.options.Raw = l
@@ -285,6 +290,14 @@ func (p *Parser) evaluateLine(l string) error {
 			return err
 		}
 		p.options.Parser.WorkingDir = wd
+	}
+
+	if customHandler != nil {
+		if err := customHandler(plugintypes.DirectiveOptions{Name: directive, Arguments: opts}); err != nil {
+			return fmt.Errorf("failed to compile the directive %q: %w", directive, err)
+		}
+
+		return nil
 	}
 
 	if err := d(p.options); err != nil {
