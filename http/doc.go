@@ -19,11 +19,24 @@
 // replay finishes, and close the original req.Body (closing the replacement
 // replay reader does not close it).
 //
+// When ObtainStatusCodeFromInterruptionOrDefault maps a request-phase
+// interruption, set the headers WrapHandler sets before writing the status:
+// Location to it.Data for "redirect", and Connection: close for "drop".
+//
+// WrapHandler and WrapResponseWriter's finalizer commit a response as soon as
+// the wrapped handler returns, including 200 when the handler wrote nothing.
+// Errors from handlers that return an error instead of writing (as Echo
+// handlers do) must therefore be rendered through the wrapped response writer
+// before finalization.
+//
 // Framework notes:
 //
-//   - Echo: wrap handlers with WrapHandler via echo.WrapMiddleware, or run
-//     ProcessRequest on c.Request() and assign WrapResponseWriter's writer to
-//     c.Response().Writer.
+//   - Echo: wrap handlers with WrapHandler via echo.WrapMiddleware and register
+//     an inner Echo middleware after it that calls c.Error(err) and returns
+//     nil when next(c) returns an error, so the error response is written
+//     before WrapHandler finalizes. Alternatively, run ProcessRequest on
+//     c.Request(), assign WrapResponseWriter's writer to c.Response().Writer,
+//     and call c.Error(err) on a handler error before calling the finalizer.
 //   - Gin: run ProcessRequest on c.Request and abort with
 //     ObtainStatusCodeFromInterruptionOrDefault on interruption; adapt the
 //     http.ResponseWriter returned by WrapResponseWriter to gin.ResponseWriter

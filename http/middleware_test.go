@@ -793,12 +793,14 @@ func TestInterruptionRedirectDrop(t *testing.T) {
 	}
 }
 
-func wrapWithBuildingBlocks(waf coraza.WAF, next http.Handler) http.Handler {
+func wrapWithBuildingBlocks(t *testing.T, waf coraza.WAF, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tx := waf.NewTransaction()
 		defer func() {
 			tx.ProcessLogging()
-			_ = tx.Close()
+			if err := tx.Close(); err != nil {
+				t.Errorf("failed to close transaction: %v", err)
+			}
 		}()
 
 		if tx.IsRuleEngineOff() {
@@ -823,7 +825,7 @@ func wrapWithBuildingBlocks(waf coraza.WAF, next http.Handler) http.Handler {
 		ww, finalize := WrapResponseWriter(w, r, tx)
 		next.ServeHTTP(ww, r)
 		if err := finalize(); err != nil {
-			return
+			t.Errorf("failed to finalize response: %v", err)
 		}
 	})
 }
@@ -845,7 +847,7 @@ func TestBuildingBlocksParity(t *testing.T) {
 			SecResponseBodyAccess On
 		`)
 		var seenBody string
-		handler := wrapWithBuildingBlocks(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Errorf("failed to read replayed body: %v", err)
@@ -878,7 +880,7 @@ func TestBuildingBlocksParity(t *testing.T) {
 			SecRule REQUEST_URI "@contains /blocked" "id:1,phase:1,deny,status:403"
 		`)
 		called := false
-		handler := wrapWithBuildingBlocks(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			called = true
 			w.WriteHeader(http.StatusOK)
 		}))
@@ -902,7 +904,7 @@ func TestBuildingBlocksParity(t *testing.T) {
 			SecResponseBodyMimeType text/plain
 			SecRule RESPONSE_BODY "@contains secret-leak" "id:2,phase:4,deny,status:403"
 		`)
-		handler := wrapWithBuildingBlocks(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("response with secret-leak inside"))
@@ -928,7 +930,7 @@ func TestBuildingBlocksParity(t *testing.T) {
 			SecRequestBodyLimitAction Reject
 		`)
 		called := false
-		handler := wrapWithBuildingBlocks(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			called = true
 			w.WriteHeader(http.StatusOK)
 		}))
@@ -950,7 +952,7 @@ func TestBuildingBlocksParity(t *testing.T) {
 			SecRuleEngine Off
 			SecRule REQUEST_URI "@rx .*" "id:3,phase:1,deny,status:403"
 		`)
-		handler := wrapWithBuildingBlocks(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte("bypassed"))
 		}))
@@ -991,7 +993,7 @@ func TestBuildingBlocksParity(t *testing.T) {
 			SecRequestBodyAccess On
 		`)
 		called := false
-		handler := wrapWithBuildingBlocks(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			called = true
 		}))
 
@@ -1015,7 +1017,11 @@ func TestBuildingBlocksParity(t *testing.T) {
 		hw := &stubHijackWriter{ResponseRecorder: httptest.NewRecorder()}
 		req := httptest.NewRequest(http.MethodGet, "http://example.com/ws", nil)
 		tx := waf.NewTransaction()
-		defer func() { _ = tx.Close() }()
+		defer func() {
+			if err := tx.Close(); err != nil {
+				t.Errorf("failed to close transaction: %v", err)
+			}
+		}()
 
 		ww, finalize := WrapResponseWriter(hw, req, tx)
 		hj, ok := ww.(http.Hijacker)
