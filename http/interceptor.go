@@ -92,7 +92,7 @@ func (i *rwInterceptor) WriteHeader(statusCode int) {
 		i.cleanHeaders()
 		i.Header().Set("Content-Length", "0")
 		setInterruptionHeaders(i.Header(), it)
-		i.statusCode = obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode)
+		i.statusCode = ObtainStatusCodeFromInterruptionOrDefault(it, i.statusCode)
 		i.flushWriteHeader()
 		return
 	}
@@ -106,7 +106,7 @@ func (i *rwInterceptor) WriteHeader(statusCode int) {
 			i.cleanHeaders()
 			i.Header().Set("Content-Length", "0")
 			setInterruptionHeaders(i.Header(), it)
-			i.statusCode = obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode)
+			i.statusCode = ObtainStatusCodeFromInterruptionOrDefault(it, i.statusCode)
 			i.flushWriteHeader()
 			return
 		}
@@ -201,7 +201,7 @@ func (i *rwInterceptor) Write(b []byte) (int, error) {
 			i.cleanHeaders()
 			i.Header().Set("Content-Length", "0")
 			setInterruptionHeaders(i.Header(), it)
-			i.overrideWriteHeader(obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode))
+			i.overrideWriteHeader(ObtainStatusCodeFromInterruptionOrDefault(it, i.statusCode))
 			// We only flush the status code after an interruption.
 			i.flushWriteHeader()
 			i.writeRefused = true
@@ -289,6 +289,30 @@ type responseWriter interface {
 
 var _ responseWriter = (*rwInterceptor)(nil)
 
+// WrapResponseWriter wraps w to intercept HTTP response headers (phase 3) and
+// body (phase 4) using tx, and returns a finalizer bound to tx and r.
+//
+// Only r.Proto is read from r. Pass the returned writer to the downstream
+// handler, then call the finalizer once after the handler returns normally and
+// handle any returned error. Do not defer the finalizer across a handler panic.
+//
+// The finalizer does not call tx.ProcessLogging() or tx.Close(); the caller
+// owns tx and must keep it open until the handler and response replay finish.
+// If the underlying connection is successfully hijacked, the finalizer is a
+// no-op.
+//
+// The returned writer always implements io.ReaderFrom and http.Flusher, and
+// implements http.Hijacker and http.Pusher only when w does. It returns an
+// http.ResponseWriter suitable for net/http or Echo's c.Response().Writer;
+// Gin users must adapt it to gin.ResponseWriter or wrap the handler with
+// WrapHandler.
+func WrapResponseWriter(w http.ResponseWriter, r *http.Request, tx types.Transaction) (http.ResponseWriter, func() error) {
+	ww, processResponse := wrap(w, r, tx)
+	return ww, func() error {
+		return processResponse(tx, r)
+	}
+}
+
 // wrap wraps the interceptor into a response writer that also preserves
 // the http interfaces implemented by the original response writer to avoid
 // the observer effect. It also returns the response processor which takes care
@@ -334,7 +358,7 @@ func wrap(w http.ResponseWriter, r *http.Request, tx types.Transaction) (
 				i.cleanHeaders()
 				i.Header().Set("Content-Length", "0")
 				setInterruptionHeaders(i.Header(), it)
-				i.overrideWriteHeader(obtainStatusCodeFromInterruptionOrDefault(it, i.statusCode))
+				i.overrideWriteHeader(ObtainStatusCodeFromInterruptionOrDefault(it, i.statusCode))
 				i.flushWriteHeader()
 				return nil
 			}

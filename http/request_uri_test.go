@@ -39,7 +39,7 @@ func TestProcessRequestKeepsTargetAsReceived(t *testing.T) {
 			tx := waf.NewTransaction().(*corazawaf.Transaction)
 			defer tx.Close()
 			req := httptest.NewRequest(tc.method, tc.target, nil)
-			if _, err := processRequest(tx, req); err != nil {
+			if _, err := ProcessRequest(tx, req); err != nil {
 				t.Fatal(err)
 			}
 			if got := tx.Variables().RequestURIRaw().Get(); got != tc.want {

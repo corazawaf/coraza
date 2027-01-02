@@ -21,12 +21,29 @@ import (
 	"github.com/corazawaf/coraza/v3/types"
 )
 
-// processRequest fills all transaction variables from an http.Request object
-// Most implementations of Coraza will probably use http.Request objects
-// so this will implement all phase 0, 1 and 2 variables
-// Note: This function will stop after an interruption
-// Note: Do not manually fill any request variables
-func processRequest(tx types.Transaction, req *http.Request) (*types.Interruption, error) {
+// ProcessRequest populates transaction variables and runs request phases 0, 1,
+// and 2 from req.
+//
+// The caller creates and owns tx and is responsible for calling
+// tx.ProcessLogging() and tx.Close(); ProcessRequest does neither. When
+// tx.IsRuleEngineOff() is true, ProcessRequest still populates transaction
+// variables, so callers matching WrapHandler should check tx.IsRuleEngineOff()
+// before calling ProcessRequest.
+//
+// If ProcessRequest returns a non-nil interruption, the caller must not invoke
+// the downstream handler. If it returns a non-nil error, the caller selects the
+// HTTP status code for the error response.
+//
+// When request body inspection is active, req.Body is replaced in place with a
+// replay reader backed by tx. Callers must finish reading req.Body before
+// calling tx.Close(). Closing the replacement body does not close the original
+// req.Body; the caller or HTTP framework still owns closing it. Frameworks
+// whose request context exposes *http.Request (such as Gin's c.Request) see
+// the replaced body without reassignment.
+//
+// Note: This function stops after an interruption. Do not manually fill any
+// request variables before calling it.
+func ProcessRequest(tx types.Transaction, req *http.Request) (*types.Interruption, error) {
 	var (
 		client string
 		cport  int
@@ -195,16 +212,16 @@ func WrapHandler(waf coraza.WAF, h http.Handler) http.Handler {
 			return
 		}
 
-		// ProcessRequest is just a wrapper around ProcessConnection, ProcessURI,
+		// ProcessRequest is a wrapper around ProcessConnection, ProcessURI,
 		// ProcessRequestHeaders and ProcessRequestBody.
 		// It fails if any of these functions returns an error and it stops on interruption.
-		if it, err := processRequest(tx, r); err != nil {
+		if it, err := ProcessRequest(tx, r); err != nil {
 			tx.DebugLogger().Error().Err(err).Msg("Failed to process request")
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		} else if it != nil {
 			setInterruptionHeaders(w.Header(), it)
-			w.WriteHeader(obtainStatusCodeFromInterruptionOrDefault(it, http.StatusOK))
+			w.WriteHeader(ObtainStatusCodeFromInterruptionOrDefault(it, http.StatusOK))
 			return
 		}
 
@@ -249,9 +266,15 @@ func isBlockedWriteAbort(rec any) bool {
 	return strings.Contains(fmt.Sprint(rec), errResponseInterrupted.Error())
 }
 
-// obtainStatusCodeFromInterruptionOrDefault returns the desired status code derived from the interruption
-// on a "deny", "drop" or "redirect" action or a default value.
-func obtainStatusCodeFromInterruptionOrDefault(it *types.Interruption, defaultStatusCode int) int {
+// ObtainStatusCodeFromInterruptionOrDefault returns the HTTP status code
+// derived from it for "deny", "drop", and "redirect" actions, or
+// defaultStatusCode for any other action or when it is nil. For "deny" and
+// "drop", a zero it.Status maps to 403; for "redirect", a zero it.Status maps
+// to 302.
+func ObtainStatusCodeFromInterruptionOrDefault(it *types.Interruption, defaultStatusCode int) int {
+	if it == nil {
+		return defaultStatusCode
+	}
 	switch it.Action {
 	case "deny", "drop":
 		statusCode := it.Status

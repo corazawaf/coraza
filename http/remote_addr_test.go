@@ -34,7 +34,7 @@ func TestProcessRequestRemoteAddrShapes(t *testing.T) {
 			waf, _ := coraza.NewWAF(coraza.NewWAFConfig())
 			tx := waf.NewTransaction().(*corazawaf.Transaction)
 			defer tx.Close()
-			if _, err := processRequest(tx, req); err != nil {
+			if _, err := ProcessRequest(tx, req); err != nil {
 				t.Fatal(err)
 			}
 			if got := tx.Variables().RemoteAddr().Get(); got != tc.wantAddr {
