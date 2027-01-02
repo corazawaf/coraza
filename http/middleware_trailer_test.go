@@ -37,7 +37,7 @@ func TestProcessRequestTrailers(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if it, err := processRequest(tx, req); err != nil {
+			if it, err := ProcessRequest(tx, req); err != nil {
 				t.Fatal(err)
 			} else if it != nil {
 				t.Fatalf("unexpected interruption: %v", it)

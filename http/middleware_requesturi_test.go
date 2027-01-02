@@ -44,7 +44,7 @@ func TestProcessRequestFilenameMatchesURLPath(t *testing.T) {
 			}
 			tx := waf.NewTransaction().(*corazawaf.Transaction)
 			defer tx.Close()
-			if _, err := processRequest(tx, req); err != nil {
+			if _, err := ProcessRequest(tx, req); err != nil {
 				t.Fatal(err)
 			}
 			got := tx.Variables().RequestFilename().Get()

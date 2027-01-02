@@ -9,9 +9,11 @@ package http
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -31,7 +33,7 @@ func TestProcessRequest(t *testing.T) {
 	req, _ := http.NewRequest("POST", "https://www.coraza.io/test", strings.NewReader("test=456"))
 	waf, _ := coraza.NewWAF(coraza.NewWAFConfig())
 	tx := waf.NewTransaction().(*corazawaf.Transaction)
-	if _, err := processRequest(tx, req); err != nil {
+	if _, err := ProcessRequest(tx, req); err != nil {
 		t.Fatal(err)
 	}
 	if tx.Variables().RequestMethod().Get() != "POST" {
@@ -47,7 +49,7 @@ func TestProcessRequestEngineOff(t *testing.T) {
 	// TODO(jcchavezs): Shall we make RuleEngine a first class method in WAF config?
 	waf, _ := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives("SecRuleEngine OFF"))
 	tx := waf.NewTransaction().(*corazawaf.Transaction)
-	if _, err := processRequest(tx, req); err != nil {
+	if _, err := ProcessRequest(tx, req); err != nil {
 		t.Fatal(err)
 	}
 	if tx.Variables().RequestMethod().Get() != "POST" {
@@ -65,7 +67,7 @@ func TestProcessRequestMultipart(t *testing.T) {
 
 	req := createMultipartRequest(t)
 
-	if _, err := processRequest(tx, req); err != nil {
+	if _, err := ProcessRequest(tx, req); err != nil {
 		t.Fatal(err)
 	}
 
@@ -94,7 +96,7 @@ SecRule &REQUEST_HEADERS:Transfer-Encoding "!@eq 0" "id:1,phase:1,deny"
 	req, _ := http.NewRequest("GET", "https://www.coraza.io/test", nil)
 	req.TransferEncoding = []string{"chunked"}
 
-	it, err := processRequest(tx, req)
+	it, err := ProcessRequest(tx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,7 @@ SecRule REQUEST_HEADERS:Transfer-Encoding "@contains identity" "id:1,phase:1,den
 	req, _ := http.NewRequest("GET", "https://www.coraza.io/test", nil)
 	req.TransferEncoding = []string{"chunked", "identity"}
 
-	it, err := processRequest(tx, req)
+	it, err := ProcessRequest(tx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +213,7 @@ func TestChainEvaluation(t *testing.T) {
 		t.Errorf("Description HTTP request parsing failed")
 	}
 
-	_, err = processRequest(tx, req)
+	_, err = ProcessRequest(tx, req)
 	if err != nil {
 		t.Errorf("Failed to load the HTTP request")
 	}
@@ -633,7 +635,7 @@ func TestObtainStatusCodeFromInterruptionOrDefault(t *testing.T) {
 	for name, tCase := range tCases {
 		t.Run(name, func(t *testing.T) {
 			want := tCase.expectedCode
-			have := obtainStatusCodeFromInterruptionOrDefault(&types.Interruption{
+			have := ObtainStatusCodeFromInterruptionOrDefault(&types.Interruption{
 				Status: tCase.interruptionCode,
 				Action: tCase.interruptionAction,
 			}, tCase.defaultCode)
@@ -789,4 +791,276 @@ func TestInterruptionRedirectDrop(t *testing.T) {
 			}
 		})
 	}
+}
+
+func wrapWithBuildingBlocks(t *testing.T, waf coraza.WAF, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tx := waf.NewTransaction()
+		defer func() {
+			tx.ProcessLogging()
+			if err := tx.Close(); err != nil {
+				t.Errorf("failed to close transaction: %v", err)
+			}
+		}()
+
+		if tx.IsRuleEngineOff() {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if it, err := ProcessRequest(tx, r); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		} else if it != nil {
+			switch it.Action {
+			case "redirect":
+				w.Header().Set("Location", it.Data)
+			case "drop":
+				w.Header().Set("Connection", "close")
+			}
+			w.WriteHeader(ObtainStatusCodeFromInterruptionOrDefault(it, http.StatusOK))
+			return
+		}
+
+		ww, finalize := WrapResponseWriter(w, r, tx)
+		next.ServeHTTP(ww, r)
+		if err := finalize(); err != nil {
+			t.Errorf("failed to finalize response: %v", err)
+		}
+	})
+}
+
+func newTestWAF(t *testing.T, directives string) coraza.WAF {
+	t.Helper()
+	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(directives))
+	if err != nil {
+		t.Fatalf("failed to create WAF: %v", err)
+	}
+	return waf
+}
+
+func TestBuildingBlocksParity(t *testing.T) {
+	t.Run("allowed request replays body", func(t *testing.T) {
+		waf := newTestWAF(t, `
+			SecRuleEngine On
+			SecRequestBodyAccess On
+			SecResponseBodyAccess On
+		`)
+		var seenBody string
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("failed to read replayed body: %v", err)
+			}
+			seenBody = string(b)
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("ok"))
+		}))
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com/upload", strings.NewReader("hello world"))
+		req.Header.Set("Content-Type", "text/plain")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected status 201, got %d", rec.Code)
+		}
+		if seenBody != "hello world" {
+			t.Fatalf("expected replayed body %q, got %q", "hello world", seenBody)
+		}
+		if rec.Body.String() != "ok" {
+			t.Fatalf("expected response body %q, got %q", "ok", rec.Body.String())
+		}
+	})
+
+	t.Run("phase 1 deny skips handler", func(t *testing.T) {
+		waf := newTestWAF(t, `
+			SecRuleEngine On
+			SecRule REQUEST_URI "@contains /blocked" "id:1,phase:1,deny,status:403"
+		`)
+		called := false
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/blocked", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if called {
+			t.Fatal("downstream handler must not be called on phase 1 deny")
+		}
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected status 403, got %d", rec.Code)
+		}
+	})
+
+	t.Run("response body deny returns 403 with empty body", func(t *testing.T) {
+		waf := newTestWAF(t, `
+			SecRuleEngine On
+			SecResponseBodyAccess On
+			SecResponseBodyMimeType text/plain
+			SecRule RESPONSE_BODY "@contains secret-leak" "id:2,phase:4,deny,status:403"
+		`)
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("response with secret-leak inside"))
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/data", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected status 403, got %d", rec.Code)
+		}
+		if rec.Body.Len() != 0 {
+			t.Fatalf("expected empty response body on deny, got %q", rec.Body.String())
+		}
+	})
+
+	t.Run("request body limit reject mode returns 413", func(t *testing.T) {
+		waf := newTestWAF(t, `
+			SecRuleEngine On
+			SecRequestBodyAccess On
+			SecRequestBodyLimit 5
+			SecRequestBodyLimitAction Reject
+		`)
+		called := false
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com/big", bytes.NewReader([]byte("0123456789")))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if called {
+			t.Fatal("downstream handler must not be called when body limit rejects")
+		}
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected status 413, got %d", rec.Code)
+		}
+	})
+
+	t.Run("engine off bypasses wrapper", func(t *testing.T) {
+		waf := newTestWAF(t, `
+			SecRuleEngine Off
+			SecRule REQUEST_URI "@rx .*" "id:3,phase:1,deny,status:403"
+		`)
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte("bypassed"))
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/anything", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("expected status 202, got %d", rec.Code)
+		}
+		if rec.Body.String() != "bypassed" {
+			t.Fatalf("expected body %q, got %q", "bypassed", rec.Body.String())
+		}
+	})
+
+	t.Run("status helper maps actions and handles nil", func(t *testing.T) {
+		if got := ObtainStatusCodeFromInterruptionOrDefault(nil, http.StatusTeapot); got != http.StatusTeapot {
+			t.Fatalf("nil interruption: expected default 418, got %d", got)
+		}
+		if got := ObtainStatusCodeFromInterruptionOrDefault(&types.Interruption{Action: "deny"}, http.StatusOK); got != http.StatusForbidden {
+			t.Fatalf("deny status 0: expected 403, got %d", got)
+		}
+		if got := ObtainStatusCodeFromInterruptionOrDefault(&types.Interruption{Action: "deny", Status: 418}, http.StatusOK); got != 418 {
+			t.Fatalf("deny status 418: expected 418, got %d", got)
+		}
+		if got := ObtainStatusCodeFromInterruptionOrDefault(&types.Interruption{Action: "redirect"}, http.StatusOK); got != http.StatusFound {
+			t.Fatalf("redirect status 0: expected 302, got %d", got)
+		}
+		if got := ObtainStatusCodeFromInterruptionOrDefault(&types.Interruption{Action: "log"}, http.StatusCreated); got != http.StatusCreated {
+			t.Fatalf("non-disruptive action: expected default 201, got %d", got)
+		}
+	})
+
+	t.Run("unreadable request body returns error without calling handler", func(t *testing.T) {
+		waf := newTestWAF(t, `
+			SecRuleEngine On
+			SecRequestBodyAccess On
+		`)
+		called := false
+		handler := wrapWithBuildingBlocks(t, waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called = true
+		}))
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com/err", io.NopCloser(errReader{}))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if called {
+			t.Fatal("downstream handler must not be called on body read error")
+		}
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected status 500, got %d", rec.Code)
+		}
+	})
+
+	t.Run("hijacked connection makes finalizer a no-op", func(t *testing.T) {
+		waf := newTestWAF(t, `
+			SecRuleEngine On
+			SecResponseBodyAccess On
+		`)
+		hw := &stubHijackWriter{ResponseRecorder: httptest.NewRecorder()}
+		req := httptest.NewRequest(http.MethodGet, "http://example.com/ws", nil)
+		tx := waf.NewTransaction()
+		defer func() {
+			if err := tx.Close(); err != nil {
+				t.Errorf("failed to close transaction: %v", err)
+			}
+		}()
+
+		ww, finalize := WrapResponseWriter(hw, req, tx)
+		hj, ok := ww.(http.Hijacker)
+		if !ok {
+			t.Fatal("expected wrapped writer to implement http.Hijacker")
+		}
+		conn, _, err := hj.Hijack()
+		if err != nil {
+			t.Fatalf("unexpected hijack error: %v", err)
+		}
+		_ = conn.Close()
+
+		if err := finalize(); err != nil {
+			t.Fatalf("expected no-op finalizer after hijack, got %v", err)
+		}
+		if hw.ResponseRecorder.Result().StatusCode != http.StatusOK || hw.wroteHeader {
+			t.Fatal("finalizer must not write headers after hijack")
+		}
+	})
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) {
+	return 0, errors.New("read failed")
+}
+
+type stubHijackWriter struct {
+	*httptest.ResponseRecorder
+	wroteHeader bool
+}
+
+func (s *stubHijackWriter) WriteHeader(code int) {
+	s.wroteHeader = true
+	s.ResponseRecorder.WriteHeader(code)
+}
+
+func (s *stubHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c1, c2 := net.Pipe()
+	_ = c2.Close()
+	return c1, bufio.NewReadWriter(bufio.NewReader(c1), bufio.NewWriter(c1)), nil
 }

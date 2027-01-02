@@ -115,7 +115,7 @@ func TestProcessRequestHostHeaderValues(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := waf.NewTransaction().(*corazawaf.Transaction)
-			if _, err := processRequest(tx, req); err != nil {
+			if _, err := ProcessRequest(tx, req); err != nil {
 				t.Fatal(err)
 			}
 			if got := tx.Variables().RequestHeaders().Get("host"); !reflect.DeepEqual(got, tc.expected) {
